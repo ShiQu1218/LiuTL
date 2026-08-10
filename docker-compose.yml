@@ -1,0 +1,23 @@
+name: novel-translator
+
+services:
+  translator-server:
+    build:
+      context: ./server
+    env_file:
+      - ./server/.env
+    environment:
+      # These values differ inside the container; other settings come from server/.env.
+      APP_HOST: 0.0.0.0
+      APP_PORT: 8000
+      LM_STUDIO_BASE_URL: http://host.docker.internal:1234/v1
+      SQLITE_PATH: /data/translations.db
+    ports:
+      - "${API_PUBLISH_ADDRESS:-127.0.0.1}:${API_PUBLISH_PORT:-8787}:8000"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - ./server/data:/data
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 30s

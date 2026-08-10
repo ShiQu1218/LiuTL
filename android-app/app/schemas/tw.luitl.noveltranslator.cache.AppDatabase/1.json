@@ -1,0 +1,129 @@
+{
+  "formatVersion": 1,
+  "database": {
+    "version": 1,
+    "identityHash": "fe9dfd54d03dafbd8c6485d232f5fffd",
+    "entities": [
+      {
+        "tableName": "translated_paragraphs",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`serverBaseKey` TEXT NOT NULL, `serverNamespace` TEXT NOT NULL, `chapterKey` TEXT NOT NULL, `sourceHash` TEXT NOT NULL, `targetLanguage` TEXT NOT NULL, `translatedText` TEXT NOT NULL, `updatedAtEpochMillis` INTEGER NOT NULL, PRIMARY KEY(`serverBaseKey`, `serverNamespace`, `chapterKey`, `sourceHash`, `targetLanguage`))",
+        "fields": [
+          {
+            "fieldPath": "serverBaseKey",
+            "columnName": "serverBaseKey",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "serverNamespace",
+            "columnName": "serverNamespace",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "chapterKey",
+            "columnName": "chapterKey",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "sourceHash",
+            "columnName": "sourceHash",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "targetLanguage",
+            "columnName": "targetLanguage",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "translatedText",
+            "columnName": "translatedText",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "updatedAtEpochMillis",
+            "columnName": "updatedAtEpochMillis",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "serverBaseKey",
+            "serverNamespace",
+            "chapterKey",
+            "sourceHash",
+            "targetLanguage"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_translated_paragraphs_serverBaseKey_serverNamespace_chapterKey_targetLanguage",
+            "unique": false,
+            "columnNames": [
+              "serverBaseKey",
+              "serverNamespace",
+              "chapterKey",
+              "targetLanguage"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_translated_paragraphs_serverBaseKey_serverNamespace_chapterKey_targetLanguage` ON `${TABLE_NAME}` (`serverBaseKey`, `serverNamespace`, `chapterKey`, `targetLanguage`)"
+          },
+          {
+            "name": "index_translated_paragraphs_serverBaseKey_updatedAtEpochMillis",
+            "unique": false,
+            "columnNames": [
+              "serverBaseKey",
+              "updatedAtEpochMillis"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_translated_paragraphs_serverBaseKey_updatedAtEpochMillis` ON `${TABLE_NAME}` (`serverBaseKey`, `updatedAtEpochMillis`)"
+          }
+        ],
+        "foreignKeys": []
+      },
+      {
+        "tableName": "server_namespace_state",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`serverBaseKey` TEXT NOT NULL, `serverNamespace` TEXT NOT NULL, `confirmedAtEpochMillis` INTEGER NOT NULL, PRIMARY KEY(`serverBaseKey`))",
+        "fields": [
+          {
+            "fieldPath": "serverBaseKey",
+            "columnName": "serverBaseKey",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "serverNamespace",
+            "columnName": "serverNamespace",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "confirmedAtEpochMillis",
+            "columnName": "confirmedAtEpochMillis",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "serverBaseKey"
+          ]
+        },
+        "indices": [],
+        "foreignKeys": []
+      }
+    ],
+    "views": [],
+    "setupQueries": [
+      "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'fe9dfd54d03dafbd8c6485d232f5fffd')"
+    ]
+  }
+}

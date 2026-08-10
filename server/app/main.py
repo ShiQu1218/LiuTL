@@ -1,0 +1,386 @@
+from __future__ import annotations
+
+import hmac
+import json
+import sqlite3
+from contextlib import asynccontextmanager
+from typing import AsyncIterator
+
+import httpx
+from fastapi import Depends, FastAPI, Request
+from fastapi.responses import JSONResponse
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
+
+from . import __version__
+from .cache import (
+    CacheIdentity,
+    CacheWrite,
+    TranslationCache,
+    build_cache_namespace,
+)
+from .config import Settings
+from .lm_studio import LMStudioClient, LMStudioError, SourceSegment
+from .models import (
+    HealthResponse,
+    ReadyResponse,
+    TranslateRequest,
+    TranslateResponse,
+    TranslationItem,
+)
+
+
+class APIError(Exception):
+    def __init__(self, status_code: int, code: str, message: str) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+        self.code = code
+        self.message = message
+
+
+class TranslateRequestGuard:
+    """Authenticate and cap translation requests before FastAPI parses JSON."""
+
+    def __init__(self, app: ASGIApp, settings: Settings) -> None:
+        self.app = app
+        self.expected_token = settings.configured_api_token
+        self.max_request_bytes = settings.max_request_bytes
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if not (
+            scope["type"] == "http"
+            and scope.get("method") == "POST"
+            and scope.get("path") == "/v1/translate"
+        ):
+            await self.app(scope, receive, send)
+            return
+
+        headers = scope.get("headers", [])
+        if self.expected_token is not None and not _has_valid_bearer_token(
+            headers, self.expected_token
+        ):
+            await _send_guard_error(
+                send,
+                status_code=401,
+                code="unauthorized",
+                message="A valid bearer token is required",
+                authenticate=True,
+            )
+            return
+
+        content_lengths = [
+            value
+            for name, value in headers
+            if name.lower() == b"content-length"
+        ]
+        for raw_length in content_lengths:
+            try:
+                content_length = int(raw_length)
+            except ValueError:
+                continue
+            if content_length > self.max_request_bytes:
+                await self._send_too_large(send)
+                return
+
+        received_bytes = 0
+        buffered_messages: list[Message] = []
+        while True:
+            message = await receive()
+            buffered_messages.append(message)
+            if message["type"] == "http.request":
+                received_bytes += len(message.get("body", b""))
+                if received_bytes > self.max_request_bytes:
+                    await self._send_too_large(send)
+                    return
+                if not message.get("more_body", False):
+                    break
+            elif message["type"] == "http.disconnect":
+                break
+
+        buffered = iter(buffered_messages)
+
+        async def replay_receive() -> Message:
+            try:
+                return next(buffered)
+            except StopIteration:
+                return await receive()
+
+        await self.app(scope, replay_receive, send)
+
+    async def _send_too_large(self, send: Send) -> None:
+        await _send_guard_error(
+            send,
+            status_code=413,
+            code="request_too_large",
+            message=(
+                "Request body exceeds MAX_REQUEST_BYTES "
+                f"({self.max_request_bytes})"
+            ),
+        )
+
+
+def _has_valid_bearer_token(
+    headers: list[tuple[bytes, bytes]], expected_token: str
+) -> bool:
+    values = [value for name, value in headers if name.lower() == b"authorization"]
+    if len(values) != 1:
+        return False
+    try:
+        scheme, token = values[0].decode("latin-1").split(None, 1)
+    except ValueError:
+        return False
+    return scheme.casefold() == "bearer" and hmac.compare_digest(
+        token.encode("utf-8"), expected_token.encode("utf-8")
+    )
+
+
+async def _send_guard_error(
+    send: Send,
+    *,
+    status_code: int,
+    code: str,
+    message: str,
+    authenticate: bool = False,
+) -> None:
+    body = json.dumps(
+        {"error": {"code": code, "message": message}},
+        separators=(",", ":"),
+    ).encode("utf-8")
+    headers = [
+        (b"content-type", b"application/json"),
+        (b"content-length", str(len(body)).encode("ascii")),
+    ]
+    if authenticate:
+        headers.append((b"www-authenticate", b"Bearer"))
+    await send(
+        {"type": "http.response.start", "status": status_code, "headers": headers}
+    )
+    await send({"type": "http.response.body", "body": body})
+
+
+bearer_scheme = HTTPBearer(auto_error=False)
+
+
+async def require_api_token(
+    request: Request,
+    credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
+) -> None:
+    expected = request.app.state.settings.configured_api_token
+    if expected is None:
+        return
+    if (
+        credentials is None
+        or credentials.scheme.lower() != "bearer"
+        or not hmac.compare_digest(credentials.credentials, expected)
+    ):
+        raise APIError(401, "unauthorized", "A valid bearer token is required")
+
+
+def create_app(
+    settings: Settings | None = None,
+    *,
+    lm_transport: httpx.AsyncBaseTransport | None = None,
+) -> FastAPI:
+    runtime_settings = settings or Settings()
+    cache_namespace = build_cache_namespace(
+        runtime_settings.translation_model,
+        runtime_settings.prompt_version,
+    )
+    cache = TranslationCache(runtime_settings.sqlite_path)
+    lm_studio = LMStudioClient(runtime_settings, transport=lm_transport)
+
+    @asynccontextmanager
+    async def lifespan(application: FastAPI) -> AsyncIterator[None]:
+        await cache.initialize()
+        application.state.settings = runtime_settings
+        application.state.cache = cache
+        application.state.lm_studio = lm_studio
+        try:
+            yield
+        finally:
+            await lm_studio.close()
+
+    application = FastAPI(
+        title="Local Novel Translation Server",
+        version=__version__,
+        lifespan=lifespan,
+    )
+    application.add_middleware(TranslateRequestGuard, settings=runtime_settings)
+
+    @application.exception_handler(APIError)
+    async def handle_api_error(_: Request, error: APIError) -> JSONResponse:
+        headers = {"WWW-Authenticate": "Bearer"} if error.status_code == 401 else None
+        return JSONResponse(
+            status_code=error.status_code,
+            headers=headers,
+            content={"error": {"code": error.code, "message": error.message}},
+        )
+
+    @application.exception_handler(LMStudioError)
+    async def handle_lm_studio_error(
+        _: Request, error: LMStudioError
+    ) -> JSONResponse:
+        return JSONResponse(
+            status_code=error.status_code,
+            content={"error": {"code": error.code, "message": error.message}},
+        )
+
+    @application.exception_handler(sqlite3.Error)
+    async def handle_cache_error(_: Request, __: sqlite3.Error) -> JSONResponse:
+        return JSONResponse(
+            status_code=503,
+            content={
+                "error": {
+                    "code": "cache_unavailable",
+                    "message": "The translation cache is unavailable",
+                }
+            },
+        )
+
+    @application.get("/health", response_model=HealthResponse)
+    async def health() -> HealthResponse:
+        return HealthResponse(
+            status="ok",
+            version=__version__,
+            cacheNamespace=cache_namespace,
+        )
+
+    @application.get("/ready", response_model=ReadyResponse)
+    async def ready(request: Request) -> ReadyResponse:
+        await request.app.state.cache.ping()
+        advertised_models = await request.app.state.lm_studio.advertised_models()
+        model_advertised = any(
+            _model_ids_match(runtime_settings.translation_model, advertised_model)
+            for advertised_model in advertised_models
+        )
+        if not model_advertised:
+            raise APIError(
+                503,
+                "model_not_available",
+                "The configured translation model is not advertised by LM Studio",
+            )
+        return ReadyResponse(
+            status="ready",
+            cache="ready",
+            lmStudio="reachable",
+            model=runtime_settings.translation_model,
+            modelAdvertised=model_advertised,
+            cacheNamespace=cache_namespace,
+        )
+
+    @application.post(
+        "/v1/translate",
+        response_model=TranslateResponse,
+        dependencies=[Depends(require_api_token)],
+    )
+    async def translate(payload: TranslateRequest, request: Request) -> TranslateResponse:
+        _validate_runtime_limits(payload, runtime_settings)
+
+        identities = [
+            CacheIdentity(
+                chapter_key=payload.chapter_key,
+                model=runtime_settings.translation_model,
+                prompt_version=runtime_settings.prompt_version,
+                source_language=payload.source_language,
+                target_language=payload.target_language,
+                source_text=item.text,
+            )
+            for item in payload.items
+        ]
+        cached_values = await request.app.state.cache.get_many(
+            [identity.key for identity in identities]
+        )
+
+        unique_missing: dict[str, CacheIdentity] = {}
+        for identity in identities:
+            if identity.key not in cached_values:
+                unique_missing.setdefault(identity.key, identity)
+
+        fresh_values: dict[str, str] = {}
+        blank_writes: list[CacheWrite] = []
+        translatable: list[tuple[str, CacheIdentity]] = []
+        for index, (cache_key, identity) in enumerate(unique_missing.items()):
+            if not identity.source_text.strip():
+                fresh_values[cache_key] = identity.source_text
+                blank_writes.append(
+                    CacheWrite(identity=identity, translated_text=identity.source_text)
+                )
+            else:
+                translatable.append((f"segment-{index}", identity))
+
+        translated_writes: list[CacheWrite] = []
+        if translatable:
+            translated_by_id = await request.app.state.lm_studio.translate(
+                [
+                    SourceSegment(id=segment_id, text=identity.source_text)
+                    for segment_id, identity in translatable
+                ],
+                source_language=payload.source_language,
+                target_language=payload.target_language,
+            )
+            for segment_id, identity in translatable:
+                translated_text = translated_by_id[segment_id]
+                fresh_values[identity.key] = translated_text
+                translated_writes.append(
+                    CacheWrite(identity=identity, translated_text=translated_text)
+                )
+
+        await request.app.state.cache.put_many([*blank_writes, *translated_writes])
+
+        translations = []
+        for item, identity in zip(payload.items, identities, strict=True):
+            was_cached = identity.key in cached_values
+            translations.append(
+                TranslationItem(
+                    id=item.id,
+                    text=(
+                        cached_values[identity.key]
+                        if was_cached
+                        else fresh_values[identity.key]
+                    ),
+                    cached=was_cached,
+                )
+            )
+        return TranslateResponse(
+            translations=translations,
+            model=runtime_settings.translation_model,
+            cacheNamespace=cache_namespace,
+        )
+
+    return application
+
+
+def _validate_runtime_limits(payload: TranslateRequest, settings: Settings) -> None:
+    if len(payload.items) > settings.max_batch_items:
+        raise APIError(
+            413,
+            "batch_too_large",
+            f"items exceeds MAX_BATCH_ITEMS ({settings.max_batch_items})",
+        )
+    oversized = next(
+        (item for item in payload.items if len(item.text) > settings.max_item_chars),
+        None,
+    )
+    if oversized is not None:
+        raise APIError(
+            413,
+            "item_too_large",
+            f"item {oversized.id!r} exceeds MAX_ITEM_CHARS "
+            f"({settings.max_item_chars})",
+        )
+    total_chars = sum(len(item.text) for item in payload.items)
+    if total_chars > settings.max_batch_chars:
+        raise APIError(
+            413,
+            "batch_text_too_large",
+            f"combined text exceeds MAX_BATCH_CHARS ({settings.max_batch_chars})",
+        )
+
+
+def _model_ids_match(configured_model: str, advertised_model: str) -> bool:
+    """Require the exact identifier that will be sent to chat completions."""
+
+    return configured_model == advertised_model
+
+
+app = create_app()

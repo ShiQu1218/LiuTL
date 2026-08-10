@@ -1,0 +1,60 @@
+package tw.luitl.noveltranslator.ui
+
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class WorkCoordinatorTest {
+    @Test
+    fun `pending translation cannot be replaced by passive restore`() = runTest {
+        val releaseFirst = CompletableDeferred<Unit>()
+        val processed = mutableListOf<WorkMode>()
+        val coordinator = WorkCoordinator(backgroundScope) { request ->
+            processed += request.mode
+            if (processed.size == 1) releaseFirst.await()
+        }
+
+        coordinator.submit(WorkRequest(1, WorkMode.RESTORE_CACHE))
+        runCurrent()
+        coordinator.submit(WorkRequest(1, WorkMode.TRANSLATE_VIEWPORT))
+        coordinator.submit(WorkRequest(1, WorkMode.RESTORE_CACHE))
+        releaseFirst.complete(Unit)
+        runCurrent()
+
+        assertEquals(
+            listOf(WorkMode.RESTORE_CACHE, WorkMode.TRANSLATE_VIEWPORT),
+            processed,
+        )
+    }
+
+    @Test
+    fun `preempting viewport request cancels active work before replacement starts`() = runTest {
+        var invocationCount = 0
+        var firstWasCancelled = false
+        val coordinator = WorkCoordinator(backgroundScope) {
+            invocationCount += 1
+            if (invocationCount == 1) {
+                try {
+                    awaitCancellation()
+                } finally {
+                    firstWasCancelled = true
+                }
+            }
+        }
+        val request = WorkRequest(3, WorkMode.TRANSLATE_VIEWPORT)
+
+        coordinator.submit(request)
+        runCurrent()
+        coordinator.submit(request, preemptActive = true)
+        runCurrent()
+
+        assertTrue(firstWasCancelled)
+        assertEquals(2, invocationCount)
+    }
+}

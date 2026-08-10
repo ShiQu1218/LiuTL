@@ -1,0 +1,540 @@
+from __future__ import annotations
+
+import asyncio
+import json
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+
+import app.cache as cache_module
+from app.cache import build_cache_namespace
+from app.config import Settings
+from app.main import _model_ids_match, create_app
+
+
+def make_settings(tmp_path: Path, **overrides: Any) -> Settings:
+    values: dict[str, Any] = {
+        "sqlite_path": tmp_path / "translations.db",
+        "lm_studio_base_url": "http://lm-studio.test/v1",
+        "translation_model": "qwen3.5-9b",
+    }
+    values.update(overrides)
+    return Settings(_env_file=None, **values)
+
+
+def translation_transport(call_log: list[list[dict[str, str]]]) -> httpx.MockTransport:
+    async def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v1/models":
+            return httpx.Response(
+                200,
+                json={
+                    "object": "list",
+                    "data": [
+                        {
+                            "id": "qwen3.5-9b"
+                        }
+                    ],
+                },
+            )
+        assert request.url.path == "/v1/chat/completions"
+        body = json.loads(request.content)
+        prompt = json.loads(body["messages"][-1]["content"])
+        call_log.append(prompt["items"])
+        translated = [
+            {"id": item["id"], "text": f"繁中：{item['text']}"}
+            for item in reversed(prompt["items"])
+        ]
+        return httpx.Response(
+            200,
+            json={
+                "model": "qwen3.5-9b",
+                "choices": [
+                    {
+                        "finish_reason": "stop",
+                        "message": {
+                            "role": "assistant",
+                            "content": (
+                                "```json\n"
+                                + json.dumps(
+                                    {"translations": translated}, ensure_ascii=False
+                                )
+                                + "\n```"
+                            ),
+                        }
+                    }
+                ],
+            },
+        )
+
+    return httpx.MockTransport(handler)
+
+
+def request_body() -> dict[str, Any]:
+    return {
+        "chapterKey": "https://novel.test/book/1/chapter/2",
+        "sourceLanguage": "ja",
+        "targetLanguage": "zh-Hant-TW",
+        "items": [
+            {"id": "p-1", "text": "第一段"},
+            {"id": "p-2", "text": "第二段"},
+        ],
+    }
+
+
+def test_default_bind_is_loopback_and_matches_android_port() -> None:
+    settings = Settings(_env_file=None)
+
+    assert settings.app_host == "127.0.0.1"
+    assert settings.app_port == 8787
+
+
+def test_health_and_ready(tmp_path: Path) -> None:
+    calls: list[list[dict[str, str]]] = []
+    app = create_app(
+        make_settings(tmp_path), lm_transport=translation_transport(calls)
+    )
+
+    with TestClient(app) as client:
+        namespace = build_cache_namespace("qwen3.5-9b", "1")
+        assert client.get("/health").json() == {
+            "status": "ok",
+            "version": "0.1.0",
+            "cacheNamespace": namespace,
+        }
+        response = client.get("/ready")
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "status": "ready",
+        "cache": "ready",
+        "lmStudio": "reachable",
+        "model": "qwen3.5-9b",
+        "modelAdvertised": True,
+        "cacheNamespace": namespace,
+    }
+
+
+def test_translate_preserves_order_and_persists_cache(tmp_path: Path) -> None:
+    calls: list[list[dict[str, str]]] = []
+    settings = make_settings(tmp_path)
+
+    with TestClient(
+        create_app(settings, lm_transport=translation_transport(calls))
+    ) as client:
+        first = client.post("/v1/translate", json=request_body())
+
+    assert first.status_code == 200
+    assert first.json() == {
+        "translations": [
+            {"id": "p-1", "text": "繁中：第一段", "cached": False},
+            {"id": "p-2", "text": "繁中：第二段", "cached": False},
+        ],
+        "model": "qwen3.5-9b",
+        "cacheNamespace": build_cache_namespace("qwen3.5-9b", "1"),
+    }
+    assert len(calls) == 1
+
+    with TestClient(
+        create_app(settings, lm_transport=translation_transport(calls))
+    ) as client:
+        second = client.post("/v1/translate", json=request_body())
+
+    assert second.status_code == 200
+    assert all(item["cached"] for item in second.json()["translations"])
+    assert len(calls) == 1
+
+
+def test_cache_key_changes_with_language_model_prompt_chapter_and_source(
+    tmp_path: Path,
+) -> None:
+    calls: list[list[dict[str, str]]] = []
+    body = request_body()
+
+    with TestClient(
+        create_app(make_settings(tmp_path), lm_transport=translation_transport(calls))
+    ) as client:
+        assert client.post("/v1/translate", json=body).status_code == 200
+        changed_language = {**body, "targetLanguage": "zh-Hant-HK"}
+        assert client.post("/v1/translate", json=changed_language).status_code == 200
+        changed_chapter = {**body, "chapterKey": "another-chapter"}
+        assert client.post("/v1/translate", json=changed_chapter).status_code == 200
+        changed_source = {
+            **body,
+            "items": [{"id": "p-1", "text": "已修改"}],
+        }
+        assert client.post("/v1/translate", json=changed_source).status_code == 200
+
+    with TestClient(
+        create_app(
+            make_settings(tmp_path, translation_model="another-model"),
+            lm_transport=translation_transport(calls),
+        )
+    ) as client:
+        assert client.post("/v1/translate", json=body).status_code == 200
+
+    with TestClient(
+        create_app(
+            make_settings(tmp_path, prompt_version="2"),
+            lm_transport=translation_transport(calls),
+        )
+    ) as client:
+        assert client.post("/v1/translate", json=body).status_code == 200
+
+    assert len(calls) == 6
+
+
+def test_blank_text_is_cached_without_calling_lm_studio(tmp_path: Path) -> None:
+    calls: list[list[dict[str, str]]] = []
+    body = {
+        "chapterKey": "blank",
+        "items": [{"id": "space", "text": " \n"}],
+    }
+    with TestClient(
+        create_app(make_settings(tmp_path), lm_transport=translation_transport(calls))
+    ) as client:
+        first = client.post("/v1/translate", json=body)
+        second = client.post("/v1/translate", json=body)
+
+    assert first.json()["translations"] == [
+        {"id": "space", "text": " \n", "cached": False}
+    ]
+    assert second.json()["translations"][0]["cached"] is True
+    assert calls == []
+
+
+def test_optional_bearer_token(tmp_path: Path) -> None:
+    calls: list[list[dict[str, str]]] = []
+    app = create_app(
+        make_settings(tmp_path, api_bearer_token="test-secret"),
+        lm_transport=translation_transport(calls),
+    )
+    with TestClient(app) as client:
+        missing = client.post("/v1/translate", json=request_body())
+        wrong = client.post(
+            "/v1/translate",
+            json=request_body(),
+            headers={"Authorization": "Bearer wrong"},
+        )
+        accepted = client.post(
+            "/v1/translate",
+            json=request_body(),
+            headers={"Authorization": "Bearer test-secret"},
+        )
+
+    assert missing.status_code == 401
+    assert missing.headers["www-authenticate"] == "Bearer"
+    assert wrong.status_code == 401
+    assert accepted.status_code == 200
+
+
+def test_bearer_auth_happens_before_large_or_malformed_body(tmp_path: Path) -> None:
+    app = create_app(
+        make_settings(
+            tmp_path,
+            api_bearer_token="test-secret",
+            max_request_bytes=1024,
+        ),
+        lm_transport=translation_transport([]),
+    )
+    with TestClient(app) as client:
+        response = client.post(
+            "/v1/translate",
+            content=b"{" * 2048,
+            headers={"Content-Type": "application/json"},
+        )
+
+    assert response.status_code == 401
+    assert response.json()["error"]["code"] == "unauthorized"
+
+
+def test_request_body_limit_applies_before_json_parsing(tmp_path: Path) -> None:
+    app = create_app(
+        make_settings(tmp_path, max_request_bytes=1024),
+        lm_transport=translation_transport([]),
+    )
+    with TestClient(app) as client:
+        content_length_response = client.post(
+            "/v1/translate",
+            content=b"x" * 1025,
+            headers={"Content-Type": "application/json"},
+        )
+
+    assert content_length_response.status_code == 413
+    assert content_length_response.json()["error"]["code"] == "request_too_large"
+
+
+def test_request_body_limit_counts_chunked_asgi_messages(tmp_path: Path) -> None:
+    app = create_app(
+        make_settings(tmp_path, max_request_bytes=1024),
+        lm_transport=translation_transport([]),
+    )
+    incoming = iter(
+        [
+            {"type": "http.request", "body": b"x" * 600, "more_body": True},
+            {"type": "http.request", "body": b"y" * 600, "more_body": False},
+        ]
+    )
+    outgoing: list[dict[str, Any]] = []
+
+    async def receive() -> dict[str, Any]:
+        return next(incoming)
+
+    async def send(message: dict[str, Any]) -> None:
+        outgoing.append(message)
+
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": "POST",
+        "scheme": "http",
+        "path": "/v1/translate",
+        "raw_path": b"/v1/translate",
+        "query_string": b"",
+        "headers": [(b"content-type", b"application/json")],
+        "client": ("127.0.0.1", 12345),
+        "server": ("testserver", 80),
+        "root_path": "",
+    }
+
+    asyncio.run(app(scope, receive, send))
+
+    response_start = next(
+        message for message in outgoing if message["type"] == "http.response.start"
+    )
+    response_body = next(
+        message for message in outgoing if message["type"] == "http.response.body"
+    )
+    assert response_start["status"] == 413
+    assert json.loads(response_body["body"])["error"]["code"] == "request_too_large"
+
+
+def test_configured_batch_limits_return_clear_error(tmp_path: Path) -> None:
+    calls: list[list[dict[str, str]]] = []
+    app = create_app(
+        make_settings(tmp_path, max_batch_items=1),
+        lm_transport=translation_transport(calls),
+    )
+    with TestClient(app) as client:
+        response = client.post("/v1/translate", json=request_body())
+
+    assert response.status_code == 413
+    assert response.json()["error"]["code"] == "batch_too_large"
+    assert calls == []
+
+
+@pytest.mark.parametrize(
+    ("overrides", "items", "expected_code"),
+    [
+        (
+            {"max_item_chars": 2},
+            [{"id": "p-1", "text": "abc"}],
+            "item_too_large",
+        ),
+        (
+            {"max_batch_chars": 4},
+            [
+                {"id": "p-1", "text": "abc"},
+                {"id": "p-2", "text": "de"},
+            ],
+            "batch_text_too_large",
+        ),
+    ],
+)
+def test_configured_character_limits_return_413(
+    tmp_path: Path,
+    overrides: dict[str, int],
+    items: list[dict[str, str]],
+    expected_code: str,
+) -> None:
+    calls: list[list[dict[str, str]]] = []
+    app = create_app(
+        make_settings(tmp_path, **overrides),
+        lm_transport=translation_transport(calls),
+    )
+    body = request_body()
+    body["items"] = items
+    with TestClient(app) as client:
+        response = client.post("/v1/translate", json=body)
+
+    assert response.status_code == 413
+    assert response.json()["error"]["code"] == expected_code
+    assert calls == []
+
+
+def test_item_count_above_schema_legacy_cap_uses_runtime_413(tmp_path: Path) -> None:
+    calls: list[list[dict[str, str]]] = []
+    app = create_app(
+        make_settings(tmp_path),
+        lm_transport=translation_transport(calls),
+    )
+    body = request_body()
+    body["items"] = [
+        {"id": f"p-{index}", "text": "x"} for index in range(201)
+    ]
+    with TestClient(app) as client:
+        response = client.post("/v1/translate", json=body)
+
+    assert response.status_code == 413
+    assert response.json()["error"]["code"] == "batch_too_large"
+    assert calls == []
+
+
+def test_malformed_lm_studio_output_returns_bad_gateway(tmp_path: Path) -> None:
+    async def handler(_: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "finish_reason": "stop",
+                        "message": {"content": "not translation json"},
+                    }
+                ]
+            },
+        )
+
+    app = create_app(
+        make_settings(tmp_path), lm_transport=httpx.MockTransport(handler)
+    )
+    with TestClient(app) as client:
+        response = client.post("/v1/translate", json=request_body())
+
+    assert response.status_code == 502
+    assert response.json()["error"]["code"] == "invalid_lm_studio_response"
+
+
+def test_truncated_lm_output_is_never_cached(tmp_path: Path) -> None:
+    calls = 0
+
+    async def handler(_: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        translated = {
+            "translations": [
+                {"id": "segment-0", "text": "繁中：第一段"},
+                {"id": "segment-1", "text": "繁中：第二段"},
+            ]
+        }
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "finish_reason": "length",
+                        "message": {"content": json.dumps(translated)},
+                    }
+                ]
+            },
+        )
+
+    app = create_app(
+        make_settings(tmp_path), lm_transport=httpx.MockTransport(handler)
+    )
+    with TestClient(app) as client:
+        first = client.post("/v1/translate", json=request_body())
+        second = client.post("/v1/translate", json=request_body())
+
+    assert first.status_code == 502
+    assert second.status_code == 502
+    assert first.json()["error"]["code"] == "incomplete_lm_studio_response"
+    assert calls == 2
+
+
+def test_ready_rejects_unavailable_model(tmp_path: Path) -> None:
+    async def handler(_: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"data": [{"id": "another-model"}]})
+
+    app = create_app(
+        make_settings(tmp_path), lm_transport=httpx.MockTransport(handler)
+    )
+    with TestClient(app) as client:
+        response = client.get("/ready")
+
+    assert response.status_code == 503
+    assert response.json() == {
+        "error": {
+            "code": "model_not_available",
+            "message": (
+                "The configured translation model is not advertised by LM Studio"
+            ),
+        }
+    }
+
+
+def test_model_matching_requires_the_identifier_sent_to_inference() -> None:
+    assert _model_ids_match("qwen3.5-9b", "qwen3.5-9b")
+    assert not _model_ids_match(
+        "qwen3.5-9b",
+        "lmstudio-community/qwen3.5-9b-GGUF/qwen3.5-9b-Q4_K_M.gguf",
+    )
+    assert not _model_ids_match("model-1", "publisher/model-10-Q4_K_M.gguf")
+
+
+def test_cache_namespace_changes_with_model_and_prompt_version(tmp_path: Path) -> None:
+    transport = translation_transport([])
+    with TestClient(
+        create_app(make_settings(tmp_path), lm_transport=transport)
+    ) as client:
+        original = client.get("/health").json()["cacheNamespace"]
+
+    with TestClient(
+        create_app(
+            make_settings(tmp_path, translation_model="new-model"),
+            lm_transport=translation_transport([]),
+        )
+    ) as client:
+        model_changed = client.get("/health").json()["cacheNamespace"]
+
+    with TestClient(
+        create_app(
+            make_settings(tmp_path, prompt_version="2"),
+            lm_transport=translation_transport([]),
+        )
+    ) as client:
+        prompt_changed = client.get("/health").json()["cacheNamespace"]
+
+    assert len({original, model_changed, prompt_changed}) == 3
+    assert original.startswith("sha256:")
+    assert "qwen" not in original
+
+
+def test_cache_namespace_changes_with_cache_schema(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    original = build_cache_namespace("model", "prompt-v1")
+    monkeypatch.setattr(
+        cache_module,
+        "CACHE_SCHEMA_VERSION",
+        cache_module.CACHE_SCHEMA_VERSION + 1,
+    )
+
+    assert build_cache_namespace("model", "prompt-v1") != original
+
+
+def test_lm_studio_error_does_not_expose_upstream_detail(tmp_path: Path) -> None:
+    secret_path = r"C:\private\models\secret-model.gguf"
+
+    async def handler(_: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            400,
+            json={"error": {"message": f"Failed to load {secret_path}"}},
+        )
+
+    app = create_app(
+        make_settings(tmp_path), lm_transport=httpx.MockTransport(handler)
+    )
+    with TestClient(app) as client:
+        response = client.post("/v1/translate", json=request_body())
+
+    assert response.status_code == 502
+    assert response.json() == {
+        "error": {
+            "code": "lm_studio_error",
+            "message": "LM Studio request failed with HTTP 400",
+        }
+    }
+    assert secret_path not in response.text

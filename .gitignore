@@ -1,0 +1,51 @@
+# Secrets and local configuration
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.jks
+*.keystore
+local.properties
+
+# IDE and operating system
+.idea/
+.vscode/
+*.iml
+.DS_Store
+Thumbs.db
+
+# Android / Gradle
+.gradle/
+**/build/
+captures/
+*.apk
+*.aab
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+.venv/
+venv/
+*.egg-info/
+.eggs/
+dist/
+
+# Runtime data and logs
+data/
+*.sqlite
+*.sqlite3
+*.db
+*.log
+logs/
+
+# Temporary files
+*.tmp
+*.swp
+*.bak
