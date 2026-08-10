@@ -1,0 +1,89 @@
+@echo off
+setlocal EnableExtensions EnableDelayedExpansion
+
+rem Run the local translation API without Docker.
+rem First run creates server\.venv, installs runtime dependencies, and copies .env.
+set "ROOT_DIR=%~dp0"
+set "SERVER_DIR=%ROOT_DIR%server"
+set "VENV_PY=%SERVER_DIR%\.venv\Scripts\python.exe"
+set "CHECK_ONLY=0"
+
+if /I "%~1"=="--check" set "CHECK_ONLY=1"
+
+if not exist "%SERVER_DIR%\pyproject.toml" (
+    echo [ERROR] server\pyproject.toml was not found.
+    goto :failed
+)
+
+pushd "%SERVER_DIR%" || goto :failed
+
+if not exist "%VENV_PY%" (
+    where py >nul 2>nul
+    if not errorlevel 1 (
+        set "PYTHON_BOOTSTRAP=py -3"
+    ) else (
+        where python >nul 2>nul
+        if errorlevel 1 (
+            echo [ERROR] Python 3.11 or newer was not found.
+            echo Install Python, then run this file again.
+            goto :failed_popd
+        )
+        set "PYTHON_BOOTSTRAP=python"
+    )
+
+    !PYTHON_BOOTSTRAP! -c "import sys; raise SystemExit(0 if sys.version_info >= (3, 11) else 1)"
+    if errorlevel 1 (
+        echo [ERROR] Python 3.11 or newer is required.
+        goto :failed_popd
+    )
+
+    echo Creating Python virtual environment...
+    !PYTHON_BOOTSTRAP! -m venv .venv
+    if errorlevel 1 goto :failed_popd
+)
+
+"%VENV_PY%" -c "import sys; raise SystemExit(0 if sys.version_info >= (3, 11) else 1)"
+if errorlevel 1 (
+    echo [ERROR] server\.venv does not contain Python 3.11 or newer.
+    echo Delete server\.venv and run this file again.
+    goto :failed_popd
+)
+
+echo Checking server dependencies...
+"%VENV_PY%" -m pip install --disable-pip-version-check --quiet -e .
+if errorlevel 1 goto :failed_popd
+
+if "%CHECK_ONLY%"=="1" (
+    echo Startup prerequisites are ready.
+    goto :done_popd
+)
+
+if not exist ".env" (
+    copy /y ".env.example" ".env" >nul
+    if errorlevel 1 goto :failed_popd
+    echo Created server\.env from the safe loopback default.
+    echo For phone access, edit server\.env: set API_BEARER_TOKEN and APP_HOST first.
+)
+
+echo.
+echo Translation API: http://127.0.0.1:8787
+echo Load qwen3.5-9b and start LM Studio Local Server before requesting /ready.
+echo Press Ctrl+C to stop the API.
+echo.
+"%VENV_PY%" -m app
+if errorlevel 1 goto :failed_popd
+
+:done_popd
+popd
+endlocal
+exit /b 0
+
+:failed_popd
+popd
+
+:failed
+echo.
+echo Server startup stopped with an error.
+pause
+endlocal
+exit /b 1

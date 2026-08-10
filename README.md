@@ -40,7 +40,8 @@ flowchart LR
 ## 最短啟動流程
 
 1. 在 LM Studio 載入 `qwen3.5-9b`，啟動 OpenAI-compatible local server。使用下方 Compose 時需開啟 **Serve on Local Network** 與 **Require Authentication**，並把 LM Studio token 填入 `server/.env` 的 `LM_STUDIO_API_KEY`；若直接在 host 執行 API，則讓 LM Studio 保持 loopback-only。
-2. 建立 server 設定並啟動翻譯 API：
+2. Windows 不使用 Docker 時，直接執行根目錄的 `快速啟動伺服器.bat`。首次會建立 `server/.venv`、安裝 runtime dependencies，並從範本建立 `server/.env`。預設只監聽 `127.0.0.1:8787`；要讓手機經 VPN 存取時，先在 `server/.env` 設定長隨機 `API_BEARER_TOKEN`，再將 `APP_HOST` 改為翻譯主機私有位址。
+3. 使用 Docker 時，建立 server 設定並啟動翻譯 API：
 
    ```powershell
    if (!(Test-Path .env)) { Copy-Item .env.example .env }
@@ -53,14 +54,14 @@ flowchart LR
    ```
 
    macOS 的設定命令改成 `[ -f .env ] || cp .env.example .env` 與 `[ -f server/.env ] || cp server/.env.example server/.env`，`curl.exe` 改成 `curl`。Compose 預設只發布在 loopback；必須明確填入翻譯主機私有位址，手機才可經 VPN 存取。其他啟動方式見 [Windows／macOS 部署指南](docs/deployment.md)。
-3. 由 PiVPN 產生手機 peer，確認設定內有：
+4. 由 PiVPN 產生手機 peer，確認設定內有：
 
    ```ini
    Endpoint = luis1218.duckdns.org:51820
    ```
 
-4. 手機連上 WireGuard；在 App 設定 API URL 為 `http://<TRANSLATION_SERVER_PRIVATE_IP>:8787/`。只有當 API 確實部署在 VPN gateway 或其反向代理上，才使用預設值 `http://10.6.0.1:8787/`。
-5. 輸入小說網址並前往章節，按「翻譯」。畫面內段落優先，向下捲動會預取，完成的結果會寫入快取。
+5. 手機連上 WireGuard；在 App 設定 API URL 為 `http://<TRANSLATION_SERVER_PRIVATE_IP>:8787/`。只有當 API 確實部署在 VPN gateway 或其反向代理上，才使用預設值 `http://10.6.0.1:8787/`。
+6. 輸入小說網址並前往章節，按「翻譯」。畫面內段落優先，向下捲動會預取，完成的結果會寫入快取。
 
 > App 的目標語言固定為 `zh-Hant-TW`。LM Studio 與模型名稱、API 私有位址都可由設定調整，方便將伺服器由 Windows 搬到 macOS。
 
