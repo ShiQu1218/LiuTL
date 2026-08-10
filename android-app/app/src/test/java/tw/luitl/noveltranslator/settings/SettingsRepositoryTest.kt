@@ -57,6 +57,105 @@ class SettingsRepositoryTest {
     }
 
     @Test
+    fun `legacy settings receive browser translation defaults`() {
+        val legacy = AppSettings(
+            serverBaseUrl = "https://translate.example.com/",
+            apiToken = "legacy-token",
+        )
+
+        assertEquals(DEFAULT_TRANSLATION_MODEL, legacy.translationModel)
+        assertEquals(DEFAULT_SOURCE_LANGUAGE, legacy.sourceLanguage)
+        assertEquals(DEFAULT_TARGET_LANGUAGE, legacy.targetLanguage)
+        assertTrue(legacy.showOriginal)
+    }
+
+    @Test
+    fun `translation settings survive repository recreation`() = runTest {
+        val store = MemorySettingsStore()
+        val firstRepository = SettingsRepository(store)
+
+        firstRepository.saveTranslationSettings(
+            translationModel = "local-model",
+            sourceLanguage = "ja",
+            targetLanguage = "zh-Hant-TW",
+            showOriginal = false,
+        )
+
+        val reloaded = SettingsRepository(store).settings.first()
+        assertEquals("local-model", reloaded.translationModel)
+        assertEquals("ja", reloaded.sourceLanguage)
+        assertEquals("zh-Hant-TW", reloaded.targetLanguage)
+        assertTrue(!reloaded.showOriginal)
+    }
+
+    @Test
+    fun `legacy connection save preserves translation settings`() = runTest {
+        val store = MemorySettingsStore(
+            AppSettings(
+                translationModel = "custom-model",
+                sourceLanguage = "en",
+                targetLanguage = "zh-TW",
+                showOriginal = false,
+            ),
+        )
+        val repository = SettingsRepository(store)
+
+        repository.save("http://192.168.1.20:8787", " token ")
+
+        assertEquals(
+            AppSettings(
+                serverBaseUrl = "http://192.168.1.20:8787/",
+                apiToken = "token",
+                translationModel = "custom-model",
+                sourceLanguage = "en",
+                targetLanguage = "zh-TW",
+                showOriginal = false,
+            ),
+            repository.settings.first(),
+        )
+    }
+
+    @Test
+    fun `invalid persisted fields fall back without overwriting valid flags`() = runTest {
+        val store = MemorySettingsStore(
+            AppSettings(
+                serverBaseUrl = "not a URL",
+                apiToken = " token ",
+                translationModel = " ",
+                sourceLanguage = "",
+                targetLanguage = "   ",
+                showOriginal = false,
+            ),
+        )
+
+        assertEquals(
+            AppSettings(
+                apiToken = "token",
+                showOriginal = false,
+            ),
+            SettingsRepository(store).settings.first(),
+        )
+    }
+
+    @Test
+    fun `reset restores every default`() = runTest {
+        val store = MemorySettingsStore(
+            AppSettings(
+                serverBaseUrl = "https://translate.example.com/",
+                apiToken = "token",
+                translationModel = "custom-model",
+                sourceLanguage = "en",
+                targetLanguage = "zh-TW",
+                showOriginal = false,
+            ),
+        )
+        val repository = SettingsRepository(store)
+
+        assertEquals(AppSettings(), repository.reset())
+        assertEquals(AppSettings(), repository.settings.first())
+    }
+
+    @Test
     fun `observing defaults does not overwrite stored settings`() = runTest {
         val store = MemorySettingsStore(
             AppSettings("https://translate.example.com/", "persisted-token"),

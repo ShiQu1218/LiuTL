@@ -25,7 +25,10 @@ def make_settings(tmp_path: Path, **overrides: Any) -> Settings:
     return Settings(_env_file=None, **values)
 
 
-def translation_transport(call_log: list[list[dict[str, str]]]) -> httpx.MockTransport:
+def translation_transport(
+    call_log: list[list[dict[str, str]]],
+    model_log: list[str] | None = None,
+) -> httpx.MockTransport:
     async def handler(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/v1/models":
             return httpx.Response(
@@ -41,6 +44,8 @@ def translation_transport(call_log: list[list[dict[str, str]]]) -> httpx.MockTra
             )
         assert request.url.path == "/v1/chat/completions"
         body = json.loads(request.content)
+        if model_log is not None:
+            model_log.append(body["model"])
         prompt = json.loads(body["messages"][-1]["content"])
         call_log.append(prompt["items"])
         translated = [
@@ -50,7 +55,7 @@ def translation_transport(call_log: list[list[dict[str, str]]]) -> httpx.MockTra
         return httpx.Response(
             200,
             json={
-                "model": "qwen3.5-9b",
+                "model": body["model"],
                 "choices": [
                     {
                         "finish_reason": "stop",
@@ -101,7 +106,8 @@ def test_health_and_ready(tmp_path: Path) -> None:
         namespace = build_cache_namespace("qwen3.5-9b", "1")
         assert client.get("/health").json() == {
             "status": "ok",
-            "version": "0.1.0",
+            "version": "0.2.0",
+            "model": "qwen3.5-9b",
             "cacheNamespace": namespace,
         }
         response = client.get("/ready")
@@ -119,10 +125,11 @@ def test_health_and_ready(tmp_path: Path) -> None:
 
 def test_translate_preserves_order_and_persists_cache(tmp_path: Path) -> None:
     calls: list[list[dict[str, str]]] = []
+    models: list[str] = []
     settings = make_settings(tmp_path)
 
     with TestClient(
-        create_app(settings, lm_transport=translation_transport(calls))
+        create_app(settings, lm_transport=translation_transport(calls, models))
     ) as client:
         first = client.post("/v1/translate", json=request_body())
 
@@ -136,6 +143,7 @@ def test_translate_preserves_order_and_persists_cache(tmp_path: Path) -> None:
         "cacheNamespace": build_cache_namespace("qwen3.5-9b", "1"),
     }
     assert len(calls) == 1
+    assert models == ["qwen3.5-9b"]
 
     with TestClient(
         create_app(settings, lm_transport=translation_transport(calls))
@@ -145,6 +153,165 @@ def test_translate_preserves_order_and_persists_cache(tmp_path: Path) -> None:
     assert second.status_code == 200
     assert all(item["cached"] for item in second.json()["translations"])
     assert len(calls) == 1
+
+
+def test_translate_model_override_changes_response_and_cache_namespace(
+    tmp_path: Path,
+) -> None:
+    calls: list[list[dict[str, str]]] = []
+    models: list[str] = []
+    body = request_body()
+    body["model"] = "  alternate-model  "
+
+    with TestClient(
+        create_app(
+            make_settings(tmp_path),
+            lm_transport=translation_transport(calls, models),
+        )
+    ) as client:
+        response = client.post("/v1/translate", json=body)
+
+    assert response.status_code == 200
+    assert response.json()["model"] == "alternate-model"
+    assert response.json()["cacheNamespace"] == build_cache_namespace(
+        "alternate-model", "1"
+    )
+    assert models == ["alternate-model"]
+
+
+def test_translate_cache_is_isolated_by_requested_model(tmp_path: Path) -> None:
+    calls: list[list[dict[str, str]]] = []
+    models: list[str] = []
+    default_body = request_body()
+    alternate_body = {**request_body(), "model": "alternate-model"}
+
+    with TestClient(
+        create_app(
+            make_settings(tmp_path),
+            lm_transport=translation_transport(calls, models),
+        )
+    ) as client:
+        default_first = client.post("/v1/translate", json=default_body)
+        alternate_first = client.post("/v1/translate", json=alternate_body)
+        default_second = client.post("/v1/translate", json=default_body)
+        alternate_second = client.post("/v1/translate", json=alternate_body)
+
+    assert not any(item["cached"] for item in default_first.json()["translations"])
+    assert not any(item["cached"] for item in alternate_first.json()["translations"])
+    assert all(item["cached"] for item in default_second.json()["translations"])
+    assert all(item["cached"] for item in alternate_second.json()["translations"])
+    assert models == ["qwen3.5-9b", "alternate-model"]
+    assert default_first.json()["cacheNamespace"] != alternate_first.json()[
+        "cacheNamespace"
+    ]
+
+
+@pytest.mark.parametrize("model", ["", "   ", "x" * 257])
+def test_translate_rejects_invalid_model_id(tmp_path: Path, model: str) -> None:
+    calls: list[list[dict[str, str]]] = []
+    body = {**request_body(), "model": model}
+    with TestClient(
+        create_app(
+            make_settings(tmp_path),
+            lm_transport=translation_transport(calls),
+        )
+    ) as client:
+        response = client.post("/v1/translate", json=body)
+
+    assert response.status_code == 422
+    assert calls == []
+
+
+def test_models_lists_advertised_models_with_namespaces_without_token(
+    tmp_path: Path,
+) -> None:
+    async def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/v1/models"
+        return httpx.Response(
+            200,
+            json={
+                "data": [
+                    {"id": "qwen3.5-9b"},
+                    {"id": "another-model"},
+                    {"id": "another-model"},
+                    {"id": "  trimmed-model  "},
+                    {"id": "   "},
+                    {"id": "x" * 257},
+                ]
+            },
+        )
+
+    app = create_app(
+        make_settings(tmp_path, api_bearer_token="test-secret"),
+        lm_transport=httpx.MockTransport(handler),
+    )
+    with TestClient(app) as client:
+        response = client.get("/v1/models")
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "defaultModel": "qwen3.5-9b",
+        "models": [
+            {
+                "id": "qwen3.5-9b",
+                "cacheNamespace": build_cache_namespace("qwen3.5-9b", "1"),
+            },
+            {
+                "id": "another-model",
+                "cacheNamespace": build_cache_namespace("another-model", "1"),
+            },
+            {
+                "id": "trimmed-model",
+                "cacheNamespace": build_cache_namespace("trimmed-model", "1"),
+            },
+        ],
+    }
+
+
+def test_models_always_includes_configured_default_model(tmp_path: Path) -> None:
+    async def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/v1/models"
+        return httpx.Response(
+            200,
+            json={"data": [{"id": "loaded-model"}]},
+        )
+
+    settings = make_settings(tmp_path, translation_model="configured-alias")
+    app = create_app(settings, lm_transport=httpx.MockTransport(handler))
+    with TestClient(app) as client:
+        response = client.get("/v1/models")
+
+    assert response.status_code == 200
+    assert response.json()["defaultModel"] == "configured-alias"
+    assert [item["id"] for item in response.json()["models"]] == [
+        "configured-alias",
+        "loaded-model",
+    ]
+
+
+def test_models_error_does_not_expose_upstream_detail(tmp_path: Path) -> None:
+    upstream_secret = r"C:\private\models\secret-model.gguf"
+
+    async def handler(_: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            500,
+            json={"error": {"message": f"Failed to load {upstream_secret}"}},
+        )
+
+    app = create_app(
+        make_settings(tmp_path), lm_transport=httpx.MockTransport(handler)
+    )
+    with TestClient(app) as client:
+        response = client.get("/v1/models")
+
+    assert response.status_code == 503
+    assert response.json() == {
+        "error": {
+            "code": "lm_studio_not_ready",
+            "message": "LM Studio readiness check returned HTTP 500",
+        }
+    }
+    assert upstream_secret not in response.text
 
 
 def test_cache_key_changes_with_language_model_prompt_chapter_and_source(
@@ -409,10 +576,12 @@ def test_malformed_lm_studio_output_returns_bad_gateway(tmp_path: Path) -> None:
 
 def test_truncated_lm_output_is_never_cached(tmp_path: Path) -> None:
     calls = 0
+    requested_models: list[str] = []
 
-    async def handler(_: httpx.Request) -> httpx.Response:
+    async def handler(request: httpx.Request) -> httpx.Response:
         nonlocal calls
         calls += 1
+        requested_models.append(json.loads(request.content)["model"])
         translated = {
             "translations": [
                 {"id": "segment-0", "text": "繁中：第一段"},
@@ -434,14 +603,16 @@ def test_truncated_lm_output_is_never_cached(tmp_path: Path) -> None:
     app = create_app(
         make_settings(tmp_path), lm_transport=httpx.MockTransport(handler)
     )
+    body = {**request_body(), "model": "alternate-model"}
     with TestClient(app) as client:
-        first = client.post("/v1/translate", json=request_body())
-        second = client.post("/v1/translate", json=request_body())
+        first = client.post("/v1/translate", json=body)
+        second = client.post("/v1/translate", json=body)
 
     assert first.status_code == 502
     assert second.status_code == 502
     assert first.json()["error"]["code"] == "incomplete_lm_studio_response"
     assert calls == 2
+    assert requested_models == ["alternate-model", "alternate-model"]
 
 
 def test_ready_rejects_unavailable_model(tmp_path: Path) -> None:

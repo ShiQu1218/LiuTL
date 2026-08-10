@@ -52,9 +52,49 @@ class TranslationApiClientTest {
         val body = request.body.readUtf8()
         assertTrue(body.contains("\"targetLanguage\":\"zh-Hant-TW\""))
         assertTrue(body.contains("\"chapterKey\":\"sha256:chapter\""))
+        assertTrue(body.contains("\"model\":\"qwen3.5-9b\""))
         assertEquals("繁中譯文", response.translations.single().text)
         assertTrue(response.translations.single().cached)
         assertEquals("qwen3.5-9b", response.model)
+    }
+
+    @Test
+    fun `loads and validates selectable model catalog`() = runTest {
+        val namespaceA = "sha256:${"a".repeat(64)}"
+        val namespaceB = "sha256:${"b".repeat(64)}"
+        server.enqueue(
+            MockResponse().setBody(
+                """{"defaultModel":"qwen3.5-9b","models":[{"id":"qwen3.5-9b","cacheNamespace":"$namespaceA"},{"id":"gemma-local","cacheNamespace":"$namespaceB"}]}""",
+            ),
+        )
+
+        val catalog = TranslationApiClient(OkHttpClient())
+            .fetchModelCatalog(server.url("/").toString())
+
+        assertEquals("/v1/models", server.takeRequest().path)
+        assertEquals("qwen3.5-9b", catalog.defaultModel)
+        assertEquals(listOf("qwen3.5-9b", "gemma-local"), catalog.models.map { it.id })
+    }
+
+    @Test(expected = TranslationApiException::class)
+    fun `rejects response from a different model`() = runTest {
+        server.enqueue(
+            MockResponse().setBody(
+                """{"translations":[{"id":"p1","text":"譯文","cached":false}],"model":"other-model","cacheNamespace":"sha256:${"a".repeat(64)}"}""",
+            ),
+        )
+
+        TranslationApiClient(OkHttpClient()).translate(
+            baseUrl = server.url("/").toString(),
+            apiToken = "",
+            payload = TranslationRequest(
+                chapterKey = "chapter",
+                sourceLanguage = "auto",
+                targetLanguage = "zh-Hant-TW",
+                items = listOf(TranslationRequestItem("p1", "source")),
+                model = "qwen3.5-9b",
+            ),
+        )
     }
 
     @Test(expected = TranslationApiException::class)

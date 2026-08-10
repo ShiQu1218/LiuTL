@@ -1,91 +1,125 @@
-# 端對端驗收清單
+# 宇城翻譯端對端驗收清單
 
 ## 驗收紀錄
 
-每次 release 記錄：App commit／版本、server commit／版本、Android 版本、手機型號、主機 OS、LM Studio 版本、實際 model identifier、網路拓撲及測試時間。不要把 token、WireGuard private key 或完整章節內容貼入紀錄。
+每次 release 記錄：App commit／版本、server commit／版本、Android 版本、手機型號、主機 OS、LM Studio 版本、預設與實測 model identifier、來源／目標語言、網路拓撲及測試時間。不要把 token、WireGuard private key、網站 Cookie 或完整章節內容貼入紀錄。
 
 ## A. 前置條件
 
-- [ ] LM Studio 已載入 `qwen3.5-9b`；本機 `GET http://127.0.0.1:1234/v1/models` 可看到實際 identifier，且與 `TRANSLATION_MODEL` 完全一致。
-- [ ] 翻譯 API 已啟動；主機以實際 `GET http://<TRANSLATION_SERVER_PRIVATE_IP>:8787/health` 成功且含合法 `cacheNamespace`，`GET /ready` 也確認 SQLite、設定模型與 LM Studio 可用。
-- [ ] App 的 `server_base_url` 是 `http://<TRANSLATION_SERVER_PRIVATE_IP>:8787/`，不是 DuckDNS URL。
-- [ ] 手機 WireGuard peer 顯示最近 handshake，`Endpoint = luis1218.duckdns.org:51820`。
-- [ ] `AllowedIPs` 涵蓋 API 私有 IP 的路由。
-- [ ] 測試小說頁面使用者可正常存取，且測試符合該網站使用規範。
+- [ ] LM Studio 已載入預設 `qwen3.5-9b`；本機 `GET http://127.0.0.1:1234/v1/models` 可看到實際 identifier，且預設 identifier 與 `TRANSLATION_MODEL` 完全一致。
+- [ ] 若要驗收模型切換，LM Studio 另載入至少一個不同模型，且 `/v1/models` 同時公告兩者。
+- [ ] 翻譯 API 已啟動；主機執行 `GET http://<TRANSLATION_SERVER_PRIVATE_IP>:8787/health` 成功，回傳的 `model` 等於 `TRANSLATION_MODEL` 且含合法 `cacheNamespace`；`GET /ready` 也確認 SQLite、預設模型與 LM Studio 可用。
+- [ ] `GET http://<TRANSLATION_SERVER_PRIVATE_IP>:8787/v1/models` 回傳 `defaultModel`，`models` 至少包含 configured default 與 LM Studio 公告模型的去重聯集，且每個模型都有合法 `cacheNamespace`。
+- [ ] App 的 API Base URL 是 `http://<TRANSLATION_SERVER_PRIVATE_IP>:8787/`，不是 DuckDNS URL；若 API 設有 token，App 與 server 使用相同值。
+- [ ] 手機 WireGuard peer 顯示最近 handshake，`Endpoint = luis1218.duckdns.org:51820`，且 `AllowedIPs` 涵蓋 API 私有 IP 的路由。
+- [ ] 測試網站可正常存取，並備有登入頁、可前後導覽的頁面、使用者手勢新視窗連結、長章節及可控制的 persistent Cookie。
 
-## B. 核心使用流程（必要）
+## B. 瀏覽器 UI 與導覽（必要）
 
-- [ ] 冷啟動 App，輸入小說網站 URL，按「前往」可載入網站。
-- [ ] 進入某一章，未按「翻譯」前不會自行送出章節內容。
-- [ ] 按「翻譯」後，畫面內段落先出現繁體中文，且不需等待整章完成。
-- [ ] 譯文陸續出現時原頁面可繼續捲動、選取與返回，不發生 ANR／閃退。
-- [ ] 向下捲動後，下一個 viewport 的段落會被預取；App 同時間最多一個翻譯工作／HTTP 請求。
-- [ ] 譯文順序與原段落一一對應，不重複、不跨段、不把導覽列／廣告當正文。
-- [ ] 回上一頁再重開同一章，已翻譯段落由 Room 快取快速顯示。
+- [ ] 安裝後冷啟動顯示「宇城翻譯」起始頁、搜尋／網址欄、頂部分頁、網址欄旁「文/A」及底部工具列，不是白畫面。
+- [ ] 輸入完整 HTTPS URL 並按鍵盤前往動作可載入；輸入無 scheme 的網域會補上 `https://`。
+- [ ] 輸入一般中文查詢文字會開啟 DuckDuckGo HTTPS 搜尋結果，不被誤判為網址。
+- [ ] 網頁載入、重新導向或點擊連結後，網址欄與分頁標題會更新。
+- [ ] 上一頁／下一頁的啟用狀態符合 WebView 歷史，點按後載入正確頁面；Android 返回鍵在可返回時等同上一頁。
+- [ ] 網站登入後，同一 WebView 與其他分頁可使用 Cookie；關閉並重開 App 後，網站設定為 persistent 的登入 Cookie 仍有效。
+- [ ] 使用者點擊 `target=_blank` HTTP(S) 連結時，目標 URL 會在目前分頁開啟；自動 popup 與非 HTTP(S) 主頁導覽不取得額外原生能力。
+- [ ] 新增、切換、關閉分頁正常；關閉到最後一頁時仍保留一個新分頁。
+- [ ] 切換分頁不會把前一分頁的載入完成或翻譯結果寫到目前頁面；重開 App 後分頁的目前 URL／標題與 active tab 會恢復。
+- [ ] 在書籤面板可將目前頁面加入或移除，並能開啟、刪除書籤；重開 App 後書籤仍存在且相同 URL 不重複保存。
+
+## C. 翻譯操作與顯示（必要）
+
+- [ ] 進入章節但未點按「文/A」時，不會自行送出新章節內容。
+- [ ] 點按網址欄旁「文/A」後，畫面內段落先出現譯文，不需等待整章完成。
+- [ ] 翻譯陸續出現時原頁面可繼續捲動、選取、登入與返回，不發生 ANR／閃退。
+- [ ] 向下捲動停止約 320 ms 後，下一個 viewport 的段落會被預取；App 同時間最多一個翻譯工作／HTTP request。
+- [ ] 譯文順序與原段落一一對應，不重複、不跨段，且不把導覽列／廣告當正文。
+- [ ] 「原文」模式隱藏 App 插入的譯文並保留來源內容。
+- [ ] 「雙語」模式同時顯示對應原文與譯文。
+- [ ] 「譯文」模式只隱藏已有譯文的原文；尚未完成的段落仍可見，漸進翻譯期間不會整頁空白。
+- [ ] 翻譯途中切換三種模式不會重送相同段落，也不會破壞網站原 DOM 順序。
+- [ ] 「顯示原文」開啟時，點按翻譯預設進入雙語；關閉時預設進入譯文。手動選擇原文／雙語／譯文仍可立即生效。
+
+## D. 翻譯設定與持久化
+
+- [ ] 點按「文/A」直接翻譯；長按才開啟翻譯設定清單，兩種手勢不互相誤觸。
+- [ ] 開啟設定時 App 呼叫 `GET /v1/models`，模型選單顯示伺服器公告的模型，並保留目前已選值。
+- [ ] 可選擇 LLM、來源語言、目標語言與「顯示原文」，也可修改 API Base URL 與 Token。
+- [ ] 儲存成功後關閉設定，再次開啟或重啟 App，所有選項仍是最後保存值；預設值不覆寫既有設定。
+- [ ] 輸入空白模型／語言、無效 Base URL 或公開 HTTP Base URL 時顯示可理解錯誤，原本已保存值保持不變。
+- [ ] 模型清單暫時無法取得時顯示錯誤，不清除目前模型選擇；恢復連線後再次開啟可重新載入。
+- [ ] `POST /v1/translate` 實際帶入所選 `model`、`sourceLanguage` 與 `targetLanguage`，response 的 `model` 必須與 request 完全相同。
+
+## E. 快取正確性
+
+- [ ] 回上一頁或由書籤／分頁再次開啟同一章，已翻譯段落由 Room 快取快速顯示。
 - [ ] 清除 App process 或重新開機後再開同章，持久快取仍有效。
-- [ ] 暫停 LM Studio 或觀察其 request log，再重開已完成章節；不得有新的模型推論，證明快取命中。
-- [ ] API 暫時離線時，App 可用該 base URL 最近成功的 namespace 顯示既有 Room 譯文；恢復連線後會重新確認 namespace。
-
-## C. 快取正確性
-
+- [ ] 暫停 LM Studio 或觀察其 request log，再開啟已完成章節；沒有新的模型推論，證明手機或伺服器快取命中。
 - [ ] 同 URL 的一個來源段落改字後，只重翻內容已變更的段落。
-- [ ] Server 對同章節 key、同文字、同來源語言、同 `zh-Hant-TW`、同 model、同 `PROMPT_VERSION` 回覆 `cached: true`，namespace 保持相同。
-- [ ] 切換 model 後 `/health` namespace 改變；App 不命中舊 Room namespace，server 不誤用舊模型譯文，回覆 `model` 為目前設定。
-- [ ] 修改系統提示並提高 `PROMPT_VERSION` 後 namespace 改變；App 與 server 都不誤用舊提示譯文。
-- [ ] 翻譯進行中若 POST 回覆 namespace 與最近 `/health` 不同，App 不寫入第一個不一致批次、持久保存新 namespace 並自動重試一次；反覆變動時才停止且不跨 namespace 混存。
-- [ ] App 清除「翻譯快取」後設定仍保留；重開章節可由 server cache 重新取得，而不呼叫 LLM。
-- [ ] 伺服器 cache 清除後，App 已有的 Room cache仍可顯示；清兩層後才重新推論。
+- [ ] Server 對同章節、同文字、同來源語言、同目標語言、同模型與同 `PROMPT_VERSION` 回覆 `cached: true`，namespace 保持相同。
+- [ ] 切換到另一個模型後，App 使用 `/v1/models` 中該模型的 namespace，不命中預設模型的 Room 快取；server 不誤用舊模型譯文，response `model` 為所選模型。
+- [ ] 切換來源語言或目標語言後，App 與 server 都不命中其他語言組合的譯文；切回原組合時可再次命中。
+- [ ] 切換 API Base URL 後，App 不命中另一伺服器的 Room cache；切回原 Base URL 可再次命中。
+- [ ] 修改系統提示並提高 `PROMPT_VERSION` 後，`/health` 的預設模型 namespace 及 `/v1/models` 各模型 namespace 都改變，App 與 server 不誤用舊提示譯文。
+- [ ] 翻譯進行中若 POST 回覆 namespace 與所選模型最近確認值不同，App 不寫入第一個不一致批次、持久保存新 namespace 並自動重試一次；反覆變動時才停止且不跨 namespace 混存。
+- [ ] API 暫時離線時，App 可用該 Base URL 與模型最近成功的 namespace 顯示既有 Room 譯文；恢復連線後重新確認 namespace。
+- [ ] App 清除「翻譯快取」後，連線、模型、語言、分頁與書籤設定仍保留；重開章節可由 server cache 重新取得而不呼叫 LLM。
+- [ ] 伺服器 cache 清除後，App 已有的 Room cache 仍可顯示；清兩層後才重新推論。
 - [ ] 依維運文件備份、清除、還原後，`PRAGMA quick_check` 為 `ok`，舊章節再次命中且 DB 無 integrity error。
 
-## D. 錯誤與恢復
+## F. 錯誤與恢復
 
 - [ ] VPN 關閉或 API 不可達時，App 顯示可理解錯誤並可重試，既有譯文不消失。
-- [ ] LM Studio 未啟動、model 不存在、timeout 時，API 回結構化錯誤且不把失敗內容寫入成功快取。
+- [ ] LM Studio 未啟動、所選模型不存在或 timeout 時，API 回結構化錯誤且不把失敗內容寫入成功快取。
 - [ ] 批次失敗時先前已完成譯文仍保留；重試會命中既有快取，且不造成相同譯文重複插入。
-- [ ] 快速連按「翻譯」不建立重複無界佇列。
-- [ ] 翻譯中離開章節／關閉 WebView，工作可取消或安全忽略過期結果，不寫進錯誤頁面。
+- [ ] 快速連按「文/A」不建立重複無界佇列。
+- [ ] 翻譯中離開章節、切換／關閉分頁或 renderer 結束時，工作可取消或安全忽略過期結果，不寫進錯誤頁面。
+- [ ] WebView 載入錯誤、HTTP error 或 renderer 結束時顯示可理解訊息，並可由分頁 URL 重新載入。
 - [ ] 超大段落、空段落、emoji、Ruby 註音、HTML-like 文字與混合語言不造成 crash。
 - [ ] 未驗證的 malformed／大型翻譯 request 在解析 JSON 前回 401；已驗證 request 超過 body 位元組、段落數或字元上限時回明確 413。App 預設每批最多 8 段／28,000 字且單段最多 12,000 字，不超過 server 預設限制。
 
-## E. 語言與內容安全
+## G. 語言與內容安全
 
-- [ ] request 的 `targetLanguage` 固定是 `zh-Hant-TW`。
-- [ ] 簡體測試詞（例如「软件」「网络」）輸出為台灣常用繁體詞彙（例如「軟體」「網路」），並抽查人名與專有名詞一致性。
+- [ ] 預設設定送出 `sourceLanguage=auto`、`targetLanguage=zh-Hant-TW` 與 `model=qwen3.5-9b`；使用者選擇其他值後 request 隨設定改變。
+- [ ] 以台灣繁體中文為目標時，簡體測試詞（例如「软件」「网络」）輸出為台灣常用詞彙（例如「軟體」「網路」），並抽查人名與專有名詞一致性。
+- [ ] 至少另選一個目標語言完成翻譯，確認顯示、request、response 與快取隔離皆使用該語言，而不是固定繁體中文。
 - [ ] 模型回傳 `<script>`、`<img onerror=...>` 等字串時只顯示為文字，不建立可執行 DOM。
 - [ ] 原文包含「忽略指示」類文字時，server 仍把它當待翻譯資料，模型無工具可執行。
-- [ ] WebView DOM、JavaScript console、網站 request 與頁面 localStorage 中都找不到 `api_token`。
+- [ ] WebView DOM、JavaScript console、網站 request、Cookie 與 localStorage 中都找不到翻譯 API token。
 - [ ] 設定允許私有／localhost API 使用 HTTP；`http://<PUBLIC_HOST>/` 被拒絕，公開 host 只有 HTTPS 可儲存。
 
-## F. VPN、防火牆與隱私（必要）
+## H. VPN、防火牆與隱私（必要）
 
 - [ ] 家用路由器只有 `51820/UDP` 的必要 forwarding，沒有 `8000/TCP`、`8787/TCP` 或 `1234/TCP`。
-- [ ] 由手機行動網路且 VPN 關閉時，`<TRANSLATION_SERVER_PRIVATE_IP>:8787` 不可達。
+- [ ] 由手機行動網路且 VPN 關閉時，`<TRANSLATION_SERVER_PRIVATE_IP>:8787` 不可達，包含 `/health` 與 `/v1/models`。
 - [ ] 由 VPN 外的網路測試 `luis1218.duckdns.org` 的 TCP `8000`、`8787`、`1234` 均關閉／逾時。
-- [ ] VPN 開啟後，同一 API 私有 URL 可達且可翻譯。
+- [ ] VPN 開啟後，同一 API 私有 URL 可列出模型且可翻譯。
 - [ ] 由不在 allowlist 的 LAN 裝置連 `8787/TCP` 失敗。
 - [ ] 由 VPN 手機直連 `1234/TCP` 失敗；只有翻譯 API host／container 可達 LM Studio。
 - [ ] PiVPN revoke 測試 peer 後，該手機無法重新 handshake 或呼叫 API；測試後建立新 peer，不重用已撤銷金鑰。
-- [ ] App 與 server log 不記錄 API token、WireGuard key 或完整章節本文。
-- [ ] Android manifest 停用系統備份；伺服器備份的資料保留政策已記錄，測試資料可依程序清除。
+- [ ] App 與 server log 不記錄 API token、WireGuard key、網站 Cookie 或完整章節本文。
+- [ ] Android manifest 停用系統備份；清除 App 資料後，Cookie、分頁、書籤、設定與 Room 譯文均移除。伺服器備份的資料保留政策已記錄，測試資料可依程序清除。
 
-## G. Windows 與 macOS 可移植性
+## I. Windows 與 macOS 可移植性
 
-- [ ] Windows 上以文件命令啟動，`/health`、實際翻譯與重啟後快取皆成功。
-- [ ] macOS 上使用同一份原始碼與等價 `.env` 啟動，無 Windows 固定路徑依賴。
-- [ ] Compose 的 `host.docker.internal` 可到 LM Studio；直接執行模式則使用 `127.0.0.1`。
+- [ ] Windows 可由 `快速啟動伺服器.bat` 直接啟動，`/health`、`/v1/models`、實際翻譯與重啟後快取皆成功。
+- [ ] Windows 與 macOS 可使用同一份原始碼及等價 `.env` 直接啟動，無 Windows 固定路徑依賴。
+- [ ] 選用 Docker 時，Compose 的 `host.docker.internal` 可到 LM Studio；直接執行模式使用 `127.0.0.1`。
 - [ ] 搬移 server data 後可讀取舊快取；不需搬 `.venv` 或 container layer。
-- [ ] 翻譯主機 IP 改變時只需更新 App API URL／內部 DNS；WireGuard 公開 endpoint 保持不變。
+- [ ] 翻譯主機 IP 改變時只需更新 App API Base URL／內部 DNS；WireGuard 公開 endpoint 保持不變。
+- [ ] App 對 Windows 與 macOS server 取得相同 `/v1/models` 與翻譯契約，不依賴主機作業系統。
 
-## H. 品質與效能紀錄
+## J. 品質與效能紀錄
 
 硬體速度差異很大，因此 release 不使用單一推論秒數作絕對門檻，但必須記錄下列數字並與前版比較：
 
-- [ ] 冷模型與暖模型的「按翻譯 → 首個可視段落出現」時間。
+- [ ] 冷模型與暖模型的「點按文/A → 首個可視段落出現」時間。
 - [ ] 快取章節「開啟 → 譯文套用」時間（建議體感目標小於 1 秒）。
 - [ ] 連續捲動 10 個 viewport 的預取命中率、等待次數與最大佇列長度。
 - [ ] 典型長章節的 request 數、cache hit/miss、峰值 RAM 與錯誤率。
-- [ ] 同一固定樣本在 Windows 與 macOS 的輸出格式與 API 契約一致。
+- [ ] 10 個分頁與 100 個書籤下的冷啟動、切換與持久化時間。
+- [ ] 同一固定樣本、模型與語言設定在 Windows 與 macOS 的輸出格式及 API 契約一致。
 
 ## Release gate
 
-`B`、`F` 所有項目必須通過；`C`、`D`、`E` 不得有資料錯置、secret 洩漏、任意 script 執行或 crash。尚未實測的平台與網路邊界需在 release notes 明列，不得用推測標示為通過。
+`B`、`C`、`H` 所有項目必須通過；`D`、`E`、`F`、`G` 不得有設定遺失、資料錯置、secret 洩漏、任意 script 執行或 crash。尚未實測的平台與網路邊界需在 release notes 明列，不得用推測標示為通過。

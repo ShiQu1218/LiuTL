@@ -2,8 +2,8 @@
     <style name="Theme.NovelTranslator" parent="android:style/Theme.Material.Light.NoActionBar">
         <item name="android:fontFamily">sans</item>
         <item name="android:windowLightStatusBar">true</item>
-        <item name="android:statusBarColor">#FFF9F2</item>
-        <item name="android:navigationBarColor">#FFF9F2</item>
+        <item name="android:statusBarColor">#FCF9F4</item>
+        <item name="android:navigationBarColor">#FCF9F4</item>
         <item name="android:windowActionModeOverlay">true</item>
     </style>
 </resources>

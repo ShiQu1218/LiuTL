@@ -5,6 +5,8 @@ from pathlib import Path
 from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from .models import MODEL_ID_MAX_LENGTH
+
 
 class Settings(BaseSettings):
     """Runtime configuration loaded from environment variables or ``.env``."""
@@ -18,7 +20,11 @@ class Settings(BaseSettings):
 
     lm_studio_base_url: str = "http://127.0.0.1:1234/v1"
     lm_studio_api_key: str | None = None
-    translation_model: str = "qwen3.5-9b"
+    translation_model: str = Field(
+        default="qwen3.5-9b",
+        min_length=1,
+        max_length=MODEL_ID_MAX_LENGTH,
+    )
     prompt_version: str = Field(
         default="1",
         min_length=1,

@@ -4,6 +4,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 
 LANGUAGE_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9._-]*$"
+MODEL_ID_MAX_LENGTH = 256
 
 
 class TranslateItem(BaseModel):
@@ -38,6 +39,11 @@ class TranslateRequest(BaseModel):
         max_length=64,
         pattern=LANGUAGE_PATTERN,
     )
+    model: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=MODEL_ID_MAX_LENGTH,
+    )
     items: list[TranslateItem] = Field(min_length=1)
 
     @field_validator("chapter_key")
@@ -45,6 +51,15 @@ class TranslateRequest(BaseModel):
     def reject_blank_chapter_key(cls, value: str) -> str:
         if not value.strip():
             raise ValueError("chapterKey must not be blank")
+        return value
+
+    @field_validator("model", mode="before")
+    @classmethod
+    def reject_blank_model(cls, value: object) -> object:
+        if isinstance(value, str):
+            value = value.strip()
+            if not value:
+                raise ValueError("model must not be blank")
         return value
 
     @model_validator(mode="after")
@@ -69,9 +84,24 @@ class TranslateResponse(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
 
+class TranslationModel(BaseModel):
+    id: str = Field(min_length=1, max_length=MODEL_ID_MAX_LENGTH)
+    cache_namespace: str = Field(alias="cacheNamespace")
+
+    model_config = ConfigDict(populate_by_name=True)
+
+
+class ModelsResponse(BaseModel):
+    default_model: str = Field(alias="defaultModel")
+    models: list[TranslationModel]
+
+    model_config = ConfigDict(populate_by_name=True)
+
+
 class HealthResponse(BaseModel):
     status: str
     version: str
+    model: str
     cache_namespace: str = Field(alias="cacheNamespace")
 
     model_config = ConfigDict(populate_by_name=True)

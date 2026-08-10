@@ -1,6 +1,17 @@
-# 本地 LLM 小說翻譯器
+# 宇城翻譯
 
-Android App 內建小說閱讀 WebView；進入章節後按下「翻譯」，會先翻譯目前 viewport 內段落，再預取後續有限段落。手機與伺服器都會以章節／段落內容雜湊保存快取，已讀且內容未變的章節再次開啟時可直接套用繁體中文；模型或提示版本改變時，server 的不透明 `cacheNamespace` 會隔離 App 舊快取。
+「宇城翻譯」是以原生 Kotlin／Jetpack Compose 製作的 Android 小說瀏覽器，翻譯由 VPN 後方的本地 LLM 完成。App 提供搜尋與網址輸入、上一頁／下一頁、WebView Cookie 登入、分頁、書籤，以及原文／雙語／譯文三種顯示模式。進入章節後點按網址列旁的「文/A」，會先翻譯目前 viewport，再預取下方有限段落；已翻譯內容會在手機與伺服器快取，之後開啟相同內容可直接重用。
+
+預設模型是 `qwen3.5-9b`，預設來源語言為自動偵測、目標語言為台灣繁體中文；長按「文/A」可從伺服器模型清單選擇 LLM，並調整來源語言、目標語言與是否顯示原文。
+
+## 第一版功能
+
+- 搜尋或輸入 HTTP(S) 網址；像網址的輸入會自動補上 `https://`，其他文字使用搜尋引擎查詢。
+- 上一頁、下一頁與一般 WebView 瀏覽；Cookie 由 Android WebView 管理，可支援網站登入流程。
+- 分頁的新增、切換、關閉，以及書籤的新增、開啟、刪除；分頁清單、網址、標題與書籤會持久保存。
+- 點按「文/A」翻譯目前頁面；長按開啟翻譯設定。
+- 原文、雙語、譯文三種顯示模式；翻譯中仍可捲動，並會提前處理後續內容。
+- Room 手機快取與 SQLite 伺服器快取；伺服器、模型、提示版本、來源語言及目標語言不同時，不會誤用其他設定的譯文。
 
 ## 安全邊界先看這裡
 
@@ -14,11 +25,11 @@ Android App 內建小說閱讀 WebView；進入章節後按下「翻譯」，會
 
 ```mermaid
 flowchart LR
-    A["Android App<br/>WebView、段落排程、Room 快取"]
+    A["宇城翻譯 Android App<br/>瀏覽器 UI、WebView、DataStore、Room 快取"]
     W["WireGuard / PiVPN<br/>luis1218.duckdns.org:51820 UDP"]
     S["翻譯 API<br/>私有位址 :8787"]
     C[("持久化翻譯快取")]
-    L["LM Studio<br/>localhost :1234<br/>qwen3.5-9b"]
+    L["LM Studio<br/>localhost :1234<br/>預設 qwen3.5-9b"]
 
     A -->|"加密通道內的 HTTP/JSON"| W
     W -->|"僅路由私有 API"| S
@@ -26,21 +37,21 @@ flowchart LR
     S -->|"OpenAI-compatible API"| L
 ```
 
-詳細資料流與隱私邊界見 [系統架構](docs/architecture.md)。
+App 透過 `GET /v1/models` 取得伺服器設定的預設模型、LM Studio 公告模型及各模型的 `cacheNamespace`；翻譯請求會明確帶入選定的模型與語言。詳細資料流與隱私邊界見[系統架構](docs/architecture.md)。
 
 ## 專案目錄
 
 | 目錄 | 用途 |
 | --- | --- |
-| `android-app/` | Android App（minSdk 26，target/compileSdk 35） |
+| `android-app/` | 宇城翻譯 Android App（minSdk 26，target/compileSdk 35） |
 | `server/` | 可在 Windows 或 macOS 執行的本地翻譯 API |
 | `docs/` | 網路、部署、維運及驗收文件 |
-| `docker-compose.yml` | 跨平台容器啟動方式（若採 Docker） |
+| `docker-compose.yml` | 跨平台容器啟動方式（選用 Docker 時） |
 
 ## 最短啟動流程
 
-1. 在 LM Studio 載入 `qwen3.5-9b`，啟動 OpenAI-compatible local server。使用下方 Compose 時需開啟 **Serve on Local Network** 與 **Require Authentication**，並把 LM Studio token 填入 `server/.env` 的 `LM_STUDIO_API_KEY`；若直接在 host 執行 API，則讓 LM Studio 保持 loopback-only。
-2. Windows 不使用 Docker 時，直接執行根目錄的 `快速啟動伺服器.bat`。首次會建立 `server/.venv`、安裝 runtime dependencies，並從範本建立 `server/.env`。預設只監聽 `127.0.0.1:8787`；要讓手機經 VPN 存取時，先在 `server/.env` 設定長隨機 `API_BEARER_TOKEN`，再將 `APP_HOST` 改為翻譯主機私有位址。
+1. 在 LM Studio 載入 `qwen3.5-9b` 或其他要使用的模型，啟動 OpenAI-compatible local server。使用 Compose 時需開啟 **Serve on Local Network** 與 **Require Authentication**，並把 LM Studio token 填入 `server/.env` 的 `LM_STUDIO_API_KEY`；直接在 host 執行 API 時，讓 LM Studio 保持 loopback-only。
+2. Windows 不使用 Docker 時，執行根目錄的 `快速啟動伺服器.bat`。首次會建立 `server/.venv`、安裝 runtime dependencies，並從範本建立 `server/.env`。預設只監聽 `127.0.0.1:8787`；要讓手機經 VPN 存取時，先在 `server/.env` 設定長隨機 `API_BEARER_TOKEN`，再將 `APP_HOST` 改為翻譯主機私有位址。
 3. 使用 Docker 時，建立 server 設定並啟動翻譯 API：
 
    ```powershell
@@ -60,13 +71,14 @@ flowchart LR
    Endpoint = luis1218.duckdns.org:51820
    ```
 
-5. 手機連上 WireGuard；在 App 設定 API URL 為 `http://<TRANSLATION_SERVER_PRIVATE_IP>:8787/`。只有當 API 確實部署在 VPN gateway 或其反向代理上，才使用預設值 `http://10.6.0.1:8787/`。
-6. 輸入小說網址並前往章節，按「翻譯」。畫面內段落優先，向下捲動會預取，完成的結果會寫入快取。
+5. 手機連上 WireGuard；在 App 長按「文/A」，將 API URL 設為 `http://<TRANSLATION_SERVER_PRIVATE_IP>:8787/`，並填入相同 API token。只有當 API 確實部署在 VPN gateway 或其反向代理上，才使用預設值 `http://10.6.0.1:8787/`。
+6. 從上方搜尋或輸入小說網址，進入章節後點按「文/A」。畫面內段落優先，向下捲動會預取，完成結果會寫入快取；上方可隨時切換原文、雙語或譯文。
 
-> App 的目標語言固定為 `zh-Hant-TW`。LM Studio 與模型名稱、API 私有位址都可由設定調整，方便將伺服器由 Windows 搬到 macOS。
+> Docker 不是必要條件。伺服器可直接在 Windows 或 macOS 執行；只要 API 契約與私有 Base URL 不變，App 不依賴伺服器作業系統。
 
 ## 文件
 
+- [Android App 使用與 API 契約](android-app/README.md)
 - [系統架構、資料流與威脅模型](docs/architecture.md)
 - [PiVPN、Windows、macOS 與 Docker 部署](docs/deployment.md)
 - [快取備份、還原與清除](docs/operations.md)
@@ -74,7 +86,7 @@ flowchart LR
 
 ## 開發驗證
 
-各元件的精確命令以其目錄內設定為準；完整端對端步驟見 [驗收清單](docs/acceptance.md)。常用入口：
+各元件的精確命令以其目錄內設定為準；完整端對端步驟見[驗收清單](docs/acceptance.md)。常用入口：
 
 ```powershell
 # Android（Windows）

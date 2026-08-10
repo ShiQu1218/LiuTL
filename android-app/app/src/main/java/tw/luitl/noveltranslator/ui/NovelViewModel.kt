@@ -1,9 +1,11 @@
 package tw.luitl.noveltranslator.ui
 
+import android.os.Bundle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -12,17 +14,62 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import tw.luitl.noveltranslator.NovelTranslatorApplication
+import tw.luitl.noveltranslator.browser.Bookmark
+import tw.luitl.noveltranslator.browser.BrowserRepository
+import tw.luitl.noveltranslator.browser.BrowserSession
+import tw.luitl.noveltranslator.browser.BrowserTab
 import tw.luitl.noveltranslator.settings.AppSettings
 import tw.luitl.noveltranslator.settings.DEFAULT_SERVER_BASE_URL
 import tw.luitl.noveltranslator.settings.SettingsRepository
 import tw.luitl.noveltranslator.translation.TranslationEngine
+import tw.luitl.noveltranslator.translation.TranslationOptions
 import tw.luitl.noveltranslator.web.WebPageGateway
+import tw.luitl.noveltranslator.web.browserInputToUrl
+
+typealias TranslationDisplayMode =
+    tw.luitl.noveltranslator.translation.TranslationDisplayMode
+
+data class BrowserNavigationRequest(
+    val id: Long,
+    val tabId: String,
+    val url: String,
+)
+
+data class BrowserTabUi(
+    val id: String,
+    val title: String,
+    val url: String,
+)
+
+data class BookmarkUi(
+    val id: String,
+    val title: String,
+    val url: String,
+)
 
 data class NovelUiState(
     val urlInput: String = "",
     val currentUrl: String = "",
+    val pageTitle: String = "新分頁",
     val serverBaseUrl: String = DEFAULT_SERVER_BASE_URL,
     val apiToken: String = "",
+    val modelName: String = AppSettings().translationModel,
+    val sourceLanguage: String = AppSettings().sourceLanguage,
+    val targetLanguage: String = AppSettings().targetLanguage,
+    val showOriginal: Boolean = AppSettings().showOriginal,
+    val availableModels: List<String> = listOf(AppSettings().translationModel),
+    val isModelListLoading: Boolean = false,
+    val translationSettingsError: String? = null,
+    val isTranslationSettingsSaving: Boolean = false,
+    val translationSettingsSaveId: Long = 0,
+    val displayMode: TranslationDisplayMode = TranslationDisplayMode.BILINGUAL,
+    val tabs: List<BrowserTabUi> = emptyList(),
+    val activeTabId: String = "",
+    val bookmarks: List<BookmarkUi> = emptyList(),
+    val isCurrentPageBookmarked: Boolean = false,
+    val navigationRequest: BrowserNavigationRequest? = null,
+    val canGoBack: Boolean = false,
+    val canGoForward: Boolean = false,
     val settingsExpanded: Boolean = false,
     val isPageLoading: Boolean = false,
     val pageProgress: Int = 0,
@@ -30,14 +77,16 @@ data class NovelUiState(
     val isTranslating: Boolean = false,
     val completedInRun: Int = 0,
     val totalInRun: Int = 0,
-    val statusMessage: String = "輸入小說章節網址後按「前往」",
+    val statusMessage: String = "輸入網址或搜尋文字",
     val errorMessage: String? = null,
     val browserInstance: Int = 0,
     val showClearCacheConfirmation: Boolean = false,
+    val isClearingCache: Boolean = false,
 )
 
 class NovelViewModel(
     private val settingsRepository: SettingsRepository,
+    private val browserRepository: BrowserRepository,
     private val translationEngine: TranslationEngine,
 ) : ViewModel() {
     val pageGateway = WebPageGateway()
@@ -46,26 +95,56 @@ class NovelViewModel(
     val uiState: StateFlow<NovelUiState> = _uiState.asStateFlow()
 
     private val workCoordinator = WorkCoordinator(viewModelScope, ::process)
-    private var scrollDebounce: kotlinx.coroutines.Job? = null
-    private var pageReadyWork: kotlinx.coroutines.Job? = null
+    private var scrollDebounce: Job? = null
+    private var pageReadyWork: Job? = null
     private var pageEpoch: Long = 0
+    private var navigationSequence: Long = 0
     private var currentSettings = AppSettings()
+    private var currentSession = BrowserSession()
+    private var displayModeBeforeSettings = TranslationDisplayMode.BILINGUAL
     private var settingsLoaded = false
+    private val browserViewStates = linkedMapOf<String, Bundle>()
+    private val discardedBrowserTabs = mutableSetOf<String>()
 
     init {
         viewModelScope.launch {
             settingsRepository.settings.collectLatest { settings ->
+                val isInitialLoad = !settingsLoaded
+                settingsLoaded = true
                 currentSettings = settings
-                if (!settingsLoaded) {
-                    settingsLoaded = true
-                    _uiState.update {
-                        it.copy(
-                            serverBaseUrl = settings.serverBaseUrl,
-                            apiToken = settings.apiToken,
+                _uiState.update { state ->
+                    state.copy(
+                        serverBaseUrl = settings.serverBaseUrl,
+                        apiToken = settings.apiToken,
+                        modelName = settings.translationModel,
+                        sourceLanguage = settings.sourceLanguage,
+                        targetLanguage = settings.targetLanguage,
+                        showOriginal = settings.showOriginal,
+                        availableModels = (
+                            state.availableModels + settings.translationModel
+                            ).distinct(),
+                        displayMode = if (isInitialLoad) {
+                            if (settings.showOriginal) TranslationDisplayMode.BILINGUAL
+                            else TranslationDisplayMode.TRANSLATION
+                        } else {
+                            state.displayMode
+                        },
+                    )
+                }
+                if (isInitialLoad && _uiState.value.currentUrl.isNotBlank()) {
+                    pageGateway.applyDisplayMode(_uiState.value.displayMode)
+                    if (_uiState.value.translationEnabled) {
+                        workCoordinator.submit(
+                            WorkRequest(pageEpoch, WorkMode.TRANSLATE_VIEWPORT),
                         )
+                    } else {
+                        scheduleCacheRestore(pageEpoch)
                     }
                 }
             }
+        }
+        viewModelScope.launch {
+            browserRepository.session.collectLatest(::applyBrowserSession)
         }
     }
 
@@ -73,12 +152,122 @@ class NovelViewModel(
         _uiState.update { it.copy(urlInput = value, errorMessage = null) }
     }
 
+    fun onNavigateInput() {
+        val state = _uiState.value
+        runCatching { browserInputToUrl(state.urlInput) }
+            .onSuccess { url -> requestNavigation(state.activeTabId, url) }
+            .onFailure(::showError)
+    }
+
+    fun onNavigationRequestConsumed(id: Long) {
+        _uiState.update { state ->
+            if (state.navigationRequest?.id == id) state.copy(navigationRequest = null) else state
+        }
+    }
+
     fun onServerBaseUrlChanged(value: String) {
-        _uiState.update { it.copy(serverBaseUrl = value, errorMessage = null) }
+        _uiState.update {
+            it.copy(
+                serverBaseUrl = value,
+                errorMessage = null,
+                translationSettingsError = null,
+            )
+        }
     }
 
     fun onApiTokenChanged(value: String) {
         _uiState.update { it.copy(apiToken = value, errorMessage = null) }
+    }
+
+    fun onModelNameChanged(value: String) {
+        _uiState.update {
+            it.copy(
+                modelName = value,
+                translationSettingsError = null,
+            )
+        }
+    }
+
+    fun onSourceLanguageChanged(value: String) {
+        _uiState.update {
+            it.copy(
+                sourceLanguage = value,
+                translationSettingsError = null,
+            )
+        }
+    }
+
+    fun onTargetLanguageChanged(value: String) {
+        _uiState.update {
+            it.copy(
+                targetLanguage = value,
+                translationSettingsError = null,
+            )
+        }
+    }
+
+    fun onShowOriginalChanged(value: Boolean) {
+        val mode = if (value) {
+            TranslationDisplayMode.BILINGUAL
+        } else {
+            TranslationDisplayMode.TRANSLATION
+        }
+        _uiState.update { it.copy(showOriginal = value, displayMode = mode) }
+        viewModelScope.launch { pageGateway.applyDisplayMode(mode) }
+    }
+
+    fun onDisplayModeChanged(mode: TranslationDisplayMode) {
+        _uiState.update { it.copy(displayMode = mode, errorMessage = null) }
+        viewModelScope.launch { pageGateway.applyDisplayMode(mode) }
+    }
+
+    fun onTranslationSettingsOpened() {
+        displayModeBeforeSettings = _uiState.value.displayMode
+        val baseUrl = currentSettings.serverBaseUrl
+        _uiState.update {
+            it.copy(isModelListLoading = true, translationSettingsError = null)
+        }
+        viewModelScope.launch {
+            runCatching { translationEngine.fetchModelCatalog(baseUrl) }
+                .onSuccess { catalog ->
+                    _uiState.update { state ->
+                        state.copy(
+                            availableModels = (
+                                catalog.models.map { model -> model.id } + state.modelName
+                                ).distinct(),
+                            isModelListLoading = false,
+                            translationSettingsError = null,
+                        )
+                    }
+                }
+                .onFailure { error ->
+                    _uiState.update {
+                        it.copy(
+                            isModelListLoading = false,
+                            translationSettingsError =
+                            error.message ?: "讀取模型清單失敗",
+                        )
+                    }
+                }
+        }
+    }
+
+    fun onTranslationSettingsDismissed() {
+        val settings = currentSettings
+        val mode = displayModeBeforeSettings
+        _uiState.update {
+            it.copy(
+                serverBaseUrl = settings.serverBaseUrl,
+                apiToken = settings.apiToken,
+                modelName = settings.translationModel,
+                sourceLanguage = settings.sourceLanguage,
+                targetLanguage = settings.targetLanguage,
+                showOriginal = settings.showOriginal,
+                displayMode = mode,
+                translationSettingsError = null,
+            )
+        }
+        viewModelScope.launch { pageGateway.applyDisplayMode(mode) }
     }
 
     fun toggleSettings() {
@@ -87,25 +276,120 @@ class NovelViewModel(
 
     fun saveSettings() {
         val draft = _uiState.value
+        val previousSettings = currentSettings
+        _uiState.update {
+            it.copy(isTranslationSettingsSaving = true, translationSettingsError = null)
+        }
         viewModelScope.launch {
             runCatching {
-                settingsRepository.save(draft.serverBaseUrl, draft.apiToken)
+                settingsRepository.save(
+                    AppSettings(
+                        serverBaseUrl = draft.serverBaseUrl,
+                        apiToken = draft.apiToken,
+                        translationModel = draft.modelName,
+                        sourceLanguage = draft.sourceLanguage,
+                        targetLanguage = draft.targetLanguage,
+                        showOriginal = draft.showOriginal,
+                    ),
+                )
             }.onSuccess { saved ->
+                val translationIdentityChanged =
+                    previousSettings.serverBaseUrl != saved.serverBaseUrl ||
+                        previousSettings.translationModel != saved.translationModel ||
+                        previousSettings.sourceLanguage != saved.sourceLanguage ||
+                        previousSettings.targetLanguage != saved.targetLanguage
                 currentSettings = saved
+                if (translationIdentityChanged) cancelPageWork()
                 _uiState.update {
                     it.copy(
                         serverBaseUrl = saved.serverBaseUrl,
                         apiToken = saved.apiToken,
+                        modelName = saved.translationModel,
+                        sourceLanguage = saved.sourceLanguage,
+                        targetLanguage = saved.targetLanguage,
+                        showOriginal = saved.showOriginal,
                         settingsExpanded = false,
-                        statusMessage = "伺服器設定已儲存",
+                        statusMessage = "翻譯設定已儲存",
                         errorMessage = null,
+                        translationSettingsError = null,
+                        isTranslationSettingsSaving = false,
+                        translationSettingsSaveId = it.translationSettingsSaveId + 1,
+                        translationEnabled = if (translationIdentityChanged) {
+                            false
+                        } else {
+                            it.translationEnabled
+                        },
                     )
                 }
-            }.onFailure(::showError)
+                if (translationIdentityChanged) {
+                    viewModelScope.launch {
+                        pageGateway.clearTranslations()
+                        pageGateway.applyDisplayMode(_uiState.value.displayMode)
+                    }
+                }
+            }.onFailure { error ->
+                _uiState.update {
+                    it.copy(
+                        translationSettingsError = error.message ?: "設定儲存失敗",
+                        isTranslationSettingsSaving = false,
+                    )
+                }
+                showError(error)
+            }
         }
     }
 
+    fun onNewTab() {
+        launchBrowserMutation { browserRepository.createTab() }
+    }
+
+    fun onTabSelected(tabId: String) {
+        if (tabId == _uiState.value.activeTabId) return
+        launchBrowserMutation { browserRepository.switchTab(tabId) }
+    }
+
+    fun onTabClosed(tabId: String) {
+        discardBrowserState(tabId)
+        launchBrowserMutation { browserRepository.closeTab(tabId) }
+    }
+
+    fun restoreBrowserState(tabId: String): Bundle? =
+        if (tabId in discardedBrowserTabs) null
+        else browserViewStates[tabId]?.let { state -> Bundle(state) }
+
+    fun saveBrowserState(tabId: String, state: Bundle) {
+        if (tabId in discardedBrowserTabs) return
+        browserViewStates.remove(tabId)
+        browserViewStates[tabId] = Bundle(state)
+        while (browserViewStates.size > MAX_RETAINED_BROWSER_STATES) {
+            browserViewStates.remove(browserViewStates.keys.first())
+        }
+    }
+
+    fun discardBrowserState(tabId: String) {
+        discardedBrowserTabs += tabId
+        browserViewStates.remove(tabId)
+    }
+
+    fun onBookmarkToggle() {
+        val state = _uiState.value
+        if (state.currentUrl.isBlank()) return
+        launchBrowserMutation {
+            browserRepository.toggleBookmark(state.pageTitle, state.currentUrl)
+        }
+    }
+
+    fun onBookmarkSelected(bookmarkId: String) {
+        val bookmark = currentSession.bookmarks.firstOrNull { it.id == bookmarkId } ?: return
+        requestNavigation(_uiState.value.activeTabId, bookmark.url)
+    }
+
+    fun onBookmarkDeleted(bookmarkId: String) {
+        launchBrowserMutation { browserRepository.removeBookmark(bookmarkId) }
+    }
+
     fun requestClearCache() {
+        if (_uiState.value.isClearingCache) return
         _uiState.update { it.copy(showClearCacheConfirmation = true) }
     }
 
@@ -114,36 +398,45 @@ class NovelViewModel(
     }
 
     fun confirmClearCache() {
-        pageEpoch += 1
-        workCoordinator.cancelActiveAndClear()
-        scrollDebounce?.cancel()
-        pageReadyWork?.cancel()
+        if (_uiState.value.isClearingCache) return
+        cancelPageWork()
         _uiState.update {
             it.copy(
                 showClearCacheConfirmation = false,
+                isClearingCache = true,
                 translationEnabled = false,
                 isTranslating = false,
             )
         }
         viewModelScope.launch {
-            runCatching { translationEngine.clearCache() }
+            runCatching {
+                workCoordinator.cancelActiveAndJoin()
+                translationEngine.clearCache()
+                pageGateway.clearTranslations()
+            }
                 .onSuccess {
                     _uiState.update {
                         it.copy(
-                            statusMessage = "本機譯文快取已清除",
+                            displayMode = TranslationDisplayMode.ORIGINAL,
+                            isClearingCache = false,
+                            completedInRun = 0,
+                            totalInRun = 0,
+                            statusMessage = "本機翻譯快取已清除",
                             errorMessage = null,
                         )
                     }
                 }
-                .onFailure(::showError)
+                .onFailure { error ->
+                    _uiState.update { it.copy(isClearingCache = false) }
+                    showError(error)
+                }
         }
     }
 
-    fun onPageStarted(url: String) {
-        pageEpoch += 1
-        workCoordinator.cancelActiveAndClear()
-        scrollDebounce?.cancel()
-        pageReadyWork?.cancel()
+    fun onPageStarted(tabId: String, instance: Int, url: String) {
+        if (!isActiveBrowser(tabId, instance)) return
+        cancelPageWork()
+        val title = _uiState.value.pageTitle
         _uiState.update {
             it.copy(
                 currentUrl = url,
@@ -154,54 +447,126 @@ class NovelViewModel(
                 isTranslating = false,
                 completedInRun = 0,
                 totalInRun = 0,
-                statusMessage = "正在載入章節…",
+                statusMessage = "正在載入網頁…",
                 errorMessage = null,
             )
         }
+        if (tabId.isNotBlank()) {
+            launchBrowserMutation {
+                browserRepository.updateTab(tabId, title, url)
+            }
+        }
     }
 
-    fun onPageFinished(url: String) {
+    fun onPageFinished(tabId: String, instance: Int, url: String, title: String) {
+        if (!isActiveBrowser(tabId, instance)) return
+        val cleanTitle = title.ifBlank { url }
+        _uiState.update { state ->
+            state.copy(
+                currentUrl = url,
+                urlInput = url,
+                pageTitle = cleanTitle,
+                isPageLoading = false,
+                pageProgress = 100,
+                isCurrentPageBookmarked =
+                currentSession.bookmarks.any { bookmark -> bookmark.url == url },
+                statusMessage = "網頁已載入；正在檢查翻譯快取",
+            )
+        }
+        if (tabId.isNotBlank()) {
+            launchBrowserMutation {
+                browserRepository.updateTab(tabId, cleanTitle, url)
+            }
+        }
+        viewModelScope.launch { pageGateway.applyDisplayMode(_uiState.value.displayMode) }
+        scheduleCacheRestore(pageEpoch)
+    }
+
+    fun onTitleChanged(tabId: String, instance: Int, title: String) {
+        if (!isActiveBrowser(tabId, instance) || title.isBlank()) return
+        val state = _uiState.value
+        _uiState.update { it.copy(pageTitle = title) }
+        if (state.currentUrl.isNotBlank()) {
+            launchBrowserMutation {
+                browserRepository.updateTab(tabId, title, state.currentUrl)
+            }
+        }
+    }
+
+    fun onUrlChanged(tabId: String, instance: Int, url: String, isReload: Boolean) {
+        if (!isActiveBrowser(tabId, instance) || url.isBlank()) return
+        val state = _uiState.value
+        if (state.currentUrl == url) return
+        cancelPageWork()
         _uiState.update {
             it.copy(
                 currentUrl = url,
                 urlInput = url,
-                isPageLoading = false,
-                pageProgress = 100,
-                statusMessage = "章節已載入；正在檢查本機譯文快取",
+                translationEnabled = false,
+                isTranslating = false,
+                completedInRun = 0,
+                totalInRun = 0,
+                statusMessage = if (isReload) "網頁已重新載入" else "網頁內容已切換",
+                errorMessage = null,
+                isCurrentPageBookmarked = currentSession.bookmarks.any { bookmark ->
+                    bookmark.url == url
+                },
             )
+        }
+        launchBrowserMutation {
+            browserRepository.updateTab(tabId, state.pageTitle, url)
+        }
+        viewModelScope.launch {
+            pageGateway.clearTranslations()
+            pageGateway.applyDisplayMode(_uiState.value.displayMode)
         }
         scheduleCacheRestore(pageEpoch)
     }
 
-    fun onWebViewReleased() {
-        pageEpoch += 1
-        workCoordinator.cancelActiveAndClear()
-        scrollDebounce?.cancel()
-        pageReadyWork?.cancel()
+    fun onNavigationStateChanged(
+        tabId: String,
+        instance: Int,
+        canGoBack: Boolean,
+        canGoForward: Boolean,
+    ) {
+        if (!isActiveBrowser(tabId, instance)) return
+        _uiState.update {
+            it.copy(canGoBack = canGoBack, canGoForward = canGoForward)
+        }
+    }
+
+    fun onWebViewReleased(tabId: String, instance: Int) {
+        if (!isActiveBrowser(tabId, instance)) return
+        cancelPageWork()
         _uiState.update { it.copy(isTranslating = false) }
     }
 
-    fun onWebViewStateRestored(url: String) {
+    fun onWebViewStateRestored(tabId: String, instance: Int, url: String) {
+        if (!isActiveBrowser(tabId, instance)) return
         _uiState.update {
             it.copy(
                 currentUrl = url,
                 urlInput = url,
                 isPageLoading = false,
                 pageProgress = 100,
-                statusMessage = "頁面已還原；正在檢查本機譯文快取",
+                statusMessage = "頁面已還原；正在檢查翻譯快取",
                 errorMessage = null,
             )
         }
+        _uiState.value.navigationRequest
+            ?.takeIf { request -> request.tabId == tabId && request.url == url }
+            ?.let { request -> onNavigationRequestConsumed(request.id) }
         scheduleCacheRestore(pageEpoch)
     }
 
     private fun scheduleCacheRestore(epoch: Long) {
+        if (_uiState.value.isClearingCache) return
         pageReadyWork?.cancel()
         pageReadyWork = viewModelScope.launch {
             delay(300)
             if (epoch != pageEpoch) return@launch
             workCoordinator.submit(WorkRequest(epoch, WorkMode.RESTORE_CACHE))
-            // Some reader sites append the chapter DOM after onPageFinished.
+            // Reader sites commonly append the chapter DOM after onPageFinished.
             delay(900)
             if (epoch == pageEpoch) {
                 workCoordinator.submit(WorkRequest(epoch, WorkMode.RESTORE_CACHE))
@@ -209,7 +574,8 @@ class NovelViewModel(
         }
     }
 
-    fun onPageProgress(progress: Int) {
+    fun onPageProgress(tabId: String, instance: Int, progress: Int) {
+        if (!isActiveBrowser(tabId, instance)) return
         _uiState.update { state ->
             state.copy(
                 pageProgress = progress.coerceIn(0, 100),
@@ -219,17 +585,26 @@ class NovelViewModel(
     }
 
     fun onTranslateClicked() {
-        if (_uiState.value.currentUrl.isBlank()) {
-            showError(IllegalStateException("請先開啟小說章節"))
+        val state = _uiState.value
+        if (state.isClearingCache) return
+        if (state.currentUrl.isBlank()) {
+            showError(IllegalStateException("請先開啟要翻譯的網頁"))
             return
+        }
+        val mode = if (state.showOriginal) {
+            TranslationDisplayMode.BILINGUAL
+        } else {
+            TranslationDisplayMode.TRANSLATION
         }
         _uiState.update {
             it.copy(
                 translationEnabled = true,
-                statusMessage = "正在擷取畫面內段落…",
+                displayMode = mode,
+                statusMessage = "正在擷取畫面內文字…",
                 errorMessage = null,
             )
         }
+        viewModelScope.launch { pageGateway.applyDisplayMode(mode) }
         pageReadyWork?.cancel()
         workCoordinator.cancelActiveIf { request ->
             request.pageEpoch == pageEpoch && request.mode == WorkMode.RESTORE_CACHE
@@ -237,7 +612,8 @@ class NovelViewModel(
         workCoordinator.submit(WorkRequest(pageEpoch, WorkMode.TRANSLATE_VIEWPORT))
     }
 
-    fun onWebViewScrolled() {
+    fun onWebViewScrolled(tabId: String, instance: Int) {
+        if (!isActiveBrowser(tabId, instance) || _uiState.value.isClearingCache) return
         scrollDebounce?.cancel()
         val epoch = pageEpoch
         scrollDebounce = viewModelScope.launch {
@@ -254,7 +630,8 @@ class NovelViewModel(
         }
     }
 
-    fun onWebError(message: String) {
+    fun onWebError(tabId: String, instance: Int, message: String) {
+        if (!isActiveBrowser(tabId, instance)) return
         _uiState.update {
             it.copy(
                 isPageLoading = false,
@@ -264,19 +641,22 @@ class NovelViewModel(
         }
     }
 
-    fun onRendererGone() {
-        pageEpoch += 1
-        workCoordinator.cancelActiveAndClear()
-        scrollDebounce?.cancel()
-        pageReadyWork?.cancel()
+    fun onRendererGone(tabId: String, instance: Int) {
+        if (!isActiveBrowser(tabId, instance)) return
+        cancelPageWork()
+        val state = _uiState.value
+        val reloadRequest = state.currentUrl.takeIf(String::isNotBlank)?.let { url ->
+            BrowserNavigationRequest(++navigationSequence, tabId, url)
+        }
         _uiState.update {
             it.copy(
                 browserInstance = it.browserInstance + 1,
                 isPageLoading = false,
                 isTranslating = false,
                 translationEnabled = false,
+                navigationRequest = reloadRequest,
                 statusMessage = "瀏覽器已重新建立",
-                errorMessage = "網頁處理程序已中止，請再次按「前往」載入章節",
+                errorMessage = "網頁處理程序已中止，正在重新載入頁面",
             )
         }
     }
@@ -284,29 +664,37 @@ class NovelViewModel(
     fun reportInputError(error: Throwable) = showError(error)
 
     private suspend fun process(request: WorkRequest) {
-        if (request.pageEpoch != pageEpoch) return
+        if (request.pageEpoch != pageEpoch || !settingsLoaded || _uiState.value.isClearingCache) {
+            return
+        }
         val snapshot = pageGateway.snapshot()
         if (snapshot == null || snapshot.paragraphs.isEmpty()) {
             if (request.mode == WorkMode.TRANSLATE_VIEWPORT) {
                 _uiState.update {
                     it.copy(
                         isTranslating = false,
-                        errorMessage = "目前頁面找不到可翻譯的章節段落",
+                        errorMessage = "目前頁面找不到可翻譯的文字段落",
                     )
                 }
             }
             return
         }
 
+        val settings = currentSettings
+        val options = TranslationOptions(
+            model = settings.translationModel,
+            sourceLanguage = settings.sourceLanguage,
+            targetLanguage = settings.targetLanguage,
+        )
         try {
             when (request.mode) {
                 WorkMode.RESTORE_CACHE -> {
                     val result = translationEngine.restoreCached(
-                        snapshot,
-                        currentSettings.serverBaseUrl,
+                        snapshot = snapshot,
+                        baseUrl = settings.serverBaseUrl,
+                        options = options,
                     ) { translations ->
-                        request.pageEpoch == pageEpoch &&
-                            pageGateway.render(snapshot, translations)
+                        renderForCurrentPage(request, snapshot, translations)
                     }
                     if (request.pageEpoch == pageEpoch && result.restoredCount > 0) {
                         _uiState.update {
@@ -316,7 +704,7 @@ class NovelViewModel(
                             )
                         }
                     } else if (request.pageEpoch == pageEpoch && !_uiState.value.translationEnabled) {
-                        _uiState.update { it.copy(statusMessage = "章節已就緒，按「翻譯」開始") }
+                        _uiState.update { it.copy(statusMessage = "網頁已就緒，按文/A 開始翻譯") }
                     }
                 }
 
@@ -332,11 +720,11 @@ class NovelViewModel(
                     }
                     val result = translationEngine.translateViewport(
                         snapshot = snapshot,
-                        baseUrl = currentSettings.serverBaseUrl,
-                        apiToken = currentSettings.apiToken,
+                        baseUrl = settings.serverBaseUrl,
+                        apiToken = settings.apiToken,
+                        options = options,
                         render = { translations ->
-                            request.pageEpoch == pageEpoch &&
-                                pageGateway.render(snapshot, translations)
+                            renderForCurrentPage(request, snapshot, translations)
                         },
                         onProgress = { completed, total ->
                             _uiState.update {
@@ -344,7 +732,7 @@ class NovelViewModel(
                                     completedInRun = completed,
                                     totalInRun = total,
                                     statusMessage = if (total == 0) {
-                                        "畫面內段落已有快取"
+                                        "畫面內譯文已有快取"
                                     } else {
                                         "翻譯中：$completed / $total 段"
                                     },
@@ -379,6 +767,100 @@ class NovelViewModel(
         }
     }
 
+    private suspend fun renderForCurrentPage(
+        request: WorkRequest,
+        snapshot: tw.luitl.noveltranslator.translation.PageSnapshot,
+        translations: List<tw.luitl.noveltranslator.translation.RenderedTranslation>,
+    ): Boolean {
+        if (request.pageEpoch != pageEpoch) return false
+        if (!pageGateway.render(snapshot, translations)) return false
+        return pageGateway.applyDisplayMode(_uiState.value.displayMode)
+    }
+
+    private fun applyBrowserSession(session: BrowserSession) {
+        val previousActiveId = currentSession.activeTabId
+        val activeChanged = previousActiveId != session.activeTabId
+        currentSession = session
+        val active = session.activeTab
+
+        if (activeChanged) {
+            cancelPageWork()
+        }
+
+        val navigation = if (activeChanged && !active?.url.isNullOrBlank()) {
+            BrowserNavigationRequest(
+                id = ++navigationSequence,
+                tabId = session.activeTabId,
+                url = checkNotNull(active).url,
+            )
+        } else {
+            null
+        }
+        _uiState.update { state ->
+            state.copy(
+                tabs = session.tabs.map { it.toUi() },
+                activeTabId = session.activeTabId,
+                bookmarks = session.bookmarks.map { it.toUi() },
+                currentUrl = if (activeChanged) active?.url.orEmpty() else state.currentUrl,
+                urlInput = if (activeChanged) active?.url.orEmpty() else state.urlInput,
+                pageTitle = if (activeChanged) active?.title.orEmpty().ifBlank { "新分頁" }
+                else state.pageTitle,
+                isCurrentPageBookmarked = session.bookmarks.any { bookmark ->
+                    bookmark.url == (if (activeChanged) active?.url.orEmpty() else state.currentUrl)
+                },
+                navigationRequest = navigation ?: if (activeChanged) null else state.navigationRequest,
+                canGoBack = if (activeChanged) false else state.canGoBack,
+                canGoForward = if (activeChanged) false else state.canGoForward,
+                isPageLoading = if (activeChanged) false else state.isPageLoading,
+                translationEnabled = if (activeChanged) false else state.translationEnabled,
+                browserInstance = if (activeChanged && previousActiveId.isNotBlank()) {
+                    state.browserInstance + 1
+                } else {
+                    state.browserInstance
+                },
+                statusMessage = if (activeChanged && active?.url.isNullOrBlank()) {
+                    "輸入網址或搜尋文字"
+                } else {
+                    state.statusMessage
+                },
+                errorMessage = if (activeChanged) null else state.errorMessage,
+            )
+        }
+    }
+
+    private fun requestNavigation(tabId: String, url: String) {
+        if (tabId.isBlank()) {
+            showError(IllegalStateException("瀏覽器分頁尚未就緒"))
+            return
+        }
+        _uiState.update {
+            it.copy(
+                urlInput = url,
+                navigationRequest = BrowserNavigationRequest(++navigationSequence, tabId, url),
+                errorMessage = null,
+            )
+        }
+    }
+
+    private fun isActiveTab(tabId: String): Boolean =
+        tabId.isNotBlank() && tabId == _uiState.value.activeTabId
+
+    private fun isActiveBrowser(tabId: String, instance: Int): Boolean =
+        isActiveTab(tabId) && instance == _uiState.value.browserInstance
+
+    private fun cancelPageWork() {
+        pageEpoch += 1
+        workCoordinator.cancelActiveAndClear()
+        scrollDebounce?.cancel()
+        pageReadyWork?.cancel()
+    }
+
+    private fun launchBrowserMutation(block: suspend () -> BrowserSession) {
+        viewModelScope.launch {
+            runCatching { block() }.onFailure(::showError)
+        }
+    }
+
     private fun showError(error: Throwable) {
         _uiState.update {
             it.copy(
@@ -388,12 +870,19 @@ class NovelViewModel(
         }
     }
 
+    private fun BrowserTab.toUi() = BrowserTabUi(id, title, url)
+
+    private fun Bookmark.toUi() = BookmarkUi(id, title, url)
+
     companion object {
+        private const val MAX_RETAINED_BROWSER_STATES = 8
+
         fun factory(application: NovelTranslatorApplication): ViewModelProvider.Factory =
             object : ViewModelProvider.Factory {
                 @Suppress("UNCHECKED_CAST")
                 override fun <T : ViewModel> create(modelClass: Class<T>): T = NovelViewModel(
                     settingsRepository = application.settingsRepository,
+                    browserRepository = application.browserRepository,
                     translationEngine = application.translationEngine,
                 ) as T
             }

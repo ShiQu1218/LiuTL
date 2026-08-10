@@ -12,6 +12,7 @@ import tw.luitl.noveltranslator.translation.PageGateway
 import tw.luitl.noveltranslator.translation.PageParagraph
 import tw.luitl.noveltranslator.translation.PageSnapshot
 import tw.luitl.noveltranslator.translation.RenderedTranslation
+import tw.luitl.noveltranslator.translation.TranslationDisplayMode
 import tw.luitl.noveltranslator.translation.canonicalPageUrl
 import kotlin.coroutines.resume
 
@@ -19,33 +20,51 @@ class WebPageGateway : PageGateway {
     private var webView: WebView? = null
     private var generation: Long = 0
     private var lastKnownUrl: String? = null
+    private var lastKnownRawUrl: String? = null
 
     fun attach(view: WebView) {
+        if (webView !== view) generation += 1
         webView = view
-        markNavigation(view.url)
+        markNavigation(view, view.url)
     }
 
     fun detach(view: WebView) {
         if (webView === view) webView = null
     }
 
-    fun beginMainFrameNavigation(url: String?) {
-        generation += 1
-        lastKnownUrl = url?.let(::safeCanonicalUrl)
+    fun beginMainFrameNavigation(view: WebView, url: String?) {
+        if (webView !== view) return
+        beginMainFrameNavigation(url)
     }
 
-    fun markNavigation(url: String?) {
+    internal fun beginMainFrameNavigation(url: String?) {
+        generation += 1
+        lastKnownUrl = url?.let(::safeCanonicalUrl)
+        lastKnownRawUrl = url
+    }
+
+    fun markNavigation(view: WebView, url: String?) {
+        if (webView !== view) return
+        markNavigation(url)
+    }
+
+    internal fun markNavigation(url: String?) {
         val normalized = url?.let(::safeCanonicalUrl)
-        if (normalized != null && normalized != lastKnownUrl) {
+        if (normalized != null &&
+            (normalized != lastKnownUrl || url != lastKnownRawUrl)
+        ) {
             generation += 1
             lastKnownUrl = normalized
+            lastKnownRawUrl = url
         }
     }
 
     override suspend fun snapshot(): PageSnapshot? = withContext(Dispatchers.Main.immediate) {
         val view = webView ?: return@withContext null
         val expectedUrl = view.url?.let(::safeCanonicalUrl) ?: return@withContext null
-        if (expectedUrl != lastKnownUrl) markNavigation(expectedUrl)
+        if (expectedUrl != lastKnownUrl || view.url != lastKnownRawUrl) {
+            markNavigation(view, view.url)
+        }
         val expectedGeneration = generation
 
         val encodedResult = view.evaluate(WebScripts.extractParagraphs) ?: return@withContext null
@@ -82,6 +101,25 @@ class WebPageGateway : PageGateway {
         view.evaluate(WebScripts.renderTranslations(base64))
         snapshot.generation == generation &&
             view.url?.let(::safeCanonicalUrl) == currentUrl
+    }
+
+    suspend fun applyDisplayMode(mode: TranslationDisplayMode): Boolean =
+        withContext(Dispatchers.Main.immediate) {
+            val view = webView ?: return@withContext false
+            val expectedGeneration = generation
+            val expectedUrl = view.url?.let(::safeCanonicalUrl) ?: return@withContext false
+            view.evaluate(WebScripts.applyDisplayMode(mode))
+            generation == expectedGeneration &&
+                view.url?.let(::safeCanonicalUrl) == expectedUrl
+        }
+
+    suspend fun clearTranslations(): Boolean = withContext(Dispatchers.Main.immediate) {
+        val view = webView ?: return@withContext false
+        val expectedGeneration = generation
+        val expectedUrl = view.url?.let(::safeCanonicalUrl) ?: return@withContext false
+        view.evaluate(WebScripts.clearTranslations)
+        generation == expectedGeneration &&
+            view.url?.let(::safeCanonicalUrl) == expectedUrl
     }
 
     private suspend fun WebView.evaluate(script: String): String? =

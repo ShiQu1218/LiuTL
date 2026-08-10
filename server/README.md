@@ -29,8 +29,34 @@ source .venv/bin/activate
 
 ### 健康與就緒檢查
 
-- `GET /health`：僅確認 API 程序運作，適合容器健康檢查；保持免 token，並回傳不透明 `cacheNamespace`。
+- `GET /health`：僅確認 API 程序運作，適合容器健康檢查；保持免 token，並回傳 configured default 的 `model` 與不透明 `cacheNamespace`。
 - `GET /ready`：確認 SQLite 可讀取、LM Studio `/v1/models` 可連線，且設定的模型 ID 與 LM Studio 公告的 identifier 完全一致；異常時回傳結構化 `503`。此端點在 VPN 邊界內保持免 token，會顯示模型 ID 與 `cacheNamespace`。
+- `GET /v1/models`：合併 configured default 與 LM Studio 公告模型、依 ID 去重，並為每個模型回傳獨立的 `cacheNamespace`。configured default 即使暫時未被 LM Studio 公告也會列出；實際可用性由 `/ready` 驗證。為了讓 App 在登入翻譯 API 前載入模型選單，此端點與健康檢查相同，在 VPN 邊界內保持免 token。
+
+健康檢查格式：
+
+```json
+{
+  "status": "ok",
+  "version": "0.2.0",
+  "model": "qwen3.5-9b",
+  "cacheNamespace": "sha256:…"
+}
+```
+
+模型清單格式：
+
+```json
+{
+  "defaultModel": "qwen3.5-9b",
+  "models": [
+    {
+      "id": "qwen3.5-9b",
+      "cacheNamespace": "sha256:…"
+    }
+  ]
+}
+```
 
 `cacheNamespace` 是由模型、`PROMPT_VERSION` 與快取 schema 版本雜湊而成，不包含提示詞原文。App 應將它納入本機快取 key；值改變時不要沿用舊譯文。
 
@@ -43,12 +69,15 @@ source .venv/bin/activate
   "chapterKey": "https://example.test/book/1/chapter/2",
   "sourceLanguage": "ja",
   "targetLanguage": "zh-Hant-TW",
+  "model": "qwen3.5-9b",
   "items": [
     { "id": "p-001", "text": "原文第一段" },
     { "id": "p-002", "text": "原文第二段" }
   ]
 }
 ```
+
+`model` 可省略；省略時使用 `TRANSLATION_MODEL`。模型 ID 會去除前後空白，且必須為 1–256 個字元。選用不同模型會使用不同的伺服器與 App 快取 namespace。
 
 回應順序與輸入一致：
 

@@ -1,5 +1,7 @@
 package tw.luitl.noveltranslator.web
 
+import tw.luitl.noveltranslator.translation.TranslationDisplayMode
+
 internal object WebScripts {
     /**
      * Static script only: no URL, paragraph text, token, or other untrusted value is interpolated.
@@ -81,7 +83,13 @@ internal object WebScripts {
               node.setAttribute('data-nt-paragraph-id', id);
             }
             seenIds.add(id);
-            const rect = node.getBoundingClientRect();
+            const renderedNode =
+              document.documentElement.dataset.ntDisplayMode === 'translation' &&
+              node.classList.contains('nt-source-translated') &&
+              node.nextElementSibling?.classList.contains('nt-translation')
+                ? node.nextElementSibling
+                : node;
+            const rect = renderedNode.getBoundingClientRect();
             paragraphs.push({
               id,
               text,
@@ -107,31 +115,11 @@ internal object WebScripts {
           if (!style) {
             style = document.createElement('style');
             style.id = 'nt-translation-style';
-            style.textContent = `
-              .nt-translation {
-                box-sizing: border-box;
-                margin: .45em 0 1em;
-                padding: .7em .85em;
-                border-left: 3px solid #a96d47;
-                border-radius: 0 .45em .45em 0;
-                background: color-mix(in srgb, #a96d47 9%, transparent);
-                color: inherit;
-                font: inherit;
-                line-height: 1.75;
-                white-space: pre-wrap;
-              }
-              .nt-translation::before {
-                content: '繁中';
-                display: inline-block;
-                margin-right: .6em;
-                color: #a96d47;
-                font-size: .72em;
-                font-weight: 700;
-                letter-spacing: .08em;
-                vertical-align: .12em;
-              }
-            `;
+            style.textContent = `$translationStyles`;
             (document.head || document.documentElement).appendChild(style);
+          }
+          if (!document.documentElement.dataset.ntDisplayMode) {
+            document.documentElement.dataset.ntDisplayMode = 'bilingual';
           }
 
           let applied = 0;
@@ -140,6 +128,7 @@ internal object WebScripts {
               `[data-nt-paragraph-id="${'$'}{CSS.escape(item.id)}"]`
             );
             if (!source) continue;
+            source.classList.add('nt-source-translated');
             let translated = source.nextElementSibling;
             if (!translated || !translated.classList.contains('nt-translation')) {
               translated = document.createElement('div');
@@ -152,5 +141,72 @@ internal object WebScripts {
           }
           return applied;
         })();
+    """.trimIndent()
+
+    fun applyDisplayMode(mode: TranslationDisplayMode): String {
+        val value = when (mode) {
+            TranslationDisplayMode.ORIGINAL -> "original"
+            TranslationDisplayMode.BILINGUAL -> "bilingual"
+            TranslationDisplayMode.TRANSLATION -> "translation"
+        }
+        return """
+            (() => {
+              let style = document.getElementById('nt-translation-style');
+              if (!style) {
+                style = document.createElement('style');
+                style.id = 'nt-translation-style';
+                style.textContent = `$translationStyles`;
+                (document.head || document.documentElement).appendChild(style);
+              }
+              document.documentElement.dataset.ntDisplayMode = '$value';
+              return document.documentElement.dataset.ntDisplayMode;
+            })();
+        """.trimIndent()
+    }
+
+    val clearTranslations = """
+        (() => {
+          document.querySelectorAll('.nt-translation[data-nt-for]').forEach((node) => {
+            node.remove();
+          });
+          document.querySelectorAll('[data-nt-paragraph-id].nt-source-translated').forEach((node) => {
+            node.classList.remove('nt-source-translated');
+          });
+          return true;
+        })();
+    """.trimIndent()
+
+    private val translationStyles = """
+        .nt-translation {
+          box-sizing: border-box;
+          margin: .45em 0 1em;
+          padding: .7em .85em;
+          border-left: 3px solid #b6672f;
+          border-radius: 0 .45em .45em 0;
+          background: rgba(182, 103, 47, .09);
+          color: inherit;
+          font: inherit;
+          line-height: 1.75;
+          white-space: pre-wrap;
+        }
+        .nt-translation::before {
+          content: '譯';
+          display: inline-block;
+          margin-right: .6em;
+          color: #b6672f;
+          font-size: .72em;
+          font-weight: 700;
+          letter-spacing: .08em;
+          vertical-align: .12em;
+        }
+        html[data-nt-display-mode="original"] .nt-translation {
+          display: none !important;
+        }
+        html[data-nt-display-mode="translation"] [data-nt-paragraph-id].nt-source-translated {
+          display: none !important;
+        }
+        html[data-nt-display-mode="translation"] .nt-translation {
+          display: block !important;
+        }
     """.trimIndent()
 }

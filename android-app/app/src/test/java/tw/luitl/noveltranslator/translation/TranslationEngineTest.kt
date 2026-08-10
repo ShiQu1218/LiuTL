@@ -32,7 +32,7 @@ class TranslationEngineTest {
         val namespace = "sha256:${"a".repeat(64)}"
         server.enqueue(
             MockResponse().setBody(
-                """{"status":"ok","cacheNamespace":"$namespace"}""",
+                """{"status":"ok","model":"qwen3.5-9b","cacheNamespace":"$namespace"}""",
             ),
         )
         server.enqueue(
@@ -102,7 +102,11 @@ class TranslationEngineTest {
     fun `namespace mismatch is discarded and retried automatically`() = runTest {
         val namespaceA = "sha256:${"a".repeat(64)}"
         val namespaceB = "sha256:${"b".repeat(64)}"
-        server.enqueue(MockResponse().setBody("""{"cacheNamespace":"$namespaceA"}"""))
+        server.enqueue(
+            MockResponse().setBody(
+                """{"model":"qwen3.5-9b","cacheNamespace":"$namespaceA"}""",
+            ),
+        )
         server.enqueue(
             MockResponse().setBody(
                 """{"translations":[{"id":"p1","text":"譯文","cached":false}],"model":"qwen3.5-9b","cacheNamespace":"$namespaceB"}""",
@@ -138,7 +142,12 @@ class TranslationEngineTest {
         val namespaceA = "sha256:${"a".repeat(64)}"
         val namespaceB = "sha256:${"b".repeat(64)}"
         val cache = MemoryTranslationCache().apply {
-            namespaces[serverBaseKeyFor(server.url("/").toString())] = namespaceA
+            namespaces[
+                namespaceStateKeyFor(
+                    serverBaseKeyFor(server.url("/").toString()),
+                    DEFAULT_TRANSLATION_MODEL,
+                )
+            ] = namespaceA
             entries += CachedTranslationEntity(
                 serverBaseKey = serverBaseKeyFor(server.url("/").toString()),
                 serverNamespace = namespaceA,
@@ -197,7 +206,6 @@ class TranslationEngineTest {
         val baseUrl = server.url("/").toString()
         val pageUrl = "https://novel.example/chapter/namespace-state"
         val cache = MemoryTranslationCache().apply {
-            namespaces[serverBaseKeyFor(baseUrl)] = namespaceA
             entries += CachedTranslationEntity(
                 serverBaseKey = serverBaseKeyFor(baseUrl),
                 serverNamespace = namespaceA,
@@ -214,7 +222,11 @@ class TranslationEngineTest {
             title = "Namespace state",
             paragraphs = listOf(PageParagraph("p1", "source", 0, isVisible = true)),
         )
-        server.enqueue(MockResponse().setBody("""{"cacheNamespace":"$namespaceB"}"""))
+        server.enqueue(
+            MockResponse().setBody(
+                """{"model":"qwen3.5-9b","cacheNamespace":"$namespaceB"}""",
+            ),
+        )
         server.enqueue(MockResponse().setResponseCode(503))
 
         val onlineEngine = TranslationEngine(
@@ -223,7 +235,12 @@ class TranslationEngineTest {
             clock = { 100L },
         )
         assertEquals(0, onlineEngine.restoreCached(snapshot, baseUrl) { true }.restoredCount)
-        assertEquals(namespaceB, cache.namespaces[serverBaseKeyFor(baseUrl)])
+        assertEquals(
+            namespaceB,
+            cache.namespaces[
+                namespaceStateKeyFor(serverBaseKeyFor(baseUrl), DEFAULT_TRANSLATION_MODEL)
+            ],
+        )
 
         val offlineRender = mutableListOf<RenderedTranslation>()
         val recreatedEngine = TranslationEngine(
@@ -238,6 +255,171 @@ class TranslationEngineTest {
 
         assertEquals(0, offline.restoredCount)
         assertTrue(offlineRender.isEmpty())
+    }
+
+    @Test
+    fun `custom model and language use catalog namespace and isolated cache key`() = runTest {
+        val namespace = "sha256:${"c".repeat(64)}"
+        server.enqueue(
+            MockResponse().setBody(
+                """{"defaultModel":"qwen3.5-9b","models":[{"id":"qwen3.5-9b","cacheNamespace":"sha256:${"d".repeat(64)}"},{"id":"local-model","cacheNamespace":"$namespace"}]}""",
+            ),
+        )
+        server.enqueue(
+            MockResponse().setBody(
+                """{"translations":[{"id":"p1","text":"Translated","cached":false}],"model":"local-model","cacheNamespace":"$namespace"}""",
+            ),
+        )
+        val cache = MemoryTranslationCache()
+        val engine = TranslationEngine(
+            apiClient = TranslationApiClient(OkHttpClient()),
+            cache = cache,
+        )
+        val snapshot = PageSnapshot(
+            generation = 1,
+            pageUrl = "https://novel.example/chapter/custom",
+            title = "Custom",
+            paragraphs = listOf(PageParagraph("p1", "來源", 0, isVisible = true)),
+        )
+
+        val result = engine.translateViewport(
+            snapshot = snapshot,
+            baseUrl = server.url("/").toString(),
+            apiToken = "",
+            render = { true },
+            options = TranslationOptions(
+                model = "local-model",
+                sourceLanguage = "ja",
+                targetLanguage = "en",
+            ),
+        )
+
+        assertEquals(1, result.translatedCount)
+        assertEquals("/v1/models", server.takeRequest().path)
+        val translateRequest = server.takeRequest()
+        assertTrue(translateRequest.body.readUtf8().contains("\"model\":\"local-model\""))
+        assertEquals("source:ja|target:en", cache.entries.single().targetLanguage)
+    }
+
+    @Test
+    fun `selected default-named model never restores server default model namespace`() = runTest {
+        val serverDefaultNamespace = "sha256:${"a".repeat(64)}"
+        val selectedNamespace = "sha256:${"b".repeat(64)}"
+        val baseUrl = server.url("/").toString()
+        val pageUrl = "https://novel.example/chapter/model-scope"
+        val cache = MemoryTranslationCache().apply {
+            entries += CachedTranslationEntity(
+                serverBaseKey = serverBaseKeyFor(baseUrl),
+                serverNamespace = serverDefaultNamespace,
+                chapterKey = chapterKeyFor(pageUrl),
+                sourceHash = sha256("source"),
+                targetLanguage = TARGET_LANGUAGE,
+                translatedText = "錯誤模型譯文",
+                updatedAtEpochMillis = 1L,
+            )
+        }
+        server.enqueue(
+            MockResponse().setBody(
+                """{"model":"other-model","cacheNamespace":"$serverDefaultNamespace"}""",
+            ),
+        )
+        server.enqueue(
+            MockResponse().setBody(
+                """{"defaultModel":"other-model","models":[{"id":"other-model","cacheNamespace":"$serverDefaultNamespace"},{"id":"qwen3.5-9b","cacheNamespace":"$selectedNamespace"}]}""",
+            ),
+        )
+        val restored = mutableListOf<RenderedTranslation>()
+
+        val result = TranslationEngine(
+            TranslationApiClient(OkHttpClient()),
+            cache,
+        ).restoreCached(
+            snapshot = PageSnapshot(
+                generation = 1,
+                pageUrl = pageUrl,
+                title = "Model scope",
+                paragraphs = listOf(PageParagraph("p1", "source", 0, true)),
+            ),
+            baseUrl = baseUrl,
+        ) { translations ->
+            restored += translations
+            true
+        }
+
+        assertEquals(0, result.restoredCount)
+        assertTrue(restored.isEmpty())
+    }
+
+    @Test
+    fun `legacy health without model cannot authorize unscoped cache`() = runTest {
+        val namespace = "sha256:${"a".repeat(64)}"
+        val baseUrl = server.url("/").toString()
+        val pageUrl = "https://novel.example/chapter/legacy-health"
+        val cache = MemoryTranslationCache().apply {
+            entries += CachedTranslationEntity(
+                serverBaseKey = serverBaseKeyFor(baseUrl),
+                serverNamespace = namespace,
+                chapterKey = chapterKeyFor(pageUrl),
+                sourceHash = sha256("source"),
+                targetLanguage = TARGET_LANGUAGE,
+                translatedText = "未驗證模型譯文",
+                updatedAtEpochMillis = 1L,
+            )
+        }
+        server.enqueue(MockResponse().setBody("""{"cacheNamespace":"$namespace"}"""))
+        server.enqueue(MockResponse().setResponseCode(404))
+
+        val result = TranslationEngine(
+            TranslationApiClient(OkHttpClient()),
+            cache,
+        ).restoreCached(
+            PageSnapshot(
+                generation = 1,
+                pageUrl = pageUrl,
+                title = "Legacy",
+                paragraphs = listOf(PageParagraph("p1", "source", 0, true)),
+            ),
+            baseUrl,
+        ) { true }
+
+        assertEquals(0, result.restoredCount)
+    }
+
+    @Test
+    fun `offline persisted namespace is remembered for later restores`() = runTest {
+        val namespace = "sha256:${"c".repeat(64)}"
+        val baseUrl = server.url("/").toString()
+        val pageUrl = "https://novel.example/chapter/offline-memory"
+        val cache = MemoryTranslationCache().apply {
+            namespaces[
+                namespaceStateKeyFor(serverBaseKeyFor(baseUrl), DEFAULT_TRANSLATION_MODEL)
+            ] = namespace
+            entries += CachedTranslationEntity(
+                serverBaseKey = serverBaseKeyFor(baseUrl),
+                serverNamespace = namespace,
+                chapterKey = chapterKeyFor(pageUrl),
+                sourceHash = sha256("source"),
+                targetLanguage = TARGET_LANGUAGE,
+                translatedText = "離線譯文",
+                updatedAtEpochMillis = 1L,
+            )
+        }
+        server.enqueue(MockResponse().setResponseCode(503))
+        val engine = TranslationEngine(
+            TranslationApiClient(OkHttpClient()),
+            cache,
+            clock = { 100L },
+        )
+        val snapshot = PageSnapshot(
+            generation = 1,
+            pageUrl = pageUrl,
+            title = "Offline",
+            paragraphs = listOf(PageParagraph("p1", "source", 0, true)),
+        )
+
+        assertEquals(1, engine.restoreCached(snapshot, baseUrl) { true }.restoredCount)
+        assertEquals(1, engine.restoreCached(snapshot, baseUrl) { true }.restoredCount)
+        assertEquals(1, server.requestCount)
     }
 }
 

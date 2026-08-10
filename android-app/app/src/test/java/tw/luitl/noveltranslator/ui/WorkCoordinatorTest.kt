@@ -57,4 +57,22 @@ class WorkCoordinatorTest {
         assertTrue(firstWasCancelled)
         assertEquals(2, invocationCount)
     }
+
+    @Test
+    fun `cancel and join waits for active cleanup before returning`() = runTest {
+        val cleanupFinished = CompletableDeferred<Unit>()
+        val coordinator = WorkCoordinator(backgroundScope) {
+            try {
+                awaitCancellation()
+            } finally {
+                cleanupFinished.complete(Unit)
+            }
+        }
+
+        coordinator.submit(WorkRequest(4, WorkMode.TRANSLATE_VIEWPORT))
+        runCurrent()
+        coordinator.cancelActiveAndJoin()
+
+        assertTrue(cleanupFinished.isCompleted)
+    }
 }

@@ -23,10 +23,12 @@ from .config import Settings
 from .lm_studio import LMStudioClient, LMStudioError, SourceSegment
 from .models import (
     HealthResponse,
+    ModelsResponse,
     ReadyResponse,
     TranslateRequest,
     TranslateResponse,
     TranslationItem,
+    TranslationModel,
 )
 
 
@@ -242,6 +244,7 @@ def create_app(
         return HealthResponse(
             status="ok",
             version=__version__,
+            model=runtime_settings.translation_model,
             cacheNamespace=cache_namespace,
         )
 
@@ -268,6 +271,28 @@ def create_app(
             cacheNamespace=cache_namespace,
         )
 
+    @application.get("/v1/models", response_model=ModelsResponse)
+    async def list_models(request: Request) -> ModelsResponse:
+        advertised_models = await request.app.state.lm_studio.advertised_models()
+        selectable_models = list(
+            dict.fromkeys(
+                [runtime_settings.translation_model, *advertised_models]
+            )
+        )
+        return ModelsResponse(
+            defaultModel=runtime_settings.translation_model,
+            models=[
+                TranslationModel(
+                    id=model,
+                    cacheNamespace=build_cache_namespace(
+                        model,
+                        runtime_settings.prompt_version,
+                    ),
+                )
+                for model in selectable_models
+            ],
+        )
+
     @application.post(
         "/v1/translate",
         response_model=TranslateResponse,
@@ -275,11 +300,16 @@ def create_app(
     )
     async def translate(payload: TranslateRequest, request: Request) -> TranslateResponse:
         _validate_runtime_limits(payload, runtime_settings)
+        selected_model = payload.model or runtime_settings.translation_model
+        selected_cache_namespace = build_cache_namespace(
+            selected_model,
+            runtime_settings.prompt_version,
+        )
 
         identities = [
             CacheIdentity(
                 chapter_key=payload.chapter_key,
-                model=runtime_settings.translation_model,
+                model=selected_model,
                 prompt_version=runtime_settings.prompt_version,
                 source_language=payload.source_language,
                 target_language=payload.target_language,
@@ -317,6 +347,7 @@ def create_app(
                 ],
                 source_language=payload.source_language,
                 target_language=payload.target_language,
+                model=selected_model,
             )
             for segment_id, identity in translatable:
                 translated_text = translated_by_id[segment_id]
@@ -343,8 +374,8 @@ def create_app(
             )
         return TranslateResponse(
             translations=translations,
-            model=runtime_settings.translation_model,
-            cacheNamespace=cache_namespace,
+            model=selected_model,
+            cacheNamespace=selected_cache_namespace,
         )
 
     return application

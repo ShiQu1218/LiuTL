@@ -5,6 +5,19 @@ import java.security.MessageDigest
 
 const val TARGET_LANGUAGE = "zh-Hant-TW"
 const val SOURCE_LANGUAGE = "auto"
+const val DEFAULT_TRANSLATION_MODEL = "qwen3.5-9b"
+
+enum class TranslationDisplayMode {
+    ORIGINAL,
+    BILINGUAL,
+    TRANSLATION,
+}
+
+data class TranslationOptions(
+    val model: String = DEFAULT_TRANSLATION_MODEL,
+    val sourceLanguage: String = SOURCE_LANGUAGE,
+    val targetLanguage: String = TARGET_LANGUAGE,
+)
 
 data class PageParagraph(
     val id: String,

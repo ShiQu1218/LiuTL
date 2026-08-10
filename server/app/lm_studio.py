@@ -8,6 +8,7 @@ from typing import Any, Iterable
 import httpx
 
 from .config import Settings
+from .models import MODEL_ID_MAX_LENGTH
 
 
 @dataclass(frozen=True, slots=True)
@@ -88,11 +89,21 @@ class LMStudioClient:
                 "lm_studio_not_ready",
                 "LM Studio readiness response did not contain a model list",
             )
-        return [
-            item["id"]
-            for item in data
-            if isinstance(item, dict) and isinstance(item.get("id"), str)
-        ]
+        models: list[str] = []
+        seen: set[str] = set()
+        for item in data:
+            if not isinstance(item, dict) or not isinstance(item.get("id"), str):
+                continue
+            model_id = item["id"].strip()
+            if (
+                not model_id
+                or len(model_id) > MODEL_ID_MAX_LENGTH
+                or model_id in seen
+            ):
+                continue
+            seen.add(model_id)
+            models.append(model_id)
+        return models
 
     async def translate(
         self,
@@ -100,11 +111,12 @@ class LMStudioClient:
         *,
         source_language: str,
         target_language: str,
+        model: str | None = None,
     ) -> dict[str, str]:
         segment_list = list(segments)
         expected_sources = {segment.id: segment.text for segment in segment_list}
         request_payload = {
-            "model": self.settings.translation_model,
+            "model": model if model is not None else self.settings.translation_model,
             "temperature": 0.1,
             "max_tokens": self.settings.lm_studio_max_tokens,
             "stream": False,

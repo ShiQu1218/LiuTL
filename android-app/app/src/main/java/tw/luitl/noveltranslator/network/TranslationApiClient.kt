@@ -15,6 +15,7 @@ import java.io.IOException
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
+import tw.luitl.noveltranslator.translation.DEFAULT_TRANSLATION_MODEL
 
 @Serializable
 data class TranslationRequest(
@@ -22,6 +23,7 @@ data class TranslationRequest(
     val sourceLanguage: String,
     val targetLanguage: String,
     val items: List<TranslationRequestItem>,
+    val model: String = DEFAULT_TRANSLATION_MODEL,
 )
 
 @Serializable
@@ -51,7 +53,22 @@ private data class ApiErrorEnvelope(val error: ApiErrorBody)
 private data class ApiErrorBody(val code: String, val message: String)
 
 @Serializable
-private data class HealthResponse(val cacheNamespace: String)
+data class TranslationServerHealth(
+    val cacheNamespace: String,
+    val model: String? = null,
+)
+
+@Serializable
+data class TranslationModelCatalog(
+    val defaultModel: String,
+    val models: List<TranslationModelInfo>,
+)
+
+@Serializable
+data class TranslationModelInfo(
+    val id: String,
+    val cacheNamespace: String,
+)
 
 class TranslationApiException(message: String) : Exception(message)
 
@@ -60,9 +77,36 @@ class TranslationApiClient(
     private val json: Json = Json {
         ignoreUnknownKeys = true
         explicitNulls = false
+        encodeDefaults = true
     },
 ) {
-    suspend fun fetchCacheNamespace(baseUrl: String): String {
+    suspend fun fetchModelCatalog(baseUrl: String): TranslationModelCatalog {
+        val endpoint = baseUrl.toHttpUrl().resolve("v1/models")
+            ?: throw IllegalArgumentException("伺服器網址格式不正確")
+        val call = client.newCall(
+            Request.Builder()
+                .url(endpoint)
+                .get()
+                .header("Accept", "application/json")
+                .build(),
+        )
+        call.timeout().timeout(4, TimeUnit.SECONDS)
+        return call.await().use { response ->
+            val body = response.body?.string().orEmpty()
+            if (!response.isSuccessful) {
+                throw TranslationApiException("模型清單讀取失敗（HTTP ${response.code}）")
+            }
+            val catalog = runCatching {
+                json.decodeFromString(TranslationModelCatalog.serializer(), body)
+            }.getOrElse {
+                throw TranslationApiException("翻譯伺服器回傳的模型清單格式不正確")
+            }
+            validateModelCatalog(catalog)
+            catalog
+        }
+    }
+
+    suspend fun fetchHealth(baseUrl: String): TranslationServerHealth {
         val endpoint = baseUrl.toHttpUrl().resolve("health")
             ?: throw IllegalArgumentException("伺服器網址格式不正確")
         val call = client.newCall(
@@ -78,15 +122,23 @@ class TranslationApiClient(
                 throw TranslationApiException("健康檢查失敗（HTTP ${response.code}）")
             }
             val body = response.body?.string().orEmpty()
-            val namespace = runCatching {
-                json.decodeFromString(HealthResponse.serializer(), body).cacheNamespace
+            val health = runCatching {
+                json.decodeFromString(TranslationServerHealth.serializer(), body)
             }.getOrElse {
                 throw TranslationApiException("健康檢查缺少快取命名空間")
             }
-            validateCacheNamespace(namespace)
-            namespace
+            validateCacheNamespace(health.cacheNamespace)
+            if (health.model != null &&
+                (health.model.isBlank() || health.model.length > 256 || health.model != health.model.trim())
+            ) {
+                throw TranslationApiException("健康檢查回傳的模型名稱不正確")
+            }
+            health
         }
     }
+
+    suspend fun fetchCacheNamespace(baseUrl: String): String =
+        fetchHealth(baseUrl).cacheNamespace
 
     suspend fun translate(
         baseUrl: String,
@@ -94,6 +146,9 @@ class TranslationApiClient(
         payload: TranslationRequest,
     ): TranslationResponse {
         require(payload.items.isNotEmpty()) { "翻譯批次不可為空" }
+        require(payload.model.isNotBlank() && payload.model.length <= 256) {
+            "翻譯模型名稱必須有效"
+        }
         val requestIds = payload.items.map(TranslationRequestItem::id)
         require(
             requestIds.size == requestIds.toSet().size &&
@@ -168,7 +223,27 @@ class TranslationApiClient(
             if (response.model.isBlank()) {
                 throw TranslationApiException("翻譯伺服器未回傳模型名稱")
             }
+            if (response.model != request.model) {
+                throw TranslationApiException("翻譯伺服器使用的模型與請求不一致")
+            }
             validateCacheNamespace(response.cacheNamespace)
+        }
+
+        internal fun validateModelCatalog(catalog: TranslationModelCatalog) {
+            if (catalog.defaultModel.isBlank() ||
+                catalog.defaultModel.length > 256 ||
+                catalog.defaultModel != catalog.defaultModel.trim()
+            ) {
+                throw TranslationApiException("翻譯伺服器的預設模型名稱不正確")
+            }
+            val ids = catalog.models.map(TranslationModelInfo::id)
+            if (catalog.defaultModel !in ids ||
+                ids.size != ids.toSet().size ||
+                ids.any { it.isBlank() || it.length > 256 || it != it.trim() }
+            ) {
+                throw TranslationApiException("翻譯伺服器的模型清單含有無效或重複項目")
+            }
+            catalog.models.forEach { validateCacheNamespace(it.cacheNamespace) }
         }
 
         private fun validateCacheNamespace(value: String) {

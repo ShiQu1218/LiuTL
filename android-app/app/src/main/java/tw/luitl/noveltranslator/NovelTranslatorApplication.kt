@@ -3,6 +3,7 @@ package tw.luitl.noveltranslator
 import android.app.Application
 import androidx.room.Room
 import okhttp3.OkHttpClient
+import tw.luitl.noveltranslator.browser.BrowserRepository
 import tw.luitl.noveltranslator.cache.AppDatabase
 import tw.luitl.noveltranslator.cache.RoomTranslationCache
 import tw.luitl.noveltranslator.network.TranslationApiClient
@@ -12,6 +13,7 @@ import java.util.concurrent.TimeUnit
 
 class NovelTranslatorApplication : Application() {
     val settingsRepository by lazy { SettingsRepository(this) }
+    val browserRepository by lazy { BrowserRepository(this) }
 
     val translationEngine by lazy {
         val database = Room.databaseBuilder(

@@ -2,6 +2,7 @@ package tw.luitl.noveltranslator.ui
 
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 
@@ -53,6 +54,11 @@ internal class WorkCoordinator(
     fun cancelActiveAndClear() {
         pending = null
         activeJob?.cancel()
+    }
+
+    suspend fun cancelActiveAndJoin() {
+        pending = null
+        activeJob?.cancelAndJoin()
     }
 
     private fun mergePending(incoming: WorkRequest): Boolean {

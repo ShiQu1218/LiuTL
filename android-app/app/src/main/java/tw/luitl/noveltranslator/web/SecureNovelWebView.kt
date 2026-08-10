@@ -4,6 +4,8 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Bitmap
 import android.net.Uri
+import android.os.Message
+import android.webkit.CookieManager
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
@@ -15,7 +17,10 @@ import android.webkit.WebViewClient
 
 data class WebViewCallbacks(
     val onPageStarted: (String) -> Unit,
-    val onPageFinished: (String) -> Unit,
+    val onPageFinished: (String, String) -> Unit,
+    val onUrlChanged: (url: String, isReload: Boolean) -> Unit,
+    val onTitleChanged: (String) -> Unit,
+    val onNavigationStateChanged: (canGoBack: Boolean, canGoForward: Boolean) -> Unit,
     val onProgress: (Int) -> Unit,
     val onScroll: () -> Unit,
     val onError: (String) -> Unit,
@@ -36,11 +41,15 @@ class SecureNovelWebView(
             allowFileAccess = false
             allowContentAccess = false
             javaScriptCanOpenWindowsAutomatically = false
-            setSupportMultipleWindows(false)
+            setSupportMultipleWindows(true)
             mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
             cacheMode = WebSettings.LOAD_DEFAULT
             safeBrowsingEnabled = true
             mediaPlaybackRequiresUserGesture = true
+        }
+        CookieManager.getInstance().apply {
+            setAcceptCookie(true)
+            setAcceptThirdPartyCookies(this@SecureNovelWebView, true)
         }
         removeJavascriptInterface("searchBoxJavaBridge_")
         removeJavascriptInterface("accessibility")
@@ -49,6 +58,63 @@ class SecureNovelWebView(
         webChromeClient = object : WebChromeClient() {
             override fun onProgressChanged(view: WebView?, newProgress: Int) {
                 callbacks.onProgress(newProgress)
+            }
+
+            override fun onReceivedTitle(view: WebView?, title: String?) {
+                title?.takeIf(String::isNotBlank)?.let(callbacks.onTitleChanged)
+            }
+
+            override fun onCreateWindow(
+                view: WebView?,
+                isDialog: Boolean,
+                isUserGesture: Boolean,
+                resultMsg: Message?,
+            ): Boolean {
+                if (!isUserGesture || resultMsg == null) return false
+                val transport = resultMsg.obj as? WebView.WebViewTransport ?: return false
+                val popup = WebView(context).apply {
+                    settings.javaScriptEnabled = true
+                    settings.domStorageEnabled = true
+                }
+                CookieManager.getInstance().setAcceptThirdPartyCookies(popup, true)
+                var forwarded = false
+                fun forward(url: String): Boolean {
+                    if (forwarded) return true
+                    val scheme = Uri.parse(url).scheme?.lowercase()
+                    if (scheme != "http" && scheme != "https") return false
+                    forwarded = true
+                    this@SecureNovelWebView.loadUrl(url)
+                    popup.stopLoading()
+                    popup.destroy()
+                    return true
+                }
+                popup.webViewClient = object : WebViewClient() {
+                    override fun shouldOverrideUrlLoading(
+                        view: WebView,
+                        request: WebResourceRequest,
+                    ): Boolean = forward(request.url.toString())
+
+                    @Deprecated("Compatibility callback for API 26+")
+                    override fun shouldOverrideUrlLoading(
+                        view: WebView,
+                        url: String,
+                    ): Boolean = forward(url)
+
+                    override fun onPageStarted(
+                        view: WebView,
+                        url: String,
+                        favicon: Bitmap?,
+                    ) {
+                        forward(url)
+                    }
+                }
+                popup.postDelayed(
+                    { if (!forwarded) popup.destroy() },
+                    POPUP_TIMEOUT_MILLIS,
+                )
+                transport.webView = popup
+                resultMsg.sendToTarget()
+                return true
             }
         }
         webViewClient = object : WebViewClient() {
@@ -72,17 +138,22 @@ class SecureNovelWebView(
             }
 
             override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
-                gateway.beginMainFrameNavigation(url)
+                gateway.beginMainFrameNavigation(view, url)
                 callbacks.onPageStarted(url)
+                notifyNavigationState()
             }
 
             override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) {
-                gateway.markNavigation(url)
+                gateway.markNavigation(view, url)
+                callbacks.onUrlChanged(url, isReload)
+                notifyNavigationState()
             }
 
             override fun onPageFinished(view: WebView, url: String) {
-                gateway.markNavigation(url)
-                callbacks.onPageFinished(url)
+                gateway.markNavigation(view, url)
+                CookieManager.getInstance().flush()
+                callbacks.onPageFinished(url, view.title.orEmpty())
+                notifyNavigationState()
             }
 
             override fun onReceivedError(
@@ -130,9 +201,18 @@ class SecureNovelWebView(
 
     fun dispose() {
         gateway.detach(this)
+        CookieManager.getInstance().flush()
         stopLoading()
         webChromeClient = null
         removeAllViews()
         destroy()
+    }
+
+    private fun notifyNavigationState() {
+        callbacks.onNavigationStateChanged(canGoBack(), canGoForward())
+    }
+
+    private companion object {
+        const val POPUP_TIMEOUT_MILLIS = 15_000L
     }
 }
