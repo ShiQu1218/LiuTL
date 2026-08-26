@@ -1,10 +1,17 @@
 import uvicorn
 
 from .config import Settings
+from .startup_diagnostics import require_bind_host_available, startup_diagnostics
 
 
 def main() -> None:
     settings = Settings()
+    for message in startup_diagnostics(settings.app_host, settings.app_port):
+        print(message, flush=True)
+    try:
+        require_bind_host_available(settings.app_host)
+    except RuntimeError as error:
+        raise SystemExit(f"ERROR: {error}") from error
     uvicorn.run(
         "app.main:app",
         host=settings.app_host,

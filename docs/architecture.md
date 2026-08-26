@@ -4,23 +4,24 @@
 
 1. 「宇城翻譯」冷啟動時顯示原生起始頁，而不是空白 WebView；使用者可在同一欄位搜尋或輸入 HTTP(S) 網址。
 2. App 提供上一頁／下一頁、Cookie 登入、分頁與書籤。分頁的 URL／標題、目前分頁與書籤會持久保存；上一頁／下一頁的 WebView 歷史只屬於當次執行狀態。
-3. 使用者進入章節後，點按網址列旁的「文/A」才開始送出內容；長按則開啟模型、來源語言、目標語言、是否顯示原文及連線設定。
+3. 使用者進入章節後，點按網址列旁的「文/A」才開始送出內容；長按則開啟翻譯服務、本機連線或雲端 API 金鑰、模型、來源語言、目標語言及原文／雙語／譯文設定。
 4. 翻譯先提交可視範圍段落，結果依批次以純文字插入；捲動時重新偵測 viewport，優先處理可視段落並預取其後有限段落。
-5. 使用者可在原文、雙語、譯文三種模式間即時切換。譯文模式只隱藏已取得譯文的原文段落，尚未翻譯的內容仍顯示。
-6. App 依選定模型由 `/health` 或 `/v1/models` 取得不透明 `cacheNamespace`，再查本機 Room；伺服器翻譯時另查 SQLite 快取。伺服器、模型、提示版本、來源語言或目標語言改變後，不會命中其他設定的譯文。
+5. 使用者可在長按「文/A」的翻譯設定中切換原文、雙語、譯文三種模式；選擇時立即預覽，儲存後精確持久化。主畫面不放常駐模式列。譯文模式只隱藏已取得譯文的原文段落，尚未翻譯的內容仍顯示。
+6. 本機模式依選定模型由 `/health` 或 `/v1/models` 取得不透明 `cacheNamespace`；Gemini、OpenAI 與 xAI 直接 API 模式則由 App 依服務、模型與直接 API 提示版本建立 namespace。服務、模型、提示版本、來源語言或目標語言改變後，不會命中其他設定的譯文。
 
 ## 元件與責任
 
 | 元件 | 責任 | 不應持有／執行 |
 | --- | --- | --- |
-| Compose 瀏覽器 UI | 起始頁、搜尋／網址列、文/A、顯示模式、分頁與書籤操作 | 網站 DOM、LM Studio 位址 |
-| Android WebView | 顯示網站、Cookie／登入、頁面歷史、擷取可翻譯文字與段落順序 | API token、任意原生功能 |
-| Android 原生層 | 正規化網址／搜尋、導覽協調、翻譯排程、呼叫 API、把譯文以文字寫回頁面 | 將 token 放入 JavaScript／DOM |
-| Android DataStore | API 與翻譯偏好、分頁目前 URL／標題、目前分頁、書籤 | 完整章節譯文、WebView 歷史堆疊 |
+| Compose 瀏覽器 UI | 起始頁、搜尋／網址列、文/A、分頁、書籤，以及翻譯設定內的顯示模式 | 網站 DOM、LM Studio 位址 |
+| Android WebView | 顯示網站、Cookie／登入、頁面歷史、擷取可翻譯文字與段落順序 | API token／金鑰、任意原生功能 |
+| Android 原生層 | 正規化網址／搜尋、導覽協調、翻譯排程、呼叫本機或雲端 API、把譯文以文字寫回頁面 | 將 token／金鑰放入 JavaScript／DOM |
+| Android DataStore | 翻譯服務、本機 Token、各雲端 API 金鑰與翻譯偏好、分頁目前 URL／標題、目前分頁、書籤 | 完整章節譯文、WebView 歷史堆疊 |
 | Android Room | 逐段譯文、模型 namespace metadata | 網站帳密、API token |
 | WireGuard / PiVPN | 驗證 peer、加密手機到家用網路的流量、路由私有網段 | 對外公開翻譯 API |
 | 翻譯 API | 驗證請求、列出模型、切批、快取、限制資源、呼叫 LLM | 瀏覽器控制權、可執行工具的 LLM agent |
 | LM Studio | 公告可用模型並產生翻譯，預設使用 `qwen3.5-9b` | 公網 listener 或路由器 port forwarding |
+| Gemini／OpenAI／xAI API | 在使用者選擇直接 API 模式時列出帳號可用模型並產生結構化翻譯 | 網站 Cookie、WebView 或其他服務的 API 金鑰 |
 
 ## 瀏覽與翻譯資料流
 
@@ -49,6 +50,9 @@ sequenceDiagram
     L-->>S: LM Studio 公告的模型 ID
     S->>S: 加入 configured default 並去重
     S-->>A: defaultModel、models[id, cacheNamespace]
+    U->>A: 選擇原文 / 雙語 / 譯文並儲存
+    A->>D: 保存精確 display_mode
+    A-->>W: 套用所選顯示模式
 
     U->>A: 點按文/A 翻譯目前頁面
     W->>A: 段落文字、順序、viewport、頁面識別資訊
@@ -75,9 +79,11 @@ sequenceDiagram
 
 `GET /v1/models` 與健康檢查相同，在 VPN 邊界內免 API token；`POST /v1/translate` 則依伺服器設定使用 Bearer token。App 不把此 token 傳給 WebView。
 
+直接 API 模式不經過 WireGuard、本機翻譯 API 或伺服器 SQLite。App 以原生 OkHttp 經 HTTPS 直接呼叫 Gemini `generateContent`、OpenAI Responses API 或 xAI Chat Completions；只把所選服務的金鑰加入該服務 request。模型清單由內建文字模型與帳號模型 API 的過濾結果合併，翻譯回應必須符合結構化 schema 並通過段落 ID／非空白文字驗證才會寫入 Room。
+
 ## 瀏覽工作階段與 WebView
 
-- 搜尋／網址欄接受完整 HTTP(S) URL、網域或一般查詢文字；一般查詢會建立 DuckDuckGo HTTPS 搜尋 URL。
+- 搜尋／網址欄接受完整 HTTP(S) URL、網域或一般查詢文字；一般查詢會建立 Google HTTPS 搜尋 URL。
 - WebView 接受第一方與第三方 Cookie，並在頁面完成或 WebView 釋放時要求 CookieManager 寫入；Cookie 實際期限仍由網站設定。
 - 分頁持久資料是每頁的 ID、標題與目前 URL。App 重開可恢復頁面位置資訊，但不把完整 WebView back/forward 歷史序列化到 DataStore。
 - 書籤以 ID、標題與 URL 保存；載入時會修復空白 ID、移除重複 URL，且至少保留一個分頁。
@@ -92,7 +98,14 @@ sequenceDiagram
 - **雙語**：同時顯示來源與譯文。
 - **譯文**：隱藏已有譯文的來源段落並顯示譯文；未完成翻譯的來源內容繼續顯示。
 
-「顯示原文」是翻譯設定的預設顯示偏好：開啟時點按翻譯進入雙語，關閉時進入譯文；頁面上的三段式控制仍可隨時手動切換。
+三段式控制只出現在長按「文/A」開啟的翻譯設定，主畫面沒有第二條常駐控制列。選擇時會立即套用到目前頁面；儲存後 DataStore 以 `display_mode=ORIGINAL|BILINGUAL|TRANSLATION` 保留精確值，重新開啟設定、換頁與重啟 App 都使用該值。關閉設定但未儲存時，畫面與草稿會還原成已保存模式。舊版只有 `show_original` 布林值時，`false` 遷移為譯文，`true` 或缺值遷移為雙語。
+
+## API 位址與設定遷移
+
+- 目前部署 profile 的 Windows 翻譯主機 WireGuard 位址是 `10.119.214.6`，因此 App 預設 Base URL 為 `http://10.119.214.6:8787/`；它不是 PiVPN gateway 或公開 DuckDNS endpoint。
+- 升級時，只有缺少新版「使用者已明確設定」標記且值仍為舊假設 `http://10.6.0.1:8787/` 的資料會遷移到新預設。新版儲存任一合法 URL 時會同時寫入標記，之後不再自動覆寫。
+- 伺服器 `APP_HOST` 必須是執行 API 的主機實際持有位址。啟動診斷會顯示有效 bind 與 App URL；loopback 會警告手機不可達，未指派位址會在啟動 listener 前終止。
+- 搬到 Mac、更換 VPN 網段或改用 LAN IP 時，只替換 App Base URL、`APP_HOST` 與防火牆目的位址；HTTP API 契約與 DuckDNS WireGuard endpoint 不需綁定到固定主機位址。
 
 ## 快取身分與失效
 
@@ -106,7 +119,7 @@ serverBaseKey
 + languageCacheKey(sourceLanguage, targetLanguage)
 ```
 
-`serverBaseKey` 是正規化 API Base URL 的雜湊。每個 `(serverBaseKey, model)` 另有 namespace metadata key；`serverNamespace` 是伺服器針對模型、提示版本與快取 schema 回傳的 SHA-256 不透明值。為相容舊資料，來源語言為 `auto` 時 `languageCacheKey` 只保存目標語言；明確指定來源語言時則同時編入來源與目標語言，因此兩者任一改變都會隔離快取。
+本機模式的 `serverBaseKey` 是正規化 API Base URL 的雜湊；直接 API 模式則是固定的 provider key。每個 `(serverBaseKey, model)` 另有 namespace metadata key。本機 `serverNamespace` 由伺服器回傳；直接 API namespace 由服務、模型與 App 直接 API 提示版本雜湊。為相容舊資料，來源語言為 `auto` 時 `languageCacheKey` 只保存目標語言；明確指定來源語言時則同時編入來源與目標語言，因此兩者任一改變都會隔離快取。
 
 伺服器持久快取另以 canonical JSON 的 SHA-256 作 key，內容等同：
 
@@ -135,6 +148,7 @@ flowchart TB
     subgraph P["公開網路（不受信任）"]
         N["小說網站 / 搜尋引擎"]
         D["DuckDNS 名稱與 UDP 51820"]
+        CP["Gemini / OpenAI / xAI API"]
     end
     subgraph M["手機"]
         WV["不受信任網站內容 / WebView / Cookie"]
@@ -149,6 +163,7 @@ flowchart TB
     N --> WV
     WV -->|"最小化文字擷取介面"| AN
     AN -->|"WireGuard 加密"| API
+    AN -->|"直接 API 模式：HTTPS"| CP
     API --> DB
     API --> LM
     D -.->|"只定位 VPN peer"| AN
@@ -158,7 +173,8 @@ flowchart TB
 
 - 小說網站與搜尋引擎可照常看到 WebView 發出的網站請求；WireGuard 不會替代網站本身的 HTTPS。
 - WebView Cookie 可能包含網站登入狀態；分頁 URL、標題與書籤也構成瀏覽紀錄。
-- 被翻譯的章節文字、來源 URL／識別資訊、模型與語言選擇及譯文會經過手機、VPN 與本地伺服器，並可能保存在手機 Room 與伺服器 SQLite。
+- 本機模式下，被翻譯的章節文字、來源 URL／識別資訊、模型與語言選擇及譯文會經過手機、VPN 與本地伺服器，並可能保存在手機 Room 與伺服器 SQLite。
+- 直接 API 模式下，送出的段落文字、語言設定與模型會交給所選 Gemini、OpenAI 或 xAI 服務處理；譯文保存在手機 Room，不寫入本專案的伺服器 SQLite。
 - LM Studio 在本機執行時，翻譯本文不需送往雲端模型；模型下載、DuckDNS 與網站 DNS 仍各自可能產生一般連線中繼資料。
 - 備份檔等同可讀的閱讀紀錄，應放在加密磁碟並限制帳號權限。
 
@@ -170,6 +186,7 @@ flowchart TB
 | TCP `8000/8787` 或 `1234` 暴露公網 | 路由器僅轉送 UDP `51820`；主機防火牆限制來源 | 由外部網路探測這些 TCP port 皆關閉／逾時 |
 | 免 token 的模型清單洩露模型 ID | `/v1/models` 只配置在 WireGuard／私有網路邊界 | VPN 外無法取得模型清單 |
 | 惡意網站讀取 token 或呼叫本機 API | token 僅在原生 DataStore；原生 HTTP client 發送；不提供 JavaScript bridge | 檢查 DOM、DevTools、網站 request 不含 token |
+| 惡意網站讀取雲端 API 金鑰或跨服務誤送 | 各服務金鑰分開保存；只由原生 client 加入固定官方 HTTPS endpoint；不提供 JavaScript bridge | 檢查小說 request／DOM 不含金鑰，MockWebServer 驗證各 provider header |
 | 惡意網站濫用視窗或非 Web URL | 只接受使用者手勢的新視窗，僅把首個 HTTP(S) URL 導回目前 WebView；其他 scheme 主頁導覽被阻擋 | 測試自動 popup、`file:`、`intent:` 與 `javascript:` 連結 |
 | 設錯公開 cleartext API | 設定層只允許 localhost、`.local`、私有／CGNAT／link-local IP 使用 HTTP；公開 host 強制 HTTPS | 儲存 `http://<PUBLIC_HOST>/` 應被拒絕 |
 | 譯文帶入 HTML／script | 模型輸出只以純文字節點插入 | 用 `<img onerror=...>` 測試字串驗證不執行 |
@@ -183,5 +200,5 @@ flowchart TB
 - 翻譯 API 不依賴 Windows registry、固定磁碟代號或 shell；路徑、port、預設模型與 LM Studio URL 全部由環境變數控制。
 - 持久資料放在明確掛載的資料目錄，搬機時只需搬快取／設定，不搬容器層。
 - Compose 使用 Docker Desktop 在 Windows 與 macOS 皆可解析的 `host.docker.internal`；若 API 直接在 host 執行則改用 `127.0.0.1`。Docker 是選用部署方式。
-- App 只依賴可設定的 HTTP API 契約與 `/v1/models` 公告，不依賴伺服器作業系統、實體位置或單一固定模型。
+- App 可依賴本機 HTTP API 契約與 `/v1/models` 公告，也可直接使用 Gemini、OpenAI 或 xAI 官方 API；不依賴單一伺服器作業系統、實體位置或固定模型。
 - Android 系統備份已停用，避免 DataStore token、網站／瀏覽狀態與 Room 章節快取自動進入雲端備份；跨手機不搬本機快取時，仍可由 VPN 後方的伺服器快取重用譯文。

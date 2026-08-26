@@ -1,14 +1,31 @@
 package tw.luitl.noveltranslator.network
 
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.withContext
+import okhttp3.MediaType
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okio.Buffer
+import okio.BufferedSource
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import java.net.ConnectException
+import java.net.NoRouteToHostException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.Executors
 
 class TranslationApiClientTest {
     private lateinit var server: MockWebServer
@@ -137,5 +154,100 @@ class TranslationApiClientTest {
 
         assertTrue(error is IllegalArgumentException)
         assertEquals(0, server.requestCount)
+    }
+
+    @Test
+    fun `timeout message identifies the configured server and VPN checks`() {
+        val error = describeConnectionFailure(
+            "http://10.119.214.6:8787/v1/translate".toHttpUrl(),
+            SocketTimeoutException("timeout"),
+        )
+
+        assertTrue(error.message.orEmpty().contains("連線逾時"))
+        assertTrue(error.message.orEmpty().contains("http://10.119.214.6:8787/"))
+        assertTrue(error.message.orEmpty().contains("PiVPN"))
+        assertTrue(error.message.orEmpty().contains("TCP 8787"))
+    }
+
+    @Test
+    fun `refused connection keeps the original cause`() {
+        val cause = ConnectException("refused")
+        val error = describeConnectionFailure(
+            "http://192.168.0.26:8787/health".toHttpUrl(),
+            cause,
+        )
+
+        assertTrue(error.message.orEmpty().contains("連線遭拒"))
+        assertEquals(cause, error.cause)
+    }
+
+    @Test
+    fun `dns and missing route failures have distinct guidance`() {
+        val endpoint = "http://10.119.214.6:8787/health".toHttpUrl()
+
+        val dns = describeConnectionFailure(endpoint, UnknownHostException("unknown"))
+        val route = describeConnectionFailure(endpoint, NoRouteToHostException("no route"))
+
+        assertTrue(dns.message.orEmpty().contains("找不到主機"))
+        assertTrue(route.message.orEmpty().contains("沒有通往該主機的路由"))
+    }
+
+    @Test
+    fun `empty server URL fails before opening a socket`() = runTest {
+        val error = runCatching {
+            TranslationApiClient(OkHttpClient()).fetchHealth("   ")
+        }.exceptionOrNull()
+
+        assertTrue(error is IllegalArgumentException)
+        assertTrue(error?.message.orEmpty().contains("尚未設定翻譯伺服器 URL"))
+        assertEquals(0, server.requestCount)
+    }
+
+    @Test
+    fun `reads response body off the caller dispatcher`() = runTest {
+        val body = ThreadRecordingResponseBody(
+            """{"model":"qwen3.5-9b","cacheNamespace":"sha256:${"a".repeat(64)}"}""",
+        )
+        val client = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                Response.Builder()
+                    .request(chain.request())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(body)
+                    .build()
+            }
+            .build()
+        val callerDispatcher = Executors.newSingleThreadExecutor { runnable ->
+            Thread(runnable, "translation-ui-test")
+        }.asCoroutineDispatcher()
+
+        try {
+            withContext(callerDispatcher) {
+                TranslationApiClient(client).fetchHealth("http://translation.fixture/")
+            }
+
+            assertTrue(body.sourceThreads.isNotEmpty())
+            assertFalse(body.sourceThreads.any { it == "translation-ui-test" })
+        } finally {
+            callerDispatcher.close()
+            client.dispatcher.executorService.shutdown()
+        }
+    }
+}
+
+private class ThreadRecordingResponseBody(
+    private val content: String,
+) : ResponseBody() {
+    val sourceThreads = CopyOnWriteArrayList<String>()
+
+    override fun contentType(): MediaType = "application/json".toMediaType()
+
+    override fun contentLength(): Long = content.toByteArray(Charsets.UTF_8).size.toLong()
+
+    override fun source(): BufferedSource {
+        sourceThreads += Thread.currentThread().name
+        return Buffer().writeUtf8(content)
     }
 }

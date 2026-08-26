@@ -11,6 +11,8 @@ import org.junit.Before
 import org.junit.Test
 import tw.luitl.noveltranslator.cache.CachedTranslationEntity
 import tw.luitl.noveltranslator.cache.TranslationCache
+import tw.luitl.noveltranslator.network.DirectApiEndpoints
+import tw.luitl.noveltranslator.network.DirectTranslationApiClient
 import tw.luitl.noveltranslator.network.TranslationApiClient
 
 class TranslationEngineTest {
@@ -421,9 +423,166 @@ class TranslationEngineTest {
         assertEquals(1, engine.restoreCached(snapshot, baseUrl) { true }.restoredCount)
         assertEquals(1, server.requestCount)
     }
+
+    @Test
+    fun `successful response is rendered even when local cache save fails`() = runTest {
+        val namespace = "sha256:${"e".repeat(64)}"
+        server.enqueue(
+            MockResponse().setBody(
+                """{"model":"qwen3.5-9b","cacheNamespace":"$namespace"}""",
+            ),
+        )
+        server.enqueue(
+            MockResponse().setBody(
+                """{"translations":[{"id":"p1","text":"譯文","cached":false}],"model":"qwen3.5-9b","cacheNamespace":"$namespace"}""",
+            ),
+        )
+        val cache = MemoryTranslationCache(saveFailure = NullPointerException())
+        val rendered = mutableListOf<RenderedTranslation>()
+        val result = TranslationEngine(
+            apiClient = TranslationApiClient(OkHttpClient()),
+            cache = cache,
+            prefetchCount = 1,
+        ).translateViewport(
+            snapshot = PageSnapshot(
+                generation = 1,
+                pageUrl = "https://novel.example/chapter/cache-warning",
+                title = "Cache warning",
+                paragraphs = listOf(PageParagraph("p1", "source", 0, true)),
+            ),
+            baseUrl = server.url("/").toString(),
+            apiToken = "",
+            render = { translations ->
+                rendered += translations
+                true
+            },
+        )
+
+        assertEquals(1, result.translatedCount)
+        assertEquals(listOf("譯文"), rendered.map(RenderedTranslation::translatedText))
+        assertEquals("本機翻譯快取寫入失敗（NullPointerException）", result.cacheWarning)
+        assertTrue(cache.entries.isEmpty())
+    }
+
+    @Test
+    fun `render deferred response is cached for a stable document without another post`() = runTest {
+        val namespace = "sha256:${"f".repeat(64)}"
+        server.enqueue(
+            MockResponse().setBody(
+                """{"model":"qwen3.5-9b","cacheNamespace":"$namespace"}""",
+            ),
+        )
+        server.enqueue(
+            MockResponse().setBody(
+                """{"translations":[{"id":"p1","text":"譯文","cached":false}],"model":"qwen3.5-9b","cacheNamespace":"$namespace"}""",
+            ),
+        )
+        val cache = MemoryTranslationCache()
+        val engine = TranslationEngine(
+            apiClient = TranslationApiClient(OkHttpClient()),
+            cache = cache,
+            prefetchCount = 1,
+        )
+        val snapshot = PageSnapshot(
+            generation = 1,
+            pageUrl = "https://novel.example/chapter/deferred-render",
+            title = "Deferred render",
+            paragraphs = listOf(PageParagraph("p1", "source", 0, true)),
+        )
+
+        val first = engine.translateViewport(
+            snapshot = snapshot,
+            baseUrl = server.url("/").toString(),
+            apiToken = "",
+            render = { false },
+        )
+        val restored = mutableListOf<RenderedTranslation>()
+        val second = engine.restoreCached(
+            snapshot = snapshot.copy(generation = 2),
+            baseUrl = server.url("/").toString(),
+        ) { translations ->
+            restored += translations
+            true
+        }
+
+        assertEquals(0, first.translatedCount)
+        assertEquals(1, first.deferredRenderCount)
+        assertEquals(1, second.restoredCount)
+        assertEquals(listOf("譯文"), restored.map(RenderedTranslation::translatedText))
+        assertEquals(2, server.requestCount)
+    }
+
+    @Test
+    fun `direct API translation uses provider scope and restores without server health`() = runTest {
+        server.enqueue(
+            MockResponse().setBody(
+                """{
+                    "output":[{
+                        "content":[{
+                            "type":"output_text",
+                            "text":"{\"translations\":[{\"id\":\"p1\",\"text\":\"雲端譯文\"}]}"
+                        }]
+                    }]
+                }""".trimIndent(),
+            ),
+        )
+        val cache = MemoryTranslationCache()
+        val engine = TranslationEngine(
+            apiClient = TranslationApiClient(OkHttpClient()),
+            directApiClient = DirectTranslationApiClient(
+                client = OkHttpClient(),
+                endpoints = DirectApiEndpoints(
+                    gemini = server.url("/v1beta/"),
+                    openAi = server.url("/v1/"),
+                    grok = server.url("/v1/"),
+                ),
+            ),
+            cache = cache,
+        )
+        val snapshot = PageSnapshot(
+            generation = 1,
+            pageUrl = "https://novel.example/direct",
+            title = "Direct",
+            paragraphs = listOf(PageParagraph("p1", "source", 0, isVisible = true)),
+        )
+        val options = TranslationOptions(
+            provider = TranslationProvider.OPENAI,
+            model = "gpt-5.6-luna",
+        )
+
+        val translated = engine.translateViewport(
+            snapshot = snapshot,
+            baseUrl = "unused-for-direct-api",
+            apiToken = "openai-key",
+            options = options,
+            render = { true },
+        )
+        val restoredItems = mutableListOf<RenderedTranslation>()
+        val restored = engine.restoreCached(
+            snapshot = snapshot.copy(generation = 2),
+            baseUrl = "another-unused-value",
+            options = options,
+        ) { items ->
+            restoredItems += items
+            true
+        }
+
+        assertEquals(1, translated.translatedCount)
+        assertEquals(1, restored.restoredCount)
+        assertEquals("雲端譯文", restoredItems.single().translatedText)
+        assertEquals("provider:openai", cache.entries.single().serverBaseKey)
+        assertEquals(
+            directCacheNamespace(TranslationProvider.OPENAI, "gpt-5.6-luna"),
+            cache.entries.single().serverNamespace,
+        )
+        assertEquals("/v1/responses", server.takeRequest().path)
+        assertEquals(1, server.requestCount)
+    }
 }
 
-private class MemoryTranslationCache : TranslationCache {
+private class MemoryTranslationCache(
+    private val saveFailure: Throwable? = null,
+) : TranslationCache {
     val entries = mutableListOf<CachedTranslationEntity>()
     val namespaces = mutableMapOf<String, String>()
 
@@ -450,6 +609,7 @@ private class MemoryTranslationCache : TranslationCache {
     }
 
     override suspend fun save(entries: List<CachedTranslationEntity>) {
+        saveFailure?.let { throw it }
         entries.forEach { newEntry ->
             this.entries.removeAll {
                 it.serverBaseKey == newEntry.serverBaseKey &&

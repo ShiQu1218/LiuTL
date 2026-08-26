@@ -23,7 +23,7 @@ class BrowserNavigationTest {
     @Test
     fun `turns plain text into encoded search URL`() {
         assertEquals(
-            "https://duckduckgo.com/?q=%E5%B0%8F%E8%AA%AA+%E6%90%9C%E5%B0%8B",
+            "https://www.google.com/search?q=%E5%B0%8F%E8%AA%AA+%E6%90%9C%E5%B0%8B",
             browserInputToUrl("小說 搜尋"),
         )
     }

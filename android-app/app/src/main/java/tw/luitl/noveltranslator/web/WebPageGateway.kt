@@ -98,8 +98,9 @@ class WebPageGateway : PageGateway {
         }.toString().toByteArray(Charsets.UTF_8)
         val base64 = Base64.encodeToString(payload, Base64.NO_WRAP)
 
-        view.evaluate(WebScripts.renderTranslations(base64))
-        snapshot.generation == generation &&
+        val appliedCount = javascriptAppliedCount(view.evaluate(WebScripts.renderTranslations(base64)))
+        appliedCount == translations.size &&
+            snapshot.generation == generation &&
             view.url?.let(::safeCanonicalUrl) == currentUrl
     }
 
@@ -160,3 +161,6 @@ class WebPageGateway : PageGateway {
     internal val generationForTesting: Long
         get() = generation
 }
+
+internal fun javascriptAppliedCount(result: String?): Int? =
+    result?.trim()?.toIntOrNull()?.takeIf { it >= 0 }

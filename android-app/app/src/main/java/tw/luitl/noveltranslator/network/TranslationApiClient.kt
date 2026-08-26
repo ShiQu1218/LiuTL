@@ -1,17 +1,24 @@
 package tw.luitl.noveltranslator.network
 
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import okhttp3.Call
 import okhttp3.Callback
-import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import java.io.IOException
+import java.net.ConnectException
+import java.net.NoRouteToHostException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -70,7 +77,7 @@ data class TranslationModelInfo(
     val cacheNamespace: String,
 )
 
-class TranslationApiException(message: String) : Exception(message)
+class TranslationApiException(message: String, cause: Throwable? = null) : Exception(message, cause)
 
 class TranslationApiClient(
     private val client: OkHttpClient,
@@ -80,9 +87,8 @@ class TranslationApiClient(
         encodeDefaults = true
     },
 ) {
-    suspend fun fetchModelCatalog(baseUrl: String): TranslationModelCatalog {
-        val endpoint = baseUrl.toHttpUrl().resolve("v1/models")
-            ?: throw IllegalArgumentException("伺服器網址格式不正確")
+    suspend fun fetchModelCatalog(baseUrl: String): TranslationModelCatalog = withContext(Dispatchers.IO) {
+        val endpoint = resolveEndpoint(baseUrl, "v1/models")
         val call = client.newCall(
             Request.Builder()
                 .url(endpoint)
@@ -91,7 +97,7 @@ class TranslationApiClient(
                 .build(),
         )
         call.timeout().timeout(4, TimeUnit.SECONDS)
-        return call.await().use { response ->
+        call.awaitForServer(endpoint).use { response ->
             val body = response.body?.string().orEmpty()
             if (!response.isSuccessful) {
                 throw TranslationApiException("模型清單讀取失敗（HTTP ${response.code}）")
@@ -106,9 +112,8 @@ class TranslationApiClient(
         }
     }
 
-    suspend fun fetchHealth(baseUrl: String): TranslationServerHealth {
-        val endpoint = baseUrl.toHttpUrl().resolve("health")
-            ?: throw IllegalArgumentException("伺服器網址格式不正確")
+    suspend fun fetchHealth(baseUrl: String): TranslationServerHealth = withContext(Dispatchers.IO) {
+        val endpoint = resolveEndpoint(baseUrl, "health")
         val call = client.newCall(
             Request.Builder()
                 .url(endpoint)
@@ -117,7 +122,7 @@ class TranslationApiClient(
                 .build(),
         )
         call.timeout().timeout(4, TimeUnit.SECONDS)
-        return call.await().use { response ->
+        call.awaitForServer(endpoint).use { response ->
             if (!response.isSuccessful) {
                 throw TranslationApiException("健康檢查失敗（HTTP ${response.code}）")
             }
@@ -144,7 +149,7 @@ class TranslationApiClient(
         baseUrl: String,
         apiToken: String,
         payload: TranslationRequest,
-    ): TranslationResponse {
+    ): TranslationResponse = withContext(Dispatchers.IO) {
         require(payload.items.isNotEmpty()) { "翻譯批次不可為空" }
         require(payload.model.isNotBlank() && payload.model.length <= 256) {
             "翻譯模型名稱必須有效"
@@ -155,8 +160,7 @@ class TranslationApiClient(
                 requestIds.all { it.isNotBlank() && it.length <= 256 },
         ) { "翻譯批次的段落 ID 必須有效且不可重複" }
 
-        val endpoint = baseUrl.toHttpUrl().resolve("v1/translate")
-            ?: throw IllegalArgumentException("伺服器網址格式不正確")
+        val endpoint = resolveEndpoint(baseUrl, "v1/translate")
         val requestBuilder = Request.Builder()
             .url(endpoint)
             .post(
@@ -169,7 +173,7 @@ class TranslationApiClient(
             requestBuilder.header("Authorization", "Bearer $token")
         }
 
-        return client.newCall(requestBuilder.build()).await().use { response ->
+        client.newCall(requestBuilder.build()).awaitForServer(endpoint).use { response ->
             val body = response.body?.string().orEmpty()
             if (!response.isSuccessful) {
                 val apiError = runCatching {
@@ -252,6 +256,51 @@ class TranslationApiClient(
             }
         }
     }
+}
+
+private fun resolveEndpoint(baseUrl: String, relativePath: String): HttpUrl {
+    val parsed = baseUrl.trim().toHttpUrlOrNull()
+        ?: throw IllegalArgumentException(
+            if (baseUrl.isBlank()) {
+                "尚未設定翻譯伺服器 URL；請在翻譯設定輸入實際翻譯主機的 VPN／LAN 位址"
+            } else {
+                "翻譯伺服器網址格式不正確；請輸入完整的 HTTP 或 HTTPS API URL"
+            },
+        )
+    return parsed.resolve(relativePath)
+        ?: throw IllegalArgumentException("翻譯伺服器網址無法組成 API 路徑")
+}
+
+private suspend fun Call.awaitForServer(endpoint: HttpUrl): Response = try {
+    await()
+} catch (error: IOException) {
+    throw describeConnectionFailure(endpoint, error)
+}
+
+internal fun describeConnectionFailure(
+    endpoint: HttpUrl,
+    error: IOException,
+): TranslationApiException {
+    val serverUrl = endpoint.newBuilder()
+        .username("")
+        .password("")
+        .encodedPath("/")
+        .query(null)
+        .fragment(null)
+        .build()
+        .toString()
+    val reason = when (error) {
+        is SocketTimeoutException -> "連線逾時"
+        is UnknownHostException -> "找不到主機"
+        is NoRouteToHostException -> "VPN／網路沒有通往該主機的路由"
+        is ConnectException -> "連線遭拒"
+        else -> "網路連線失敗"
+    }
+    return TranslationApiException(
+        "$reason：$serverUrl 請確認 URL 是實際執行翻譯 API 的主機位址，而非僅作為閘道的 PiVPN；" +
+            "伺服器需監聽該 VPN／LAN IP，且主機防火牆需允許 VPN 網段連入 TCP ${endpoint.port}。",
+        error,
+    )
 }
 
 private suspend fun Call.await(): Response = suspendCancellableCoroutine { continuation ->

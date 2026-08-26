@@ -1,9 +1,19 @@
 package tw.luitl.noveltranslator.web
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Test
 
 class WebPageGatewayTest {
+    @Test
+    fun `javascript render count accepts a non-negative integer only`() {
+        assertEquals(3, javascriptAppliedCount("3"))
+        assertEquals(0, javascriptAppliedCount("0"))
+        assertNull(javascriptAppliedCount("-1"))
+        assertNull(javascriptAppliedCount("null"))
+        assertNull(javascriptAppliedCount("not-json"))
+    }
+
     @Test
     fun `same URL main frame reload always advances generation`() {
         val gateway = WebPageGateway()

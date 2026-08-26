@@ -22,7 +22,7 @@ data class WebViewCallbacks(
     val onTitleChanged: (String) -> Unit,
     val onNavigationStateChanged: (canGoBack: Boolean, canGoForward: Boolean) -> Unit,
     val onProgress: (Int) -> Unit,
-    val onScroll: () -> Unit,
+    val onScroll: (scrollY: Int, oldScrollY: Int) -> Unit,
     val onError: (String) -> Unit,
     val onRendererGone: () -> Unit,
 )
@@ -186,7 +186,9 @@ class SecureNovelWebView(
             }
         }
 
-        setOnScrollChangeListener { _, _, _, _, _ -> callbacks.onScroll() }
+        setOnScrollChangeListener { _, _, scrollY, _, oldScrollY ->
+            callbacks.onScroll(scrollY, oldScrollY)
+        }
         gateway.attach(this)
     }
 

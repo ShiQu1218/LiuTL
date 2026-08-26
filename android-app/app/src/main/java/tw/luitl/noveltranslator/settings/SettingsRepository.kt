@@ -13,11 +13,22 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.io.IOException
+import tw.luitl.noveltranslator.translation.TranslationProvider
+import tw.luitl.noveltranslator.translation.acceptsDiscoveredModel
 
-const val DEFAULT_SERVER_BASE_URL = "http://10.6.0.1:8787/"
+// This project uses the WireGuard address of the computer running the translation API.
+// It is intentionally not the PiVPN gateway address.
+const val DEFAULT_SERVER_BASE_URL = "http://10.119.214.6:8787/"
+private const val LEGACY_ASSUMED_SERVER_BASE_URL = "http://10.6.0.1:8787/"
 const val DEFAULT_TRANSLATION_MODEL = "qwen3.5-9b"
 const val DEFAULT_SOURCE_LANGUAGE = "auto"
 const val DEFAULT_TARGET_LANGUAGE = "zh-Hant-TW"
+
+enum class TranslationDisplayPreference {
+    ORIGINAL,
+    BILINGUAL,
+    TRANSLATION,
+}
 
 data class AppSettings(
     val serverBaseUrl: String = DEFAULT_SERVER_BASE_URL,
@@ -25,8 +36,19 @@ data class AppSettings(
     val translationModel: String = DEFAULT_TRANSLATION_MODEL,
     val sourceLanguage: String = DEFAULT_SOURCE_LANGUAGE,
     val targetLanguage: String = DEFAULT_TARGET_LANGUAGE,
-    val showOriginal: Boolean = true,
+    val displayMode: TranslationDisplayPreference = TranslationDisplayPreference.BILINGUAL,
+    val translationProvider: TranslationProvider = TranslationProvider.LOCAL_SERVER,
+    val geminiApiKey: String = "",
+    val openAiApiKey: String = "",
+    val grokApiKey: String = "",
 )
+
+fun AppSettings.apiCredential(): String = when (translationProvider) {
+    TranslationProvider.LOCAL_SERVER -> apiToken
+    TranslationProvider.GEMINI -> geminiApiKey
+    TranslationProvider.OPENAI -> openAiApiKey
+    TranslationProvider.GROK -> grokApiKey
+}
 
 private val Context.dataStore by preferencesDataStore(name = "app_settings")
 
@@ -38,11 +60,17 @@ internal interface SettingsStore {
 private class DataStoreSettingsStore(context: Context) : SettingsStore {
     private object Keys {
         val serverBaseUrl = stringPreferencesKey("server_base_url")
+        val serverBaseUrlConfigured = booleanPreferencesKey("server_base_url_configured")
         val apiToken = stringPreferencesKey("api_token")
         val translationModel = stringPreferencesKey("translation_model")
         val sourceLanguage = stringPreferencesKey("source_language")
         val targetLanguage = stringPreferencesKey("target_language")
+        val displayMode = stringPreferencesKey("display_mode")
         val showOriginal = booleanPreferencesKey("show_original")
+        val translationProvider = stringPreferencesKey("translation_provider")
+        val geminiApiKey = stringPreferencesKey("gemini_api_key")
+        val openAiApiKey = stringPreferencesKey("openai_api_key")
+        val grokApiKey = stringPreferencesKey("grok_api_key")
     }
 
     private val dataStore = context.dataStore
@@ -52,10 +80,17 @@ private class DataStoreSettingsStore(context: Context) : SettingsStore {
             if (error is IOException) emit(emptyPreferences()) else throw error
         }
         .map { preferences ->
+            val displayMode = migrateDisplayMode(
+                storedValue = runCatching { preferences[Keys.displayMode] }.getOrNull(),
+                legacyShowOriginal = runCatching { preferences[Keys.showOriginal] }.getOrNull(),
+            )
             AppSettings(
-                serverBaseUrl = runCatching { preferences[Keys.serverBaseUrl] }
-                    .getOrNull()
-                    ?: DEFAULT_SERVER_BASE_URL,
+                serverBaseUrl = migrateStoredServerBaseUrl(
+                    storedValue = runCatching { preferences[Keys.serverBaseUrl] }.getOrNull(),
+                    explicitlyConfigured = runCatching {
+                        preferences[Keys.serverBaseUrlConfigured]
+                    }.getOrNull(),
+                ),
                 apiToken = runCatching { preferences[Keys.apiToken] }.getOrNull().orEmpty(),
                 translationModel = runCatching { preferences[Keys.translationModel] }
                     .getOrNull()
@@ -66,19 +101,67 @@ private class DataStoreSettingsStore(context: Context) : SettingsStore {
                 targetLanguage = runCatching { preferences[Keys.targetLanguage] }
                     .getOrNull()
                     ?: DEFAULT_TARGET_LANGUAGE,
-                showOriginal = runCatching { preferences[Keys.showOriginal] }.getOrNull() ?: true,
+                displayMode = displayMode,
+                translationProvider = TranslationProvider.fromStored(
+                    runCatching { preferences[Keys.translationProvider] }.getOrNull(),
+                ),
+                geminiApiKey = runCatching { preferences[Keys.geminiApiKey] }
+                    .getOrNull()
+                    .orEmpty(),
+                openAiApiKey = runCatching { preferences[Keys.openAiApiKey] }
+                    .getOrNull()
+                    .orEmpty(),
+                grokApiKey = runCatching { preferences[Keys.grokApiKey] }
+                    .getOrNull()
+                    .orEmpty(),
             )
         }
 
     override suspend fun write(settings: AppSettings) {
         dataStore.edit { preferences ->
             preferences[Keys.serverBaseUrl] = settings.serverBaseUrl
+            preferences[Keys.serverBaseUrlConfigured] = settings.serverBaseUrl.isNotBlank()
             preferences[Keys.apiToken] = settings.apiToken
             preferences[Keys.translationModel] = settings.translationModel
             preferences[Keys.sourceLanguage] = settings.sourceLanguage
             preferences[Keys.targetLanguage] = settings.targetLanguage
-            preferences[Keys.showOriginal] = settings.showOriginal
+            preferences[Keys.displayMode] = settings.displayMode.name
+            preferences[Keys.translationProvider] = settings.translationProvider.name
+            preferences[Keys.geminiApiKey] = settings.geminiApiKey
+            preferences[Keys.openAiApiKey] = settings.openAiApiKey
+            preferences[Keys.grokApiKey] = settings.grokApiKey
+            // Keep the old key coherent for downgrade compatibility.
+            preferences[Keys.showOriginal] =
+                settings.displayMode != TranslationDisplayPreference.TRANSLATION
         }
+    }
+}
+
+/**
+ * Releases before explicit server configuration used the PiVPN gateway as an assumed default.
+ * A missing marker therefore replaces only that legacy value with this installation's verified
+ * translation-host address. A value saved by this release is marked explicit, so installations
+ * that really host the API on the gateway can still use it.
+ */
+internal fun migrateStoredServerBaseUrl(
+    storedValue: String?,
+    explicitlyConfigured: Boolean?,
+): String = when {
+    explicitlyConfigured == true -> storedValue.orEmpty()
+    storedValue == LEGACY_ASSUMED_SERVER_BASE_URL -> DEFAULT_SERVER_BASE_URL
+    else -> storedValue ?: DEFAULT_SERVER_BASE_URL
+}
+
+internal fun migrateDisplayMode(
+    storedValue: String?,
+    legacyShowOriginal: Boolean?,
+): TranslationDisplayPreference {
+    val stored = storedValue?.trim()?.uppercase()?.let { value ->
+        TranslationDisplayPreference.entries.firstOrNull { it.name == value }
+    }
+    return stored ?: when (legacyShowOriginal) {
+        false -> TranslationDisplayPreference.TRANSLATION
+        true, null -> TranslationDisplayPreference.BILINGUAL
     }
 }
 
@@ -118,14 +201,14 @@ class SettingsRepository private constructor(
         translationModel: String,
         sourceLanguage: String,
         targetLanguage: String,
-        showOriginal: Boolean,
+        displayMode: TranslationDisplayPreference,
     ): AppSettings {
         return save(
             settings.first().copy(
                 translationModel = translationModel,
                 sourceLanguage = sourceLanguage,
                 targetLanguage = targetLanguage,
-                showOriginal = showOriginal,
+                displayMode = displayMode,
             ),
         )
     }
@@ -137,34 +220,72 @@ private fun validateSettings(settings: AppSettings): AppSettings {
     val model = settings.translationModel.trim()
     val sourceLanguage = settings.sourceLanguage.trim()
     val targetLanguage = settings.targetLanguage.trim()
+    val geminiApiKey = settings.geminiApiKey.trim()
+    val openAiApiKey = settings.openAiApiKey.trim()
+    val grokApiKey = settings.grokApiKey.trim()
     require(model.isNotEmpty()) { "請選擇翻譯模型" }
+    require(
+        settings.translationProvider == TranslationProvider.LOCAL_SERVER ||
+            settings.translationProvider.acceptsDiscoveredModel(model),
+    ) { "所選模型不適用於目前的翻譯服務" }
     require(sourceLanguage.isNotEmpty()) { "請選擇來源語言" }
     require(targetLanguage.isNotEmpty()) { "請選擇目標語言" }
+    val selectedApiKey = when (settings.translationProvider) {
+        TranslationProvider.LOCAL_SERVER -> null
+        TranslationProvider.GEMINI -> geminiApiKey
+        TranslationProvider.OPENAI -> openAiApiKey
+        TranslationProvider.GROK -> grokApiKey
+    }
+    require(selectedApiKey == null || selectedApiKey.isNotEmpty()) {
+        "請輸入所選翻譯服務的 API 金鑰"
+    }
+    val serverBaseUrl = if (settings.translationProvider == TranslationProvider.LOCAL_SERVER) {
+        normalizeBaseUrl(settings.serverBaseUrl)
+    } else {
+        runCatching { normalizeBaseUrl(settings.serverBaseUrl) }
+            .getOrDefault(DEFAULT_SERVER_BASE_URL)
+    }
     return settings.copy(
-        serverBaseUrl = normalizeBaseUrl(settings.serverBaseUrl),
+        serverBaseUrl = serverBaseUrl,
         apiToken = settings.apiToken.trim(),
         translationModel = model,
         sourceLanguage = sourceLanguage,
         targetLanguage = targetLanguage,
+        geminiApiKey = geminiApiKey,
+        openAiApiKey = openAiApiKey,
+        grokApiKey = grokApiKey,
     )
 }
 
 internal fun sanitizeStoredSettings(settings: AppSettings): AppSettings {
+    val storedModel = settings.translationModel.trim()
+    val model = storedModel.takeIf { value ->
+        value.isNotEmpty() && (
+            settings.translationProvider == TranslationProvider.LOCAL_SERVER ||
+                settings.translationProvider.acceptsDiscoveredModel(value)
+            )
+    } ?: settings.translationProvider.defaultModel
     return settings.copy(
         serverBaseUrl = runCatching { normalizeBaseUrl(settings.serverBaseUrl) }
             .getOrDefault(DEFAULT_SERVER_BASE_URL),
         apiToken = settings.apiToken.trim(),
-        translationModel = settings.translationModel.trim()
-            .ifEmpty { DEFAULT_TRANSLATION_MODEL },
+        translationModel = model,
         sourceLanguage = settings.sourceLanguage.trim()
             .ifEmpty { DEFAULT_SOURCE_LANGUAGE },
         targetLanguage = settings.targetLanguage.trim()
             .ifEmpty { DEFAULT_TARGET_LANGUAGE },
+        geminiApiKey = settings.geminiApiKey.trim(),
+        openAiApiKey = settings.openAiApiKey.trim(),
+        grokApiKey = settings.grokApiKey.trim(),
     )
 }
 
 fun normalizeBaseUrl(value: String): String {
-    val parsed = value.trim().toHttpUrlOrNull()
+    val trimmed = value.trim()
+    require(trimmed.isNotEmpty()) {
+        "請輸入翻譯主機的 VPN／LAN API URL，例如 http://10.x.x.x:8787/"
+    }
+    val parsed = trimmed.toHttpUrlOrNull()
         ?: throw IllegalArgumentException("伺服器網址必須是完整的 HTTP 或 HTTPS URL")
     require(parsed.username.isEmpty() && parsed.password.isEmpty()) {
         "伺服器網址不可包含帳號或密碼"

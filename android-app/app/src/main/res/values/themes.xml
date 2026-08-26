@@ -1,9 +1,10 @@
 <resources>
     <style name="Theme.NovelTranslator" parent="android:style/Theme.Material.Light.NoActionBar">
         <item name="android:fontFamily">sans</item>
+        <item name="android:windowBackground">#F2F2F7</item>
         <item name="android:windowLightStatusBar">true</item>
-        <item name="android:statusBarColor">#FCF9F4</item>
-        <item name="android:navigationBarColor">#FCF9F4</item>
+        <item name="android:statusBarColor">#F2F2F7</item>
+        <item name="android:navigationBarColor">#FAFAFC</item>
         <item name="android:windowActionModeOverlay">true</item>
     </style>
 </resources>

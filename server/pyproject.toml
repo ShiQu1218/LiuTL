@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "local-novel-translation-server"
-version = "0.2.0"
+version = "0.2.1"
 description = "FastAPI translation cache and LM Studio gateway"
 readme = "README.md"
 requires-python = ">=3.11"

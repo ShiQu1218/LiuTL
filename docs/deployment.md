@@ -7,7 +7,7 @@
 | 名稱 | 範例／用途 |
 | --- | --- |
 | `<WG_ENDPOINT>` | 固定為 `luis1218.duckdns.org:51820`，WireGuard UDP peer endpoint |
-| `<WG_SUBNET>` | PiVPN 配發給 peers 的網段，例如 `10.6.0.0/24` |
+| `<WG_SUBNET>` | PiVPN 配發給 peers 的網段；目前環境為 `10.119.214.0/24` |
 | `<HOME_LAN_CIDR>` | 翻譯主機所在私有 LAN，例如 `192.168.1.0/24` |
 | `<TRANSLATION_SERVER_PRIVATE_IP>` | Windows／Mac 的固定 LAN IP，或其 WireGuard peer IP |
 | `<PIVPN_SOURCE>` | API 主機實際看到的來源：`<WG_SUBNET>` 或啟用 NAT 後的 PiVPN LAN IP |
@@ -21,7 +21,9 @@
 http://<TRANSLATION_SERVER_PRIVATE_IP>:8787/
 ```
 
-App 預設 `http://10.6.0.1:8787/` 只適用於 API 就在 `10.6.0.1`，或該位址已有受限反向代理的情況。一般「PiVPN 在 Raspberry Pi、LLM 在另一台電腦」的配置必須改成翻譯主機私有 IP。
+目前固定環境的 App 預填已驗證的 Windows WireGuard 位址 `http://10.119.214.6:8787/`，舊版未標記的 `http://10.6.0.1:8787/` 會遷移到此位址。使用者由新版明確儲存合法 URL 後會留下設定標記，即使刻意改回 gateway 位址也不會再次遷移。遷移到其他 Windows／Mac 或更換 VPN 位址時，必須在 App 設定改填新的翻譯主機私有 IP。只有 API 確實部署在 PiVPN gateway 或該位址已有受限反向代理時，API URL 才會是 gateway 位址。
+
+目前已驗證拓撲為：手機 `10.119.214.4` → Windows 翻譯主機 `10.119.214.6:8787`。DuckDNS `luis1218.duckdns.org:51820` 只負責 WireGuard UDP endpoint，不參與翻譯 API URL。
 
 ## 1. PiVPN / WireGuard
 
@@ -126,13 +128,15 @@ if (!(Test-Path .env)) { Copy-Item .env.example .env }
 python -m app
 ```
 
-直接執行的安全預設是 `127.0.0.1:8787`；VPN 手機要連線時，必須明確把 `APP_HOST` 改為可被 PiVPN 路由到的私有介面，並先設定 token 與 Windows 防火牆來源限制。若自行改 port，App URL 與防火牆規則也要同步修改。
+也可從專案根目錄直接執行 `快速啟動伺服器.bat`。啟動器與 `python -m app` 都會讀取 `server/.env`，列出 `Translation API bind` 與 `App API URL`；不再固定顯示 loopback。`APP_HOST` 是 loopback 時會警告 VPN 手機不可達，設定為目前主機未持有的 IP 時則在啟動 Uvicorn 前停止並提示重新連線 VPN 或更新 `.env`。
+
+直接執行的安全預設是 `127.0.0.1:8787`；VPN 手機要連線時，必須明確把 `APP_HOST` 改為可被 PiVPN 路由到的私有介面，並先設定 token 與 Windows 防火牆來源限制。目前固定環境使用 `APP_HOST=10.119.214.6`、`APP_PORT=8787`；移植時應改成新主機實際持有的位址。若自行改 port，App URL 與防火牆規則也要同步修改。
 
 Windows 防火牆範例（以系統管理員 PowerShell 執行，先替換 placeholder）：
 
 ```powershell
 New-NetFirewallRule `
-  -DisplayName "Novel Translator API from PiVPN" `
+  -DisplayName "宇城翻譯 API from PiVPN" `
   -Direction Inbound -Action Allow -Protocol TCP `
   -LocalPort 8787 -RemoteAddress <PIVPN_SOURCE>
 
@@ -141,6 +145,17 @@ New-NetFirewallRule `
   -DisplayName "LM Studio from Docker Desktop only" `
   -Direction Inbound -Action Allow -Protocol TCP `
   -LocalPort 1234 -RemoteAddress <DOCKER_DESKTOP_SOURCE>
+```
+
+目前固定環境可再縮限介面、來源與目的位址：
+
+```powershell
+New-NetFirewallRule `
+  -DisplayName "宇城翻譯 API (WireGuard)" `
+  -Direction Inbound -Action Allow -Protocol TCP `
+  -InterfaceAlias "pivpn" -Profile Public `
+  -LocalAddress 10.119.214.6 -LocalPort 8787 `
+  -RemoteAddress 10.119.214.4
 ```
 
 這些 allow rules 必須搭配 Windows 預設 inbound block；不要再建立 `1234` 的 broad allow。應一併檢查 Docker Desktop、Python 與 LM Studio 既有 rules。不要直接貼上未替換的 `<PIVPN_SOURCE>` 或 `<DOCKER_DESKTOP_SOURCE>`；若不確定 Docker source，改採 host 直接執行 API，讓 LM Studio 維持 loopback-only。
@@ -227,3 +242,13 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 | 其他 LAN 裝置 | 不適用 | 原則上阻擋 | 阻擋 |
 
 `/health` 只表示 API process 存活；`/ready` 會檢查 SQLite 與 LM Studio model 列表。實際翻譯測試仍是最後的整合驗證。
+
+## 8. 連線逾時診斷
+
+若 App 顯示 `failed to connect to /<API_IP> (port 8787) ... after 15000ms`，代表 TCP 連線尚未抵達翻譯 API，與 LLM 推論時間無關。依序檢查：
+
+1. 錯誤中的 `<API_IP>` 必須是 `<TRANSLATION_SERVER_PRIVATE_IP>`，不是 DuckDNS endpoint，也不應在未部署 API 的 PiVPN gateway 上。
+2. 翻譯主機執行 `Get-NetTCPConnection -State Listen -LocalPort 8787`（macOS 使用 `lsof -nP -iTCP:8787 -sTCP:LISTEN`）；listener 不可只有 `127.0.0.1`。
+3. 先在翻譯主機呼叫 `http://<TRANSLATION_SERVER_PRIVATE_IP>:8787/health`，再由 VPN 手機瀏覽器呼叫同一 URL。
+4. 若主機成功、手機逾時，確認手機 peer 的 `AllowedIPs` 涵蓋 API 位址，並檢查 PiVPN forwarding 與主機防火牆的 VPN 來源範圍。
+5. 若啟動器顯示 `APP_HOST ... is not assigned to this computer`，先恢復該 WireGuard／LAN 介面，或把 `server/.env` 更新成目前實際指派的私有 IP。

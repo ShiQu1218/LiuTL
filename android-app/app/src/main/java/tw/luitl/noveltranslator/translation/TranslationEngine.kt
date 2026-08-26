@@ -1,8 +1,11 @@
 package tw.luitl.noveltranslator.translation
 
+import kotlinx.coroutines.CancellationException
 import tw.luitl.noveltranslator.cache.CachedTranslationEntity
 import tw.luitl.noveltranslator.cache.TranslationCache
+import tw.luitl.noveltranslator.network.DirectTranslationApiClient
 import tw.luitl.noveltranslator.network.TranslationApiClient
+import tw.luitl.noveltranslator.network.TranslationApiException
 import tw.luitl.noveltranslator.network.TranslationModelCatalog
 import tw.luitl.noveltranslator.network.TranslationRequest
 import tw.luitl.noveltranslator.network.TranslationRequestItem
@@ -10,6 +13,7 @@ import tw.luitl.noveltranslator.network.TranslationRequestItem
 class TranslationEngine(
     private val apiClient: TranslationApiClient,
     private val cache: TranslationCache,
+    private val directApiClient: DirectTranslationApiClient = DirectTranslationApiClient(),
     private val batchSize: Int = 8,
     private val maxBatchChars: Int = 28_000,
     private val prefetchCount: Int = 14,
@@ -29,11 +33,12 @@ class TranslationEngine(
                 RenderedTranslation(paragraph.id, entry.translatedText)
             }
         }
-        if (rendered.isNotEmpty()) render(rendered)
+        val applied = rendered.isEmpty() || render(rendered)
         return TranslationRunResult(
-            restoredCount = rendered.size,
+            restoredCount = if (applied) rendered.size else 0,
             translatedCount = 0,
             candidateCount = 0,
+            deferredRenderCount = if (applied) 0 else rendered.size,
         )
     }
 
@@ -84,7 +89,12 @@ class TranslationEngine(
             }
         }
         if (restored.isNotEmpty() && !render(restored)) {
-            return TranslationRunResult(restored.size, 0, 0)
+            return TranslationRunResult(
+                restoredCount = 0,
+                translatedCount = 0,
+                candidateCount = 0,
+                deferredRenderCount = restored.size,
+            )
         }
 
         val candidates = ParagraphPrioritizer
@@ -95,20 +105,31 @@ class TranslationEngine(
         }
 
         var completed = 0
+        var deferredRenderCount = 0
+        var cacheWarning: String? = null
         var expectedNamespace = scope.namespace
         onProgress(completed, candidates.size)
         for (batch in batchParagraphs(candidates, batchSize, maxBatchChars)) {
-            val response = apiClient.translate(
-                baseUrl = baseUrl,
-                apiToken = apiToken,
-                payload = TranslationRequest(
-                    chapterKey = snapshot.chapterKey,
-                    sourceLanguage = options.sourceLanguage,
-                    targetLanguage = options.targetLanguage,
-                    items = batch.map { TranslationRequestItem(it.id, it.text) },
-                    model = options.model,
-                ),
+            val payload = TranslationRequest(
+                chapterKey = snapshot.chapterKey,
+                sourceLanguage = options.sourceLanguage,
+                targetLanguage = options.targetLanguage,
+                items = batch.map { TranslationRequestItem(it.id, it.text) },
+                model = options.model,
             )
+            val response = if (options.provider == TranslationProvider.LOCAL_SERVER) {
+                apiClient.translate(
+                    baseUrl = baseUrl,
+                    apiToken = apiToken,
+                    payload = payload,
+                )
+            } else {
+                directApiClient.translate(
+                    provider = options.provider,
+                    apiKey = apiToken,
+                    payload = payload,
+                )
+            }
             if (expectedNamespace != null && response.cacheNamespace != expectedNamespace) {
                 // A POST response is authoritative even when /health failed and the scope came
                 // from offline Room data. Remember it so the retry cannot mix old and new scopes.
@@ -116,10 +137,14 @@ class TranslationEngine(
                 throw CacheNamespaceChangedException()
             }
             expectedNamespace = response.cacheNamespace
-            confirmNamespace(scope.namespaceStateKey, response.cacheNamespace)
+            cacheWarning = confirmNamespace(scope.namespaceStateKey, response.cacheNamespace)
+                ?: cacheWarning
             val sourcesById = batch.associateBy(PageParagraph::id)
             val cacheEntries = response.translations.map { translated ->
-                val source = checkNotNull(sourcesById[translated.id])
+                val source = sourcesById[translated.id]
+                    ?: throw TranslationApiException(
+                        "翻譯伺服器回傳目前批次不存在的段落 ID：${translated.id}",
+                    )
                 CachedTranslationEntity(
                     serverBaseKey = scope.serverBaseKey,
                     serverNamespace = response.cacheNamespace,
@@ -131,14 +156,19 @@ class TranslationEngine(
                 )
             }
 
-            cache.save(cacheEntries)
-            cacheEntries.forEach { cacheByKey[it.sourceHash] = it }
-            if (!render(
-                    response.translations.map { translated ->
-                        RenderedTranslation(translated.id, translated.text)
-                    },
-                )
-            ) {
+            val renderedTranslations = response.translations.map { translated ->
+                RenderedTranslation(translated.id, translated.text)
+            }
+            // Prefer showing a successful LLM response immediately. A damaged or full local
+            // cache must not make the current page look as though the LLM did not translate it.
+            val applied = render(renderedTranslations)
+            val saveWarning = cacheTranslations(cacheEntries)
+            cacheWarning = saveWarning ?: cacheWarning
+            if (saveWarning == null) {
+                cacheEntries.forEach { cacheByKey[it.sourceHash] = it }
+            }
+            if (!applied) {
+                if (saveWarning == null) deferredRenderCount += cacheEntries.size
                 break
             }
             completed += cacheEntries.size
@@ -149,6 +179,8 @@ class TranslationEngine(
             restoredCount = restored.size,
             translatedCount = completed,
             candidateCount = candidates.size,
+            deferredRenderCount = deferredRenderCount,
+            cacheWarning = cacheWarning,
         )
     }
 
@@ -159,6 +191,16 @@ class TranslationEngine(
 
     suspend fun fetchModelCatalog(baseUrl: String): TranslationModelCatalog =
         apiClient.fetchModelCatalog(baseUrl)
+
+    suspend fun fetchModelCatalog(
+        provider: TranslationProvider,
+        baseUrl: String,
+        apiKey: String,
+    ): TranslationModelCatalog = if (provider == TranslationProvider.LOCAL_SERVER) {
+        apiClient.fetchModelCatalog(baseUrl)
+    } else {
+        directApiClient.fetchModelCatalog(provider, apiKey)
+    }
 
     private suspend fun matchingCache(
         snapshot: PageSnapshot,
@@ -191,13 +233,25 @@ class TranslationEngine(
         baseUrl: String,
         options: TranslationOptions,
     ): CacheScope {
-        val serverBaseKey = serverBaseKeyFor(baseUrl)
+        val serverBaseKey = if (options.provider == TranslationProvider.LOCAL_SERVER) {
+            serverBaseKeyFor(baseUrl)
+        } else {
+            directProviderBaseKeyFor(options.provider)
+        }
         val namespaceStateKey = namespaceStateKeyFor(serverBaseKey, options.model)
         val languageCacheKey = languageCacheKeyFor(
             options.sourceLanguage,
             options.targetLanguage,
         )
         val now = clock()
+        if (options.provider != TranslationProvider.LOCAL_SERVER) {
+            return CacheScope(
+                serverBaseKey = serverBaseKey,
+                namespaceStateKey = namespaceStateKey,
+                languageCacheKey = languageCacheKey,
+                namespace = directCacheNamespace(options.provider, options.model),
+            )
+        }
         confirmedNamespaces[namespaceStateKey]
             ?.takeIf { it.expiresAtEpochMillis > now }
             ?.let {
@@ -255,14 +309,33 @@ class TranslationEngine(
         )
     }
 
-    private suspend fun confirmNamespace(namespaceStateKey: String, namespace: String) {
+    private suspend fun confirmNamespace(namespaceStateKey: String, namespace: String): String? {
         val confirmedAt = clock()
         confirmedNamespaces[namespaceStateKey] = ConfirmedNamespace(
             namespace = namespace,
             expiresAtEpochMillis = confirmedAt + NAMESPACE_TTL_MILLIS,
         )
-        cache.saveConfirmedNamespace(namespaceStateKey, namespace, confirmedAt)
+        return try {
+            cache.saveConfirmedNamespace(namespaceStateKey, namespace, confirmedAt)
+            null
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Throwable) {
+            cacheWarningMessage(error)
+        }
     }
+
+    private suspend fun cacheTranslations(entries: List<CachedTranslationEntity>): String? = try {
+        cache.save(entries)
+        null
+    } catch (error: CancellationException) {
+        throw error
+    } catch (error: Throwable) {
+        cacheWarningMessage(error)
+    }
+
+    private fun cacheWarningMessage(error: Throwable): String =
+        "本機翻譯快取寫入失敗（${error::class.simpleName ?: "未知錯誤"}）"
 
     private data class CacheScope(
         val serverBaseKey: String,
@@ -285,6 +358,9 @@ private class CacheNamespaceChangedException : Exception()
 
 internal fun serverBaseKeyFor(baseUrl: String): String =
     "server:${sha256(baseUrl.trim().trimEnd('/') + '/')}"
+
+internal fun directProviderBaseKeyFor(provider: TranslationProvider): String =
+    "provider:${provider.name.lowercase()}"
 
 internal fun namespaceStateKeyFor(serverBaseKey: String, model: String): String =
     "scope:${sha256("$serverBaseKey\u0000${model.trim()}")}"

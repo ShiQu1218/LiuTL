@@ -3,7 +3,7 @@ package tw.luitl.noveltranslator.web
 import java.net.URI
 import java.net.URLEncoder
 
-private const val SEARCH_ENDPOINT = "https://duckduckgo.com/?q="
+private const val SEARCH_ENDPOINT = "https://www.google.com/search?q="
 
 fun browserInputToUrl(rawInput: String): String {
     val input = rawInput.trim()

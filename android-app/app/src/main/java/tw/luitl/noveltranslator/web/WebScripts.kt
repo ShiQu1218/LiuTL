@@ -109,37 +109,47 @@ internal object WebScripts {
     /** Payload must be a base64-encoded UTF-8 JSON array, never raw page/server text. */
     fun renderTranslations(base64Payload: String): String = """
         (() => {
-          const bytes = Uint8Array.from(atob('$base64Payload'), c => c.charCodeAt(0));
-          const items = JSON.parse(new TextDecoder('utf-8').decode(bytes));
-          let style = document.getElementById('nt-translation-style');
-          if (!style) {
-            style = document.createElement('style');
-            style.id = 'nt-translation-style';
-            style.textContent = `$translationStyles`;
-            (document.head || document.documentElement).appendChild(style);
-          }
-          if (!document.documentElement.dataset.ntDisplayMode) {
-            document.documentElement.dataset.ntDisplayMode = 'bilingual';
-          }
-
-          let applied = 0;
-          for (const item of items) {
-            const source = document.querySelector(
-              `[data-nt-paragraph-id="${'$'}{CSS.escape(item.id)}"]`
-            );
-            if (!source) continue;
-            source.classList.add('nt-source-translated');
-            let translated = source.nextElementSibling;
-            if (!translated || !translated.classList.contains('nt-translation')) {
-              translated = document.createElement('div');
-              translated.className = 'nt-translation';
-              translated.setAttribute('data-nt-for', item.id);
-              source.insertAdjacentElement('afterend', translated);
+          try {
+            const bytes = Uint8Array.from(atob('$base64Payload'), c => c.charCodeAt(0));
+            const decoded = typeof TextDecoder === 'function'
+              ? new TextDecoder('utf-8').decode(bytes)
+              : decodeURIComponent(Array.from(bytes, byte =>
+                  `%${'$'}{byte.toString(16).padStart(2, '0')}`
+                ).join(''));
+            const items = JSON.parse(decoded);
+            let style = document.getElementById('nt-translation-style');
+            if (!style) {
+              style = document.createElement('style');
+              style.id = 'nt-translation-style';
+              style.textContent = `$translationStyles`;
+              (document.head || document.documentElement).appendChild(style);
             }
-            translated.textContent = item.text;
-            applied += 1;
+            if (!document.documentElement.dataset.ntDisplayMode) {
+              document.documentElement.dataset.ntDisplayMode = 'bilingual';
+            }
+
+            let applied = 0;
+            for (const item of items) {
+              // IDs are allocated by extractParagraphs. Equality lookup avoids depending on
+              // CSS.escape support in older Android System WebView versions.
+              const source = Array.from(document.querySelectorAll('[data-nt-paragraph-id]'))
+                .find(node => node.getAttribute('data-nt-paragraph-id') === item.id);
+              if (!source) continue;
+              source.classList.add('nt-source-translated');
+              let translated = source.nextElementSibling;
+              if (!translated || !translated.classList.contains('nt-translation')) {
+                translated = document.createElement('div');
+                translated.className = 'nt-translation';
+                translated.setAttribute('data-nt-for', item.id);
+                source.insertAdjacentElement('afterend', translated);
+              }
+              translated.textContent = item.text;
+              applied += 1;
+            }
+            return applied;
+          } catch (_) {
+            return -1;
           }
-          return applied;
         })();
     """.trimIndent()
 

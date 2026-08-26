@@ -13,7 +13,11 @@ enum class TranslationDisplayMode {
     TRANSLATION,
 }
 
+fun TranslationDisplayMode.includesOriginalText(): Boolean =
+    this != TranslationDisplayMode.TRANSLATION
+
 data class TranslationOptions(
+    val provider: TranslationProvider = TranslationProvider.LOCAL_SERVER,
     val model: String = DEFAULT_TRANSLATION_MODEL,
     val sourceLanguage: String = SOURCE_LANGUAGE,
     val targetLanguage: String = TARGET_LANGUAGE,
@@ -44,6 +48,10 @@ data class TranslationRunResult(
     val restoredCount: Int,
     val translatedCount: Int,
     val candidateCount: Int,
+    /** Number of cached translations that could not be applied because the page changed. */
+    val deferredRenderCount: Int = 0,
+    /** Non-fatal local-cache persistence issue; visible translations remain usable. */
+    val cacheWarning: String? = null,
 )
 
 interface PageGateway {

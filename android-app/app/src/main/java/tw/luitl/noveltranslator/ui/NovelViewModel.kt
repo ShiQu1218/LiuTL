@@ -1,6 +1,7 @@
 package tw.luitl.noveltranslator.ui
 
 import android.os.Bundle
+import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -21,8 +22,11 @@ import tw.luitl.noveltranslator.browser.BrowserTab
 import tw.luitl.noveltranslator.settings.AppSettings
 import tw.luitl.noveltranslator.settings.DEFAULT_SERVER_BASE_URL
 import tw.luitl.noveltranslator.settings.SettingsRepository
+import tw.luitl.noveltranslator.settings.TranslationDisplayPreference
+import tw.luitl.noveltranslator.settings.apiCredential
 import tw.luitl.noveltranslator.translation.TranslationEngine
 import tw.luitl.noveltranslator.translation.TranslationOptions
+import tw.luitl.noveltranslator.translation.TranslationProvider
 import tw.luitl.noveltranslator.web.WebPageGateway
 import tw.luitl.noveltranslator.web.browserInputToUrl
 
@@ -53,11 +57,14 @@ data class NovelUiState(
     val pageTitle: String = "新分頁",
     val serverBaseUrl: String = DEFAULT_SERVER_BASE_URL,
     val apiToken: String = "",
+    val translationProvider: TranslationProvider = AppSettings().translationProvider,
+    val geminiApiKey: String = "",
+    val openAiApiKey: String = "",
+    val grokApiKey: String = "",
     val modelName: String = AppSettings().translationModel,
     val sourceLanguage: String = AppSettings().sourceLanguage,
     val targetLanguage: String = AppSettings().targetLanguage,
-    val showOriginal: Boolean = AppSettings().showOriginal,
-    val availableModels: List<String> = listOf(AppSettings().translationModel),
+    val availableModels: List<String> = TranslationProvider.LOCAL_SERVER.builtInModels,
     val isModelListLoading: Boolean = false,
     val translationSettingsError: String? = null,
     val isTranslationSettingsSaving: Boolean = false,
@@ -84,6 +91,14 @@ data class NovelUiState(
     val isClearingCache: Boolean = false,
 )
 
+fun NovelUiState.apiKeyFor(provider: TranslationProvider = translationProvider): String =
+    when (provider) {
+        TranslationProvider.LOCAL_SERVER -> apiToken
+        TranslationProvider.GEMINI -> geminiApiKey
+        TranslationProvider.OPENAI -> openAiApiKey
+        TranslationProvider.GROK -> grokApiKey
+    }
+
 class NovelViewModel(
     private val settingsRepository: SettingsRepository,
     private val browserRepository: BrowserRepository,
@@ -97,11 +112,12 @@ class NovelViewModel(
     private val workCoordinator = WorkCoordinator(viewModelScope, ::process)
     private var scrollDebounce: Job? = null
     private var pageReadyWork: Job? = null
+    private var modelCatalogJob: Job? = null
+    private var apiKeyModelRefreshJob: Job? = null
     private var pageEpoch: Long = 0
     private var navigationSequence: Long = 0
     private var currentSettings = AppSettings()
     private var currentSession = BrowserSession()
-    private var displayModeBeforeSettings = TranslationDisplayMode.BILINGUAL
     private var settingsLoaded = false
     private val browserViewStates = linkedMapOf<String, Bundle>()
     private val discardedBrowserTabs = mutableSetOf<String>()
@@ -116,16 +132,18 @@ class NovelViewModel(
                     state.copy(
                         serverBaseUrl = settings.serverBaseUrl,
                         apiToken = settings.apiToken,
+                        translationProvider = settings.translationProvider,
+                        geminiApiKey = settings.geminiApiKey,
+                        openAiApiKey = settings.openAiApiKey,
+                        grokApiKey = settings.grokApiKey,
                         modelName = settings.translationModel,
                         sourceLanguage = settings.sourceLanguage,
                         targetLanguage = settings.targetLanguage,
-                        showOriginal = settings.showOriginal,
                         availableModels = (
-                            state.availableModels + settings.translationModel
+                            settings.translationProvider.builtInModels + settings.translationModel
                             ).distinct(),
                         displayMode = if (isInitialLoad) {
-                            if (settings.showOriginal) TranslationDisplayMode.BILINGUAL
-                            else TranslationDisplayMode.TRANSLATION
+                            settings.displayMode.toDisplayMode()
                         } else {
                             state.displayMode
                         },
@@ -176,7 +194,48 @@ class NovelViewModel(
     }
 
     fun onApiTokenChanged(value: String) {
-        _uiState.update { it.copy(apiToken = value, errorMessage = null) }
+        _uiState.update {
+            it.copy(apiToken = value, errorMessage = null, translationSettingsError = null)
+        }
+    }
+
+    fun onDirectApiKeyChanged(value: String) {
+        _uiState.update { state ->
+            when (state.translationProvider) {
+                TranslationProvider.LOCAL_SERVER -> state
+                TranslationProvider.GEMINI -> state.copy(geminiApiKey = value)
+                TranslationProvider.OPENAI -> state.copy(openAiApiKey = value)
+                TranslationProvider.GROK -> state.copy(grokApiKey = value)
+            }.copy(errorMessage = null, translationSettingsError = null)
+        }
+        apiKeyModelRefreshJob?.cancel()
+        val provider = _uiState.value.translationProvider
+        if (provider.usesDirectApi && value.trim().length >= 10) {
+            apiKeyModelRefreshJob = viewModelScope.launch {
+                delay(700)
+                loadModelCatalog(provider)
+            }
+        }
+    }
+
+    fun onTranslationProviderChanged(provider: TranslationProvider) {
+        apiKeyModelRefreshJob?.cancel()
+        _uiState.update { state ->
+            val model = if (state.translationProvider == provider) {
+                state.modelName
+            } else {
+                provider.defaultModel
+            }
+            state.copy(
+                translationProvider = provider,
+                modelName = model,
+                availableModels = (provider.builtInModels + model).distinct(),
+                isModelListLoading = false,
+                errorMessage = null,
+                translationSettingsError = null,
+            )
+        }
+        loadModelCatalog(provider)
     }
 
     fun onModelNameChanged(value: String) {
@@ -206,64 +265,102 @@ class NovelViewModel(
         }
     }
 
-    fun onShowOriginalChanged(value: Boolean) {
-        val mode = if (value) {
-            TranslationDisplayMode.BILINGUAL
-        } else {
-            TranslationDisplayMode.TRANSLATION
-        }
-        _uiState.update { it.copy(showOriginal = value, displayMode = mode) }
-        viewModelScope.launch { pageGateway.applyDisplayMode(mode) }
-    }
-
     fun onDisplayModeChanged(mode: TranslationDisplayMode) {
-        _uiState.update { it.copy(displayMode = mode, errorMessage = null) }
+        _uiState.update {
+            it.copy(
+                displayMode = mode,
+                errorMessage = null,
+            )
+        }
         viewModelScope.launch { pageGateway.applyDisplayMode(mode) }
     }
 
     fun onTranslationSettingsOpened() {
-        displayModeBeforeSettings = _uiState.value.displayMode
-        val baseUrl = currentSettings.serverBaseUrl
-        _uiState.update {
-            it.copy(isModelListLoading = true, translationSettingsError = null)
+        loadModelCatalog(_uiState.value.translationProvider)
+    }
+
+    private fun loadModelCatalog(provider: TranslationProvider) {
+        modelCatalogJob?.cancel()
+        val snapshot = _uiState.value
+        if (snapshot.translationProvider != provider) return
+        val apiKey = snapshot.apiKeyFor(provider)
+        val shouldLoad = provider == TranslationProvider.LOCAL_SERVER || apiKey.isNotBlank()
+        _uiState.update { state ->
+            if (state.translationProvider != provider) {
+                state
+            } else {
+                state.copy(
+                    availableModels = (
+                        provider.builtInModels + state.modelName
+                        ).distinct(),
+                    isModelListLoading = shouldLoad,
+                    translationSettingsError = null,
+                )
+            }
         }
-        viewModelScope.launch {
-            runCatching { translationEngine.fetchModelCatalog(baseUrl) }
-                .onSuccess { catalog ->
-                    _uiState.update { state ->
+        if (!shouldLoad) return
+
+        modelCatalogJob = viewModelScope.launch {
+            runCatching {
+                translationEngine.fetchModelCatalog(
+                    provider = provider,
+                    baseUrl = snapshot.serverBaseUrl,
+                    apiKey = apiKey,
+                )
+            }.onSuccess { catalog ->
+                _uiState.update { state ->
+                    if (state.translationProvider != provider) {
+                        state
+                    } else {
                         state.copy(
                             availableModels = (
-                                catalog.models.map { model -> model.id } + state.modelName
+                                provider.builtInModels +
+                                    catalog.models.map { model -> model.id } +
+                                    state.modelName
                                 ).distinct(),
                             isModelListLoading = false,
                             translationSettingsError = null,
                         )
                     }
                 }
-                .onFailure { error ->
-                    _uiState.update {
-                        it.copy(
+            }.onFailure { error ->
+                if (error is CancellationException) return@onFailure
+                _uiState.update { state ->
+                    if (state.translationProvider != provider) {
+                        state
+                    } else {
+                        state.copy(
                             isModelListLoading = false,
                             translationSettingsError =
                             error.message ?: "讀取模型清單失敗",
                         )
                     }
                 }
+            }
         }
     }
 
     fun onTranslationSettingsDismissed() {
+        apiKeyModelRefreshJob?.cancel()
+        modelCatalogJob?.cancel()
         val settings = currentSettings
-        val mode = displayModeBeforeSettings
+        val mode = settings.displayMode.toDisplayMode()
         _uiState.update {
             it.copy(
                 serverBaseUrl = settings.serverBaseUrl,
                 apiToken = settings.apiToken,
+                translationProvider = settings.translationProvider,
+                geminiApiKey = settings.geminiApiKey,
+                openAiApiKey = settings.openAiApiKey,
+                grokApiKey = settings.grokApiKey,
                 modelName = settings.translationModel,
+                availableModels = (
+                    settings.translationProvider.builtInModels + settings.translationModel
+                    ).distinct(),
                 sourceLanguage = settings.sourceLanguage,
                 targetLanguage = settings.targetLanguage,
-                showOriginal = settings.showOriginal,
                 displayMode = mode,
+                isModelListLoading = false,
                 translationSettingsError = null,
             )
         }
@@ -275,6 +372,8 @@ class NovelViewModel(
     }
 
     fun saveSettings() {
+        apiKeyModelRefreshJob?.cancel()
+        modelCatalogJob?.cancel()
         val draft = _uiState.value
         val previousSettings = currentSettings
         _uiState.update {
@@ -286,15 +385,20 @@ class NovelViewModel(
                     AppSettings(
                         serverBaseUrl = draft.serverBaseUrl,
                         apiToken = draft.apiToken,
+                        translationProvider = draft.translationProvider,
+                        geminiApiKey = draft.geminiApiKey,
+                        openAiApiKey = draft.openAiApiKey,
+                        grokApiKey = draft.grokApiKey,
                         translationModel = draft.modelName,
                         sourceLanguage = draft.sourceLanguage,
                         targetLanguage = draft.targetLanguage,
-                        showOriginal = draft.showOriginal,
+                        displayMode = draft.displayMode.toPreference(),
                     ),
                 )
             }.onSuccess { saved ->
                 val translationIdentityChanged =
-                    previousSettings.serverBaseUrl != saved.serverBaseUrl ||
+                    previousSettings.translationProvider != saved.translationProvider ||
+                        previousSettings.serverBaseUrl != saved.serverBaseUrl ||
                         previousSettings.translationModel != saved.translationModel ||
                         previousSettings.sourceLanguage != saved.sourceLanguage ||
                         previousSettings.targetLanguage != saved.targetLanguage
@@ -304,10 +408,18 @@ class NovelViewModel(
                     it.copy(
                         serverBaseUrl = saved.serverBaseUrl,
                         apiToken = saved.apiToken,
+                        translationProvider = saved.translationProvider,
+                        geminiApiKey = saved.geminiApiKey,
+                        openAiApiKey = saved.openAiApiKey,
+                        grokApiKey = saved.grokApiKey,
                         modelName = saved.translationModel,
+                        availableModels = (
+                            saved.translationProvider.builtInModels + saved.translationModel
+                            ).distinct(),
                         sourceLanguage = saved.sourceLanguage,
                         targetLanguage = saved.targetLanguage,
-                        showOriginal = saved.showOriginal,
+                        displayMode = saved.displayMode.toDisplayMode(),
+                        isModelListLoading = false,
                         settingsExpanded = false,
                         statusMessage = "翻譯設定已儲存",
                         errorMessage = null,
@@ -591,11 +703,7 @@ class NovelViewModel(
             showError(IllegalStateException("請先開啟要翻譯的網頁"))
             return
         }
-        val mode = if (state.showOriginal) {
-            TranslationDisplayMode.BILINGUAL
-        } else {
-            TranslationDisplayMode.TRANSLATION
-        }
+        val mode = state.displayMode
         _uiState.update {
             it.copy(
                 translationEnabled = true,
@@ -682,6 +790,7 @@ class NovelViewModel(
 
         val settings = currentSettings
         val options = TranslationOptions(
+            provider = settings.translationProvider,
             model = settings.translationModel,
             sourceLanguage = settings.sourceLanguage,
             targetLanguage = settings.targetLanguage,
@@ -703,6 +812,12 @@ class NovelViewModel(
                                 errorMessage = null,
                             )
                         }
+                    } else if (request.pageEpoch == pageEpoch && result.deferredRenderCount > 0) {
+                        _uiState.update {
+                            it.copy(
+                                statusMessage = "網頁內容仍在更新，${result.deferredRenderCount} 段快取譯文將在下次穩定後套用",
+                            )
+                        }
                     } else if (request.pageEpoch == pageEpoch && !_uiState.value.translationEnabled) {
                         _uiState.update { it.copy(statusMessage = "網頁已就緒，按文/A 開始翻譯") }
                     }
@@ -721,7 +836,7 @@ class NovelViewModel(
                     val result = translationEngine.translateViewport(
                         snapshot = snapshot,
                         baseUrl = settings.serverBaseUrl,
-                        apiToken = settings.apiToken,
+                        apiToken = settings.apiCredential(),
                         options = options,
                         render = { translations ->
                             renderForCurrentPage(request, snapshot, translations)
@@ -745,13 +860,21 @@ class NovelViewModel(
                             it.copy(
                                 isTranslating = false,
                                 statusMessage = when {
+                                    result.deferredRenderCount > 0 ->
+                                        "網頁內容已更新；${result.deferredRenderCount} 段譯文已存入本機快取，正在重新套用"
                                     result.translatedCount > 0 ->
-                                        "已新增 ${result.translatedCount} 段譯文；捲動時會預先翻譯後續"
+                                        "已新增 ${result.translatedCount} 段譯文；捲動時會預先翻譯後續" +
+                                            (result.cacheWarning?.let { "；$it" }.orEmpty())
+                                    result.cacheWarning != null ->
+                                        "頁面譯文暫未套用；${result.cacheWarning}，請重新按文/A"
                                     result.restoredCount > 0 ->
                                         "目前區域已使用本機快取"
                                     else -> "目前區域沒有待翻譯段落"
                                 },
                             )
+                        }
+                        if (result.deferredRenderCount > 0) {
+                            scheduleCacheRestore(pageEpoch)
                         }
                     }
                 }
@@ -862,10 +985,11 @@ class NovelViewModel(
     }
 
     private fun showError(error: Throwable) {
+        Log.e(LOG_TAG, "宇城翻譯操作失敗", error)
         _uiState.update {
             it.copy(
                 isTranslating = false,
-                errorMessage = error.message ?: "發生未預期錯誤",
+                errorMessage = userFacingErrorMessage(error),
             )
         }
     }
@@ -875,6 +999,7 @@ class NovelViewModel(
     private fun Bookmark.toUi() = BookmarkUi(id, title, url)
 
     companion object {
+        private const val LOG_TAG = "YuchengTranslate"
         private const val MAX_RETAINED_BROWSER_STATES = 8
 
         fun factory(application: NovelTranslatorApplication): ViewModelProvider.Factory =
@@ -888,3 +1013,15 @@ class NovelViewModel(
             }
     }
 }
+
+internal fun userFacingErrorMessage(error: Throwable): String =
+    error.message
+        ?.trim()
+        ?.takeIf(String::isNotEmpty)
+        ?: "操作失敗（${error::class.simpleName ?: "未知錯誤"}）"
+
+private fun TranslationDisplayPreference.toDisplayMode(): TranslationDisplayMode =
+    TranslationDisplayMode.valueOf(name)
+
+private fun TranslationDisplayMode.toPreference(): TranslationDisplayPreference =
+    TranslationDisplayPreference.valueOf(name)

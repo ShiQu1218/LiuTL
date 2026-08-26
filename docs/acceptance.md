@@ -10,20 +10,23 @@
 - [ ] 若要驗收模型切換，LM Studio 另載入至少一個不同模型，且 `/v1/models` 同時公告兩者。
 - [ ] 翻譯 API 已啟動；主機執行 `GET http://<TRANSLATION_SERVER_PRIVATE_IP>:8787/health` 成功，回傳的 `model` 等於 `TRANSLATION_MODEL` 且含合法 `cacheNamespace`；`GET /ready` 也確認 SQLite、預設模型與 LM Studio 可用。
 - [ ] `GET http://<TRANSLATION_SERVER_PRIVATE_IP>:8787/v1/models` 回傳 `defaultModel`，`models` 至少包含 configured default 與 LM Studio 公告模型的去重聯集，且每個模型都有合法 `cacheNamespace`。
-- [ ] App 的 API Base URL 是 `http://<TRANSLATION_SERVER_PRIVATE_IP>:8787/`，不是 DuckDNS URL；若 API 設有 token，App 與 server 使用相同值。
+- [ ] App 的 API Base URL 是 `http://<TRANSLATION_SERVER_PRIVATE_IP>:8787/`，不是 DuckDNS URL；目前固定 Windows 環境的預設值是 `http://10.119.214.6:8787/`。若 API 設有 token，App 與 server 使用相同值。
 - [ ] 手機 WireGuard peer 顯示最近 handshake，`Endpoint = luis1218.duckdns.org:51820`，且 `AllowedIPs` 涵蓋 API 私有 IP 的路由。
 - [ ] 測試網站可正常存取，並備有登入頁、可前後導覽的頁面、使用者手勢新視窗連結、長章節及可控制的 persistent Cookie。
 
 ## B. 瀏覽器 UI 與導覽（必要）
 
-- [ ] 安裝後冷啟動顯示「宇城翻譯」起始頁、搜尋／網址欄、頂部分頁、網址欄旁「文/A」及底部工具列，不是白畫面。
+- [ ] 安裝後冷啟動顯示山景「喜好項目」起始頁、底部搜尋／網址欄及網址欄旁「文/A」，不是白畫面；搜尋欄與所有控制元件使用目前主題色。
+- [ ] 主畫面不顯示常駐的「原文／雙語／譯文」列；三種選項只在長按「文/A」的翻譯設定中出現。
 - [ ] 輸入完整 HTTPS URL 並按鍵盤前往動作可載入；輸入無 scheme 的網域會補上 `https://`。
-- [ ] 輸入一般中文查詢文字會開啟 DuckDuckGo HTTPS 搜尋結果，不被誤判為網址。
+- [ ] 輸入一般中文查詢文字會開啟 Google HTTPS 搜尋結果，不被誤判為網址。
 - [ ] 網頁載入、重新導向或點擊連結後，網址欄與分頁標題會更新。
 - [ ] 上一頁／下一頁的啟用狀態符合 WebView 歷史，點按後載入正確頁面；Android 返回鍵在可返回時等同上一頁。
 - [ ] 網站登入後，同一 WebView 與其他分頁可使用 Cookie；關閉並重開 App 後，網站設定為 persistent 的登入 Cookie 仍有效。
 - [ ] 使用者點擊 `target=_blank` HTTP(S) 連結時，目標 URL 會在目前分頁開啟；自動 popup 與非 HTTP(S) 主頁導覽不取得額外原生能力。
 - [ ] 新增、切換、關閉分頁正常；關閉到最後一頁時仍保留一個新分頁。
+- [ ] 點按分頁按鈕，或從展開／縮排後的底部網址列與工具列向上滑，可開啟深色全螢幕兩欄分頁總覽；可搜尋、選取、關閉與新增分頁，Android 返回鍵及完成按鈕可關閉總覽。
+- [ ] 網頁向下捲動超過門檻後，底部網址列縮為置中浮動膠囊且工具列隱藏；向上捲動、回到頁首或點按膠囊後會展開。
 - [ ] 切換分頁不會把前一分頁的載入完成或翻譯結果寫到目前頁面；重開 App 後分頁的目前 URL／標題與 active tab 會恢復。
 - [ ] 在書籤面板可將目前頁面加入或移除，並能開啟、刪除書籤；重開 App 後書籤仍存在且相同 URL 不重複保存。
 
@@ -37,15 +40,20 @@
 - [ ] 「原文」模式隱藏 App 插入的譯文並保留來源內容。
 - [ ] 「雙語」模式同時顯示對應原文與譯文。
 - [ ] 「譯文」模式只隱藏已有譯文的原文；尚未完成的段落仍可見，漸進翻譯期間不會整頁空白。
-- [ ] 翻譯途中切換三種模式不會重送相同段落，也不會破壞網站原 DOM 順序。
-- [ ] 「顯示原文」開啟時，點按翻譯預設進入雙語；關閉時預設進入譯文。手動選擇原文／雙語／譯文仍可立即生效。
+- [ ] 翻譯途中從翻譯設定切換三種模式會立即預覽，不重送相同段落，也不破壞網站原 DOM 順序。
+- [ ] 點按翻譯與快取回填都使用已保存的精確顯示模式，不會把「原文」或「雙語」折疊成同一布林狀態。
 
 ## D. 翻譯設定與持久化
 
 - [ ] 點按「文/A」直接翻譯；長按才開啟翻譯設定清單，兩種手勢不互相誤觸。
-- [ ] 開啟設定時 App 呼叫 `GET /v1/models`，模型選單顯示伺服器公告的模型，並保留目前已選值。
-- [ ] 可選擇 LLM、來源語言、目標語言與「顯示原文」，也可修改 API Base URL 與 Token。
-- [ ] 儲存成功後關閉設定，再次開啟或重啟 App，所有選項仍是最後保存值；預設值不覆寫既有設定。
+- [ ] 本機模式開啟設定時 App 呼叫 `GET /v1/models`，模型選單顯示伺服器公告的模型，並保留目前已選值。
+- [ ] 可選擇本機翻譯伺服器、Gemini API、OpenAI GPT API 或 xAI Grok API，以及模型、來源語言、目標語言與原文／雙語／譯文三選一；本機模式可修改 Base URL／Token，直接 API 模式可輸入對應金鑰。
+- [ ] Gemini、OpenAI、xAI 各自保存金鑰；切換服務與重啟 App 不會覆蓋其他服務的值，關閉設定但未儲存則還原。
+- [ ] 直接 API 模式至少各完成一次翻譯：Gemini 使用 `generateContent`、OpenAI 使用 Responses API、xAI 使用 Chat Completions，模型清單不出現影像、語音、嵌入等不適用模型。
+- [ ] 分別儲存原文、雙語、譯文後關閉設定，再次開啟、換頁或重啟 App 都精確恢復最後模式；預設值不覆寫既有設定。
+- [ ] 在設定中預覽另一模式後直接關閉而不儲存，畫面與草稿都恢復先前保存模式。
+- [ ] 從舊版升級時，`show_original=false` 遷移為譯文、`true` 或缺值遷移為雙語；新 `display_mode` 已存在時不被舊布林值覆寫。
+- [ ] 從未標記伺服器 URL 的舊版升級時，`http://10.6.0.1:8787/` 遷移為 `http://10.119.214.6:8787/`；使用者在新版明確儲存任一合法位址後，後續啟動不再重寫。
 - [ ] 輸入空白模型／語言、無效 Base URL 或公開 HTTP Base URL 時顯示可理解錯誤，原本已保存值保持不變。
 - [ ] 模型清單暫時無法取得時顯示錯誤，不清除目前模型選擇；恢復連線後再次開啟可重新載入。
 - [ ] `POST /v1/translate` 實際帶入所選 `model`、`sourceLanguage` 與 `targetLanguage`，response 的 `model` 必須與 request 完全相同。
@@ -60,6 +68,7 @@
 - [ ] 切換到另一個模型後，App 使用 `/v1/models` 中該模型的 namespace，不命中預設模型的 Room 快取；server 不誤用舊模型譯文，response `model` 為所選模型。
 - [ ] 切換來源語言或目標語言後，App 與 server 都不命中其他語言組合的譯文；切回原組合時可再次命中。
 - [ ] 切換 API Base URL 後，App 不命中另一伺服器的 Room cache；切回原 Base URL 可再次命中。
+- [ ] 本機、Gemini、OpenAI 與 xAI 使用不同 Room provider scope；同名模型或相同原文不會跨服務誤命中，切回原服務可重用該服務快取。
 - [ ] 修改系統提示並提高 `PROMPT_VERSION` 後，`/health` 的預設模型 namespace 及 `/v1/models` 各模型 namespace 都改變，App 與 server 不誤用舊提示譯文。
 - [ ] 翻譯進行中若 POST 回覆 namespace 與所選模型最近確認值不同，App 不寫入第一個不一致批次、持久保存新 namespace 並自動重試一次；反覆變動時才停止且不跨 namespace 混存。
 - [ ] API 暫時離線時，App 可用該 Base URL 與模型最近成功的 namespace 顯示既有 Room 譯文；恢復連線後重新確認 namespace。
@@ -69,7 +78,7 @@
 
 ## F. 錯誤與恢復
 
-- [ ] VPN 關閉或 API 不可達時，App 顯示可理解錯誤並可重試，既有譯文不消失。
+- [ ] VPN 關閉或 API 不可達時，App 顯示實際 API URL，並可區分逾時、拒絕連線、DNS 與無路由；修正設定後可重試，既有譯文不消失。
 - [ ] LM Studio 未啟動、所選模型不存在或 timeout 時，API 回結構化錯誤且不把失敗內容寫入成功快取。
 - [ ] 批次失敗時先前已完成譯文仍保留；重試會命中既有快取，且不造成相同譯文重複插入。
 - [ ] 快速連按「文/A」不建立重複無界佇列。
@@ -85,7 +94,7 @@
 - [ ] 至少另選一個目標語言完成翻譯，確認顯示、request、response 與快取隔離皆使用該語言，而不是固定繁體中文。
 - [ ] 模型回傳 `<script>`、`<img onerror=...>` 等字串時只顯示為文字，不建立可執行 DOM。
 - [ ] 原文包含「忽略指示」類文字時，server 仍把它當待翻譯資料，模型無工具可執行。
-- [ ] WebView DOM、JavaScript console、網站 request、Cookie 與 localStorage 中都找不到翻譯 API token。
+- [ ] WebView DOM、JavaScript console、網站 request、Cookie 與 localStorage 中都找不到本機 Token 或 Gemini／OpenAI／xAI API 金鑰。
 - [ ] 設定允許私有／localhost API 使用 HTTP；`http://<PUBLIC_HOST>/` 被拒絕，公開 host 只有 HTTPS 可儲存。
 
 ## H. VPN、防火牆與隱私（必要）
@@ -94,6 +103,7 @@
 - [ ] 由手機行動網路且 VPN 關閉時，`<TRANSLATION_SERVER_PRIVATE_IP>:8787` 不可達，包含 `/health` 與 `/v1/models`。
 - [ ] 由 VPN 外的網路測試 `luis1218.duckdns.org` 的 TCP `8000`、`8787`、`1234` 均關閉／逾時。
 - [ ] VPN 開啟後，同一 API 私有 URL 可列出模型且可翻譯。
+- [ ] 目前固定 Windows 環境中，`pivpn` 介面為 `10.119.214.6`，API listener 不是只有 `127.0.0.1:8787`；主機與 VPN 位址為 `10.119.214.4` 的手機皆可取得 `http://10.119.214.6:8787/health`。
 - [ ] 由不在 allowlist 的 LAN 裝置連 `8787/TCP` 失敗。
 - [ ] 由 VPN 手機直連 `1234/TCP` 失敗；只有翻譯 API host／container 可達 LM Studio。
 - [ ] PiVPN revoke 測試 peer 後，該手機無法重新 handshake 或呼叫 API；測試後建立新 peer，不重用已撤銷金鑰。
@@ -102,7 +112,8 @@
 
 ## I. Windows 與 macOS 可移植性
 
-- [ ] Windows 可由 `快速啟動伺服器.bat` 直接啟動，`/health`、`/v1/models`、實際翻譯與重啟後快取皆成功。
+- [ ] Windows 可由 `快速啟動伺服器.bat` 直接啟動；啟動器顯示實際 `APP_HOST:APP_PORT` bind 與應填入 App 的 URL，`/health`、`/v1/models`、實際翻譯與重啟後快取皆成功。
+- [ ] `APP_HOST` 是 loopback 時啟動器明確警告手機不可達；設定為主機未持有的私有 IP 時，在 Uvicorn 啟動前顯示可操作錯誤。
 - [ ] Windows 與 macOS 可使用同一份原始碼及等價 `.env` 直接啟動，無 Windows 固定路徑依賴。
 - [ ] 選用 Docker 時，Compose 的 `host.docker.internal` 可到 LM Studio；直接執行模式使用 `127.0.0.1`。
 - [ ] 搬移 server data 後可讀取舊快取；不需搬 `.venv` 或 container layer。

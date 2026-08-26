@@ -53,20 +53,22 @@ echo Checking server dependencies...
 "%VENV_PY%" -m pip install --disable-pip-version-check --quiet -e .
 if errorlevel 1 goto :failed_popd
 
-if "%CHECK_ONLY%"=="1" (
-    echo Startup prerequisites are ready.
-    goto :done_popd
-)
-
 if not exist ".env" (
     copy /y ".env.example" ".env" >nul
     if errorlevel 1 goto :failed_popd
     echo Created server\.env from the safe loopback default.
-    echo For phone access, edit server\.env: set API_BEARER_TOKEN and APP_HOST first.
+    echo For phone access, edit server\.env: set API_BEARER_TOKEN and set APP_HOST
+    echo to this computer's WireGuard/private LAN IP, not the PiVPN gateway IP.
+)
+
+if "%CHECK_ONLY%"=="1" (
+    "%VENV_PY%" -c "from app.config import Settings; from app.startup_diagnostics import require_bind_host_available,startup_diagnostics; s=Settings(); print(*startup_diagnostics(s.app_host,s.app_port),sep='\n'); require_bind_host_available(s.app_host)"
+    if errorlevel 1 goto :failed_popd
+    echo Startup prerequisites are ready.
+    goto :done_popd
 )
 
 echo.
-echo Translation API: http://127.0.0.1:8787
 echo Load qwen3.5-9b and start LM Studio Local Server before requesting /ready.
 echo Press Ctrl+C to stop the API.
 echo.

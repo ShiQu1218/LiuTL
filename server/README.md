@@ -23,7 +23,16 @@ macOS / Linux 僅需將啟用虛擬環境的指令換成：
 source .venv/bin/activate
 ```
 
-直接執行時 API 預設只監聽 `127.0.0.1:8787`。遠端手機要連線時，先設定 `API_BEARER_TOKEN` 與主機防火牆，再把 `APP_HOST` 改成翻譯主機的私有 LAN／WireGuard 位址。Docker 映像內部使用 `8000`，由 Compose 對外映射為 `8787`。OpenAPI 文件位於 `/docs`。
+直接執行時 API 預設只監聽 `127.0.0.1:8787`。遠端手機要連線時，先設定 `API_BEARER_TOKEN` 與主機防火牆，再把 `APP_HOST` 改成翻譯主機的私有 LAN／WireGuard 位址。啟動時會列出 bind 與應填入 App 的 URL；若設定的私有 IP 目前未指派給主機（例如 VPN 已斷線），程序會在啟動前顯示明確錯誤。Docker 映像內部使用 `8000`，由 Compose 對外映射為 `8787`。OpenAPI 文件位於 `/docs`。
+
+Windows 也可從專案根目錄執行 `快速啟動伺服器.bat`。它與 `python -m app` 使用相同的 `server/.env`，並依有效設定輸出例如：
+
+```text
+Translation API bind: http://10.119.214.6:8787
+App API URL: http://10.119.214.6:8787/
+```
+
+輸出必須與 listener 及 App 設定一致；它不是固定範例。若 `APP_HOST` 是 wildcard，啟動訊息會要求以主機實際 WireGuard／LAN IP 取代後再填入 App。
 
 ## API
 
@@ -38,7 +47,7 @@ source .venv/bin/activate
 ```json
 {
   "status": "ok",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "model": "qwen3.5-9b",
   "cacheNamespace": "sha256:…"
 }

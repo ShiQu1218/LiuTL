@@ -7,8 +7,50 @@ import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import tw.luitl.noveltranslator.translation.TranslationProvider
 
 class SettingsRepositoryTest {
+    @Test
+    fun `default uses the actual translation computer wireguard address`() {
+        assertEquals("http://10.119.214.6:8787/", DEFAULT_SERVER_BASE_URL)
+        assertEquals(DEFAULT_SERVER_BASE_URL, AppSettings().serverBaseUrl)
+    }
+
+    @Test
+    fun `legacy assumed gateway is migrated once but an explicit gateway is preserved`() {
+        assertEquals(
+            DEFAULT_SERVER_BASE_URL,
+            migrateStoredServerBaseUrl("http://10.6.0.1:8787/", explicitlyConfigured = null),
+        )
+        assertEquals(
+            "http://10.6.0.1:8787/",
+            migrateStoredServerBaseUrl("http://10.6.0.1:8787/", explicitlyConfigured = true),
+        )
+        assertEquals(
+            "http://10.119.214.6:8787/",
+            migrateStoredServerBaseUrl(
+                "http://10.119.214.6:8787/",
+                explicitlyConfigured = null,
+            ),
+        )
+    }
+
+    @Test
+    fun `display mode migrates from legacy boolean and preserves all new modes`() {
+        assertEquals(
+            TranslationDisplayPreference.BILINGUAL,
+            migrateDisplayMode(storedValue = null, legacyShowOriginal = true),
+        )
+        assertEquals(
+            TranslationDisplayPreference.TRANSLATION,
+            migrateDisplayMode(storedValue = null, legacyShowOriginal = false),
+        )
+        assertEquals(
+            TranslationDisplayPreference.ORIGINAL,
+            migrateDisplayMode(storedValue = "original", legacyShowOriginal = false),
+        )
+    }
+
     @Test
     fun `normalizes private HTTP base URL`() {
         assertEquals(
@@ -32,6 +74,15 @@ class SettingsRepositoryTest {
             normalizeBaseUrl("http://translate.example.com:8787")
         }.exceptionOrNull()
         assertTrue(error is IllegalArgumentException)
+    }
+
+    @Test
+    fun `rejects an empty server address with an actionable message`() {
+        val error = runCatching { normalizeBaseUrl("   ") }.exceptionOrNull()
+
+        assertTrue(error is IllegalArgumentException)
+        assertTrue(error?.message.orEmpty().contains("翻譯主機"))
+        assertTrue(error?.message.orEmpty().contains("8787"))
     }
 
     @Test
@@ -66,7 +117,7 @@ class SettingsRepositoryTest {
         assertEquals(DEFAULT_TRANSLATION_MODEL, legacy.translationModel)
         assertEquals(DEFAULT_SOURCE_LANGUAGE, legacy.sourceLanguage)
         assertEquals(DEFAULT_TARGET_LANGUAGE, legacy.targetLanguage)
-        assertTrue(legacy.showOriginal)
+        assertEquals(TranslationDisplayPreference.BILINGUAL, legacy.displayMode)
     }
 
     @Test
@@ -78,14 +129,88 @@ class SettingsRepositoryTest {
             translationModel = "local-model",
             sourceLanguage = "ja",
             targetLanguage = "zh-Hant-TW",
-            showOriginal = false,
+            displayMode = TranslationDisplayPreference.ORIGINAL,
         )
 
         val reloaded = SettingsRepository(store).settings.first()
         assertEquals("local-model", reloaded.translationModel)
         assertEquals("ja", reloaded.sourceLanguage)
         assertEquals("zh-Hant-TW", reloaded.targetLanguage)
-        assertTrue(!reloaded.showOriginal)
+        assertEquals(TranslationDisplayPreference.ORIGINAL, reloaded.displayMode)
+    }
+
+    @Test
+    fun `direct API provider model and separate keys survive repository recreation`() = runTest {
+        val store = MemorySettingsStore()
+        val firstRepository = SettingsRepository(store)
+
+        firstRepository.save(
+            AppSettings(
+                translationProvider = TranslationProvider.GEMINI,
+                translationModel = "gemini-3.7-flash",
+                geminiApiKey = " gemini-secret ",
+                openAiApiKey = " openai-secret ",
+                grokApiKey = " grok-secret ",
+            ),
+        )
+
+        val reloaded = SettingsRepository(store).settings.first()
+        assertEquals(TranslationProvider.GEMINI, reloaded.translationProvider)
+        assertEquals("gemini-3.7-flash", reloaded.translationModel)
+        assertEquals("gemini-secret", reloaded.geminiApiKey)
+        assertEquals("openai-secret", reloaded.openAiApiKey)
+        assertEquals("grok-secret", reloaded.grokApiKey)
+        assertEquals("gemini-secret", reloaded.apiCredential())
+    }
+
+    @Test
+    fun `selected direct API provider requires its own key`() = runTest {
+        val repository = SettingsRepository(MemorySettingsStore())
+
+        val error = runCatching {
+            repository.save(
+                AppSettings(
+                    translationProvider = TranslationProvider.OPENAI,
+                    translationModel = "gpt-5.6-luna",
+                ),
+            )
+        }.exceptionOrNull()
+
+        assertTrue(error is IllegalArgumentException)
+        assertTrue(error?.message.orEmpty().contains("API 金鑰"))
+    }
+
+    @Test
+    fun `direct API save does not depend on a hidden local server URL`() = runTest {
+        val repository = SettingsRepository(MemorySettingsStore())
+
+        val saved = repository.save(
+            AppSettings(
+                serverBaseUrl = "",
+                translationProvider = TranslationProvider.OPENAI,
+                translationModel = "gpt-5.6-luna",
+                openAiApiKey = "openai-secret",
+            ),
+        )
+
+        assertEquals(DEFAULT_SERVER_BASE_URL, saved.serverBaseUrl)
+        assertEquals(TranslationProvider.OPENAI, saved.translationProvider)
+    }
+
+    @Test
+    fun `invalid stored direct model falls back to provider default without losing key`() = runTest {
+        val store = MemorySettingsStore(
+            AppSettings(
+                translationProvider = TranslationProvider.GROK,
+                translationModel = "qwen-local",
+                grokApiKey = "grok-secret",
+            ),
+        )
+
+        val settings = SettingsRepository(store).settings.first()
+
+        assertEquals("grok-4.6", settings.translationModel)
+        assertEquals("grok-secret", settings.grokApiKey)
     }
 
     @Test
@@ -95,7 +220,7 @@ class SettingsRepositoryTest {
                 translationModel = "custom-model",
                 sourceLanguage = "en",
                 targetLanguage = "zh-TW",
-                showOriginal = false,
+                displayMode = TranslationDisplayPreference.TRANSLATION,
             ),
         )
         val repository = SettingsRepository(store)
@@ -109,7 +234,7 @@ class SettingsRepositoryTest {
                 translationModel = "custom-model",
                 sourceLanguage = "en",
                 targetLanguage = "zh-TW",
-                showOriginal = false,
+                displayMode = TranslationDisplayPreference.TRANSLATION,
             ),
             repository.settings.first(),
         )
@@ -124,14 +249,14 @@ class SettingsRepositoryTest {
                 translationModel = " ",
                 sourceLanguage = "",
                 targetLanguage = "   ",
-                showOriginal = false,
+                displayMode = TranslationDisplayPreference.TRANSLATION,
             ),
         )
 
         assertEquals(
             AppSettings(
                 apiToken = "token",
-                showOriginal = false,
+                displayMode = TranslationDisplayPreference.TRANSLATION,
             ),
             SettingsRepository(store).settings.first(),
         )
@@ -146,7 +271,7 @@ class SettingsRepositoryTest {
                 translationModel = "custom-model",
                 sourceLanguage = "en",
                 targetLanguage = "zh-TW",
-                showOriginal = false,
+                displayMode = TranslationDisplayPreference.TRANSLATION,
             ),
         )
         val repository = SettingsRepository(store)

@@ -7,11 +7,21 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.viewModels
 import androidx.annotation.DrawableRes
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -28,8 +38,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -52,7 +64,6 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -66,8 +77,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
@@ -77,6 +97,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -88,6 +109,8 @@ import tw.luitl.noveltranslator.ui.NovelTranslatorTheme
 import tw.luitl.noveltranslator.ui.NovelUiState
 import tw.luitl.noveltranslator.ui.NovelViewModel
 import tw.luitl.noveltranslator.ui.TranslationDisplayMode
+import tw.luitl.noveltranslator.ui.apiKeyFor
+import tw.luitl.noveltranslator.translation.TranslationProvider
 import tw.luitl.noveltranslator.web.SecureNovelWebView
 import tw.luitl.noveltranslator.web.WebViewCallbacks
 
@@ -134,6 +157,8 @@ private fun BrowserScreen(
     var showTranslationSettings by remember { mutableStateOf(false) }
     var showTabs by remember { mutableStateOf(false) }
     var showBookmarks by remember { mutableStateOf(false) }
+    var chromeCollapsed by remember { mutableStateOf(false) }
+    var scrollDeltaAccumulator by remember { mutableStateOf(0) }
 
     fun submitAddress() {
         focusManager.clearFocus()
@@ -154,8 +179,52 @@ private fun BrowserScreen(
         viewModel.onTabClosed(tabId)
     }
 
-    BackHandler(enabled = state.canGoBack) {
-        activeBrowser?.goBack()
+    fun openTabs() {
+        focusManager.clearFocus()
+        showTabs = true
+    }
+
+    fun updateBrowserChrome(scrollY: Int, oldScrollY: Int) {
+        if (state.currentUrl.isBlank()) return
+        if (scrollY <= 8) {
+            chromeCollapsed = false
+            scrollDeltaAccumulator = 0
+            return
+        }
+        val delta = (scrollY - oldScrollY).coerceIn(-48, 48)
+        if (delta == 0) return
+        val changedDirection =
+            (scrollDeltaAccumulator > 0 && delta < 0) ||
+                (scrollDeltaAccumulator < 0 && delta > 0)
+        scrollDeltaAccumulator = if (changedDirection) {
+            delta
+        } else {
+            (scrollDeltaAccumulator + delta).coerceIn(-96, 96)
+        }
+        when {
+            scrollDeltaAccumulator >= 28 -> {
+                chromeCollapsed = true
+                scrollDeltaAccumulator = 0
+            }
+
+            scrollDeltaAccumulator <= -20 -> {
+                chromeCollapsed = false
+                scrollDeltaAccumulator = 0
+            }
+        }
+    }
+
+    BackHandler(enabled = showTabs || state.canGoBack) {
+        if (showTabs) {
+            showTabs = false
+        } else {
+            activeBrowser?.goBack()
+        }
+    }
+
+    LaunchedEffect(state.activeTabId, state.currentUrl) {
+        chromeCollapsed = false
+        scrollDeltaAccumulator = 0
     }
 
     LaunchedEffect(state.navigationRequest?.id, browserBinding) {
@@ -192,36 +261,9 @@ private fun BrowserScreen(
             .windowInsetsPadding(WindowInsets.safeDrawing),
         color = MaterialTheme.colorScheme.background,
     ) {
-        Column(modifier = Modifier.fillMaxSize()) {
-            BrowserTabStrip(
-                tabs = state.tabs,
-                activeTabId = state.activeTabId,
-                onTabSelected = viewModel::onTabSelected,
-                onTabClosed = ::closeTab,
-                onNewTab = viewModel::onNewTab,
-            )
-
-            AddressBar(
-                value = state.urlInput,
-                currentUrl = state.currentUrl,
-                isTranslating = state.isTranslating,
-                isClearingCache = state.isClearingCache,
-                translationEnabled = state.translationEnabled,
-                onValueChange = viewModel::onUrlInputChanged,
-                onSubmit = ::submitAddress,
-                onTranslate = viewModel::onTranslateClicked,
-                onTranslationSettings = ::openTranslationSettings,
-            )
-
-            AnimatedVisibility(visible = state.currentUrl.isNotBlank()) {
-                TranslationModeSelector(
-                    selected = state.displayMode,
-                    onSelected = viewModel::onDisplayModeChanged,
-                )
-            }
-
+        Box(modifier = Modifier.fillMaxSize()) {
             BrowserWorkspace(
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.fillMaxSize(),
                 state = state,
                 onBrowserChanged = { binding ->
                     browserBinding = binding
@@ -244,15 +286,52 @@ private fun BrowserScreen(
                     showBookmarks = false
                     viewModel.onBookmarkSelected(bookmarkId)
                 },
+                onEditBookmarks = { showBookmarks = true },
+                onPageScroll = ::updateBrowserChrome,
             )
 
-            BrowserBottomBar(
+            SafariBrowserChrome(
+                modifier = Modifier.align(Alignment.BottomCenter),
                 state = state,
+                collapsed = chromeCollapsed,
+                onExpand = { chromeCollapsed = false },
+                value = state.urlInput,
+                onValueChange = viewModel::onUrlInputChanged,
+                onSubmit = ::submitAddress,
+                onReload = { activeBrowser?.reload() },
+                onTranslate = viewModel::onTranslateClicked,
+                onTranslationSettings = ::openTranslationSettings,
                 onBack = { activeBrowser?.goBack() },
                 onForward = { activeBrowser?.goForward() },
                 onBookmarks = { showBookmarks = true },
-                onTabs = { showTabs = true },
+                onTabs = ::openTabs,
+                onNewTab = viewModel::onNewTab,
+                onTabSelected = viewModel::onTabSelected,
             )
+
+            AnimatedVisibility(
+                visible = showTabs,
+                modifier = Modifier.fillMaxSize(),
+            ) {
+                SafariTabsOverview(
+                    tabs = state.tabs,
+                    activeTabId = state.activeTabId,
+                    onDismiss = { showTabs = false },
+                    onSelect = { tabId ->
+                        showTabs = false
+                        viewModel.onTabSelected(tabId)
+                    },
+                    onClose = ::closeTab,
+                    onNewTab = {
+                        showTabs = false
+                        viewModel.onNewTab()
+                    },
+                    onOpenBookmarks = {
+                        showTabs = false
+                        showBookmarks = true
+                    },
+                )
+            }
         }
     }
 
@@ -260,33 +339,18 @@ private fun BrowserScreen(
         TranslationSettingsSheet(
             state = state,
             onDismiss = ::dismissTranslationSettings,
+            onProviderChanged = viewModel::onTranslationProviderChanged,
             onModelChanged = viewModel::onModelNameChanged,
             onSourceLanguageChanged = viewModel::onSourceLanguageChanged,
             onTargetLanguageChanged = viewModel::onTargetLanguageChanged,
-            onShowOriginalChanged = viewModel::onShowOriginalChanged,
+            onDisplayModeChanged = viewModel::onDisplayModeChanged,
             onServerUrlChanged = viewModel::onServerBaseUrlChanged,
             onTokenChanged = viewModel::onApiTokenChanged,
+            onDirectApiKeyChanged = viewModel::onDirectApiKeyChanged,
             onSave = {
                 viewModel.saveSettings()
             },
             onRequestClearCache = viewModel::requestClearCache,
-        )
-    }
-
-    if (showTabs) {
-        TabsSheet(
-            tabs = state.tabs,
-            activeTabId = state.activeTabId,
-            onDismiss = { showTabs = false },
-            onSelect = { tabId ->
-                showTabs = false
-                viewModel.onTabSelected(tabId)
-            },
-            onClose = ::closeTab,
-            onNewTab = {
-                showTabs = false
-                viewModel.onNewTab()
-            },
         )
     }
 
@@ -321,225 +385,423 @@ private fun BrowserScreen(
 }
 
 @Composable
-private fun BrowserTabStrip(
-    tabs: List<BrowserTabUi>,
-    activeTabId: String,
-    onTabSelected: (String) -> Unit,
-    onTabClosed: (String) -> Unit,
+private fun SafariBrowserChrome(
+    modifier: Modifier = Modifier,
+    state: NovelUiState,
+    collapsed: Boolean,
+    onExpand: () -> Unit,
+    value: String,
+    onValueChange: (String) -> Unit,
+    onSubmit: () -> Unit,
+    onReload: () -> Unit,
+    onTranslate: () -> Unit,
+    onTranslationSettings: () -> Unit,
+    onBack: () -> Unit,
+    onForward: () -> Unit,
+    onBookmarks: () -> Unit,
+    onTabs: () -> Unit,
     onNewTab: () -> Unit,
+    onTabSelected: (String) -> Unit,
 ) {
-    Surface(
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-        tonalElevation = 1.dp,
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .openTabsOnSwipeUp(onTabs),
+        horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(48.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            LazyRow(
-                modifier = Modifier.weight(1f),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                items(tabs, key = BrowserTabUi::id) { tab ->
-                    val selected = tab.id == activeTabId
-                    Row(
-                        modifier = Modifier
-                            .width(168.dp)
-                            .fillMaxHeight()
-                            .background(
-                                if (selected) MaterialTheme.colorScheme.surface else Color.Transparent,
-                            )
-                            .selectable(
-                                selected = selected,
-                                role = Role.Tab,
-                                onClick = { onTabSelected(tab.id) },
-                            )
-                            .padding(start = 14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(7.dp)
-                                .clip(CircleShape)
-                                .background(
-                                    if (selected) MaterialTheme.colorScheme.primary
-                                    else MaterialTheme.colorScheme.outlineVariant,
-                                ),
-                        )
-                        Text(
-                            text = tab.title.ifBlank { "新分頁" },
-                            modifier = Modifier
-                                .weight(1f)
-                                .padding(start = 9.dp),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            style = MaterialTheme.typography.labelLarge,
-                            color = if (selected) {
-                                MaterialTheme.colorScheme.onSurface
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            },
-                        )
-                        if (tabs.size > 1) {
-                            IconButton(
-                                onClick = { onTabClosed(tab.id) },
-                                modifier = Modifier.size(40.dp),
-                            ) {
-                                Icon(
-                                    painter = painterResource(R.drawable.ic_close_24),
-                                    contentDescription = "關閉 ${tab.title.ifBlank { "新分頁" }}",
-                                    modifier = Modifier.size(17.dp),
-                                )
-                            }
-                        } else {
-                            Spacer(Modifier.width(10.dp))
-                        }
-                    }
-                }
-            }
-            IconButton(
-                onClick = onNewTab,
-                modifier = Modifier.size(48.dp),
-            ) {
-                Icon(
-                    painter = painterResource(R.drawable.ic_add_24),
-                    contentDescription = "新增分頁",
-                )
-            }
+        AddressBar(
+            value = value,
+            currentUrl = state.currentUrl,
+            collapsed = collapsed,
+            canGoBack = state.canGoBack,
+            isTranslating = state.isTranslating,
+            isClearingCache = state.isClearingCache,
+            translationEnabled = state.translationEnabled,
+            onValueChange = onValueChange,
+            onSubmit = onSubmit,
+            onReload = onReload,
+            onTranslate = onTranslate,
+            onTranslationSettings = onTranslationSettings,
+            onExpand = onExpand,
+            onBack = onBack,
+            onPreviousTab = {
+                state.tabs
+                    .indexOfFirst { it.id == state.activeTabId }
+                    .takeIf { it > 0 }
+                    ?.let { onTabSelected(state.tabs[it - 1].id) }
+            },
+            onNextTab = {
+                state.tabs
+                    .indexOfFirst { it.id == state.activeTabId }
+                    .takeIf { it >= 0 && it < state.tabs.lastIndex }
+                    ?.let { onTabSelected(state.tabs[it + 1].id) }
+            },
+        )
+
+        AnimatedVisibility(visible = !collapsed && state.currentUrl.isNotBlank()) {
+            BrowserBottomBar(
+                state = state,
+                onBack = onBack,
+                onForward = onForward,
+                onBookmarks = onBookmarks,
+                onTabs = onTabs,
+                onNewTab = onNewTab,
+            )
         }
     }
 }
+
+private fun Modifier.openTabsOnSwipeUp(onOpenTabs: () -> Unit): Modifier =
+    pointerInput(onOpenTabs) {
+        var distance = 0f
+        var triggered = false
+        detectVerticalDragGestures(
+            onDragStart = {
+                distance = 0f
+                triggered = false
+            },
+            onVerticalDrag = { change, amount ->
+                distance += amount
+                if (!triggered && distance <= -72f) {
+                    change.consume()
+                    triggered = true
+                    onOpenTabs()
+                }
+            },
+            onDragEnd = {
+                distance = 0f
+                triggered = false
+            },
+            onDragCancel = {
+                distance = 0f
+                triggered = false
+            },
+        )
+    }
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun AddressBar(
     value: String,
     currentUrl: String,
+    collapsed: Boolean,
+    canGoBack: Boolean,
     isTranslating: Boolean,
     isClearingCache: Boolean,
     translationEnabled: Boolean,
     onValueChange: (String) -> Unit,
     onSubmit: () -> Unit,
+    onReload: () -> Unit,
     onTranslate: () -> Unit,
     onTranslationSettings: () -> Unit,
+    onExpand: () -> Unit,
+    onBack: () -> Unit,
+    onPreviousTab: () -> Unit,
+    onNextTab: () -> Unit,
 ) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 10.dp, vertical = 8.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically,
+    var isEditing by remember { mutableStateOf(false) }
+    val isCompact = collapsed && !isEditing && currentUrl.isNotBlank()
+    fun submitAddress() {
+        isEditing = false
+        onSubmit()
+    }
+    val pillHeight by animateDpAsState(
+        targetValue = when {
+            isEditing -> 52.dp
+            isCompact -> 42.dp
+            else -> 48.dp
+        },
+        label = "address-height",
+    )
+    val pillColor by animateColorAsState(
+        targetValue = if (isEditing) {
+            MaterialTheme.colorScheme.surface
+        } else {
+            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.92f)
+        },
+        label = "address-color",
+    )
+    val outlineColor by animateColorAsState(
+        targetValue = if (isEditing) {
+            MaterialTheme.colorScheme.primary.copy(alpha = 0.72f)
+        } else {
+            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.78f)
+        },
+        label = "address-outline",
+    )
+    val swipeModifier = if (isEditing) {
+        Modifier
+    } else {
+        Modifier.pointerInput(onPreviousTab, onNextTab) {
+            var distance = 0f
+            detectHorizontalDragGestures(
+                onDragStart = { distance = 0f },
+                onHorizontalDrag = { change, amount ->
+                    change.consume()
+                    distance += amount
+                },
+                onDragEnd = {
+                    when {
+                        distance > 72f -> onPreviousTab()
+                        distance < -72f -> onNextTab()
+                    }
+                },
+                onDragCancel = { distance = 0f },
+            )
+        }
+    }
+
+    Box(
+        modifier = Modifier.fillMaxWidth(),
+        contentAlignment = Alignment.Center,
     ) {
-        Surface(
+        Row(
             modifier = Modifier
-                .weight(1f)
-                .height(48.dp),
-            shape = RoundedCornerShape(24.dp),
-            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f),
+                .fillMaxWidth(if (isCompact) 0.68f else 1f)
+                .padding(
+                    start = if (isCompact) 0.dp else 10.dp,
+                    top = 7.dp,
+                    end = if (isCompact) 0.dp else 10.dp,
+                    bottom = 5.dp,
+                ),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            BasicTextField(
-                value = value,
-                onValueChange = onValueChange,
-                modifier = Modifier.fillMaxSize(),
-                singleLine = true,
-                textStyle = MaterialTheme.typography.bodyMedium.copy(
-                    color = MaterialTheme.colorScheme.onSurface,
-                ),
-                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                keyboardOptions = KeyboardOptions(
-                    keyboardType = KeyboardType.Text,
-                    imeAction = ImeAction.Go,
-                ),
-                keyboardActions = KeyboardActions(onGo = { onSubmit() }),
-                decorationBox = { innerTextField ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(horizontal = 14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
+            if (currentUrl.isBlank() && !isCompact) {
+                Surface(
+                    modifier = Modifier.size(48.dp),
+                    shape = CircleShape,
+                    color = Color.Black.copy(alpha = 0.28f),
+                    border = BorderStroke(0.75.dp, Color.White.copy(alpha = 0.2f)),
+                    shadowElevation = 4.dp,
+                ) {
+                    IconButton(onClick = onBack, enabled = canGoBack) {
                         Icon(
-                            painter = painterResource(R.drawable.ic_search_24),
-                            contentDescription = null,
-                            modifier = Modifier.size(19.dp),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            painter = painterResource(R.drawable.ic_arrow_back_24),
+                            contentDescription = "上一頁",
+                            tint = Color.White.copy(alpha = if (canGoBack) 1f else 0.42f),
                         )
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .padding(horizontal = 10.dp),
-                        ) {
-                            if (value.isBlank()) {
-                                Text(
-                                    text = "搜尋或輸入網址",
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                )
-                            }
-                            innerTextField()
+                    }
+                }
+            }
+            Surface(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(pillHeight)
+                    .then(swipeModifier),
+                shape = RoundedCornerShape(24.dp),
+                color = pillColor,
+                border = BorderStroke(0.75.dp, outlineColor),
+                shadowElevation = if (isEditing) 2.dp else 0.dp,
+            ) {
+                BasicTextField(
+                    value = value,
+                    onValueChange = onValueChange,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .onFocusChanged { focusState ->
+                            isEditing = focusState.isFocused
+                            if (focusState.isFocused) onExpand()
                         }
-                        if (currentUrl.startsWith("https://")) {
+                        .onPreviewKeyEvent { event ->
+                            if (event.type == KeyEventType.KeyUp && event.key == Key.Enter) {
+                                submitAddress()
+                                true
+                            } else {
+                                false
+                            }
+                        },
+                    singleLine = true,
+                    textStyle = MaterialTheme.typography.bodyMedium.copy(
+                        color = if (isEditing) {
+                            MaterialTheme.colorScheme.onSurface
+                        } else {
+                            Color.Transparent
+                        },
+                        textAlign = TextAlign.Start,
+                    ),
+                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Text,
+                        imeAction = ImeAction.Search,
+                    ),
+                    keyboardActions = KeyboardActions(
+                        onSearch = { submitAddress() },
+                        onGo = { submitAddress() },
+                    ),
+                    decorationBox = { innerTextField ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(horizontal = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(
+                                painter = painterResource(
+                                    if (!isEditing && !isCompact && currentUrl.startsWith("https://")) {
+                                        R.drawable.ic_lock_24
+                                    } else {
+                                        R.drawable.ic_search_24
+                                    },
+                                ),
+                                contentDescription = null,
+                                modifier = Modifier
+                                    .padding(start = 8.dp)
+                                    .size(17.dp),
+                                tint = if (isEditing) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(horizontal = 8.dp),
+                                contentAlignment = if (isEditing) {
+                                    Alignment.CenterStart
+                                } else {
+                                    Alignment.Center
+                                },
+                            ) {
+                                innerTextField()
+                                if (!isEditing) {
+                                    Text(
+                                        text = safariAddressLabel(currentUrl),
+                                        modifier = Modifier.fillMaxWidth(),
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        textAlign = TextAlign.Center,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Medium,
+                                    )
+                                } else if (value.isBlank()) {
+                                    Text(
+                                        text = "搜尋或輸入網址",
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                    )
+                                }
+                            }
+                            when {
+                                isEditing && value.isNotBlank() -> IconButton(
+                                    onClick = { onValueChange("") },
+                                    modifier = Modifier.size(40.dp),
+                                ) {
+                                    Icon(
+                                        painter = painterResource(R.drawable.ic_close_24),
+                                        contentDescription = "清除網址",
+                                        modifier = Modifier.size(16.dp),
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+
+                                isCompact -> Spacer(Modifier.size(8.dp))
+
+                                currentUrl.isNotBlank() -> IconButton(
+                                    onClick = onReload,
+                                    modifier = Modifier.size(40.dp),
+                                ) {
+                                    Icon(
+                                        painter = painterResource(R.drawable.ic_refresh_24),
+                                        contentDescription = "重新載入",
+                                        modifier = Modifier.size(19.dp),
+                                        tint = MaterialTheme.colorScheme.primary,
+                                    )
+                                }
+
+                                else -> Spacer(Modifier.size(40.dp))
+                            }
+                        }
+                    },
+                )
+            }
+
+            if (!isCompact) {
+                val active = isTranslating || isClearingCache || translationEnabled
+                val translationColor by animateColorAsState(
+                    targetValue = if (active) {
+                        MaterialTheme.colorScheme.primary
+                    } else if (currentUrl.isBlank()) {
+                        Color.Black.copy(alpha = 0.28f)
+                    } else {
+                        MaterialTheme.colorScheme.surfaceVariant
+                    },
+                    label = "translation-action",
+                )
+                Surface(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .semantics {
+                            contentDescription = "翻譯目前頁面；長按開啟翻譯設定"
+                        }
+                        .combinedClickable(
+                            enabled = !isClearingCache,
+                            role = Role.Button,
+                            onClickLabel = "翻譯目前頁面",
+                            onLongClickLabel = "開啟翻譯設定",
+                            onLongClick = onTranslationSettings,
+                            onClick = onTranslate,
+                        ),
+                    shape = CircleShape,
+                    color = translationColor,
+                    border = BorderStroke(
+                        0.75.dp,
+                        if (active) {
+                            MaterialTheme.colorScheme.primary
+                        } else if (currentUrl.isBlank()) {
+                            Color.White.copy(alpha = 0.2f)
+                        } else {
+                            MaterialTheme.colorScheme.outlineVariant
+                        },
+                    ),
+                    shadowElevation = 3.dp,
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        if (isTranslating || isClearingCache) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(22.dp),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.onPrimary,
+                            )
+                        } else {
                             Text(
-                                text = "HTTPS",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                text = "文/A",
+                                color = if (active) {
+                                    MaterialTheme.colorScheme.onPrimary
+                                } else if (currentUrl.isBlank()) {
+                                    Color.White
+                                } else {
+                                    MaterialTheme.colorScheme.primary
+                                },
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 13.sp,
                             )
                         }
                     }
-                },
-            )
-        }
-
-        val active = isTranslating || isClearingCache || translationEnabled
-        Box(
-            modifier = Modifier
-                .size(48.dp)
-                .clip(RoundedCornerShape(16.dp))
-                .background(
-                    if (active) MaterialTheme.colorScheme.primary
-                    else MaterialTheme.colorScheme.primaryContainer,
-                )
-                .semantics {
-                    contentDescription = "翻譯目前頁面；長按開啟翻譯設定"
                 }
-                .combinedClickable(
-                    enabled = !isClearingCache,
-                    role = Role.Button,
-                    onClickLabel = "翻譯目前頁面",
-                    onLongClickLabel = "開啟翻譯設定",
-                    onLongClick = onTranslationSettings,
-                    onClick = onTranslate,
-                ),
-            contentAlignment = Alignment.Center,
-        ) {
-            if (isTranslating || isClearingCache) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(22.dp),
-                    strokeWidth = 2.dp,
-                    color = MaterialTheme.colorScheme.onPrimary,
-                )
-            } else {
-                Text(
-                    text = "文/A",
-                    color = if (active) {
-                        MaterialTheme.colorScheme.onPrimary
-                    } else {
-                        MaterialTheme.colorScheme.onPrimaryContainer
-                    },
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 13.sp,
-                )
             }
         }
     }
+}
+
+private fun safariAddressLabel(url: String): String {
+    if (url.isBlank()) return "搜尋或輸入網址"
+    return runCatching { Uri.parse(url).host }
+        .getOrNull()
+        ?.removePrefix("www.")
+        ?.takeIf(String::isNotBlank)
+        ?: url
 }
 
 @Composable
 private fun TranslationModeSelector(
     selected: TranslationDisplayMode,
     onSelected: (TranslationDisplayMode) -> Unit,
+    enabled: Boolean = true,
+    modifier: Modifier = Modifier,
 ) {
     val options = listOf(
         TranslationDisplayMode.ORIGINAL to "原文",
@@ -547,12 +809,11 @@ private fun TranslationModeSelector(
         TranslationDisplayMode.TRANSLATION to "譯文",
     )
     Surface(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 10.dp)
-            .height(38.dp),
+            .height(44.dp),
         shape = RoundedCornerShape(12.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.58f),
+        color = MaterialTheme.colorScheme.surfaceVariant,
     ) {
         Row(modifier = Modifier.padding(3.dp)) {
             options.forEach { (mode, label) ->
@@ -563,11 +824,12 @@ private fun TranslationModeSelector(
                         .fillMaxHeight()
                         .clip(RoundedCornerShape(9.dp))
                         .background(
-                            if (isSelected) MaterialTheme.colorScheme.surface
+                            if (isSelected) MaterialTheme.colorScheme.primaryContainer
                             else Color.Transparent,
                         )
                         .selectable(
                             selected = isSelected,
+                            enabled = enabled,
                             role = Role.RadioButton,
                             onClick = { onSelected(mode) },
                         ),
@@ -577,9 +839,11 @@ private fun TranslationModeSelector(
                         text = label,
                         style = MaterialTheme.typography.labelLarge,
                         color = if (isSelected) {
-                            MaterialTheme.colorScheme.primary
+                            MaterialTheme.colorScheme.onPrimaryContainer
                         } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
+                            MaterialTheme.colorScheme.onSurfaceVariant.copy(
+                                alpha = if (enabled) 1f else 0.5f,
+                            )
                         },
                     )
                 }
@@ -598,6 +862,8 @@ private fun BrowserWorkspace(
     viewModel: NovelViewModel,
     onBrowserReleased: (BrowserBinding) -> Unit,
     onBookmarkSelected: (String) -> Unit,
+    onEditBookmarks: () -> Unit,
+    onPageScroll: (scrollY: Int, oldScrollY: Int) -> Unit,
 ) {
     Box(
         modifier = modifier
@@ -660,11 +926,12 @@ private fun BrowserWorkspace(
                                     progress,
                                 )
                             },
-                            onScroll = {
+                            onScroll = { scrollY, oldScrollY ->
                                 viewModel.onWebViewScrolled(
                                     originatingTabId,
                                     originatingInstance,
                                 )
+                                onPageScroll(scrollY, oldScrollY)
                             },
                             onError = { message ->
                                 viewModel.onWebError(
@@ -732,6 +999,7 @@ private fun BrowserWorkspace(
             StartPage(
                 bookmarks = state.bookmarks,
                 onBookmarkSelected = onBookmarkSelected,
+                onEditBookmarks = onEditBookmarks,
             )
         }
 
@@ -783,58 +1051,231 @@ private fun BrowserWorkspace(
 private fun StartPage(
     bookmarks: List<BookmarkUi>,
     onBookmarkSelected: (String) -> Unit,
+    onEditBookmarks: () -> Unit,
 ) {
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
-            .padding(horizontal = 28.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center,
-    ) {
-        Surface(
-            modifier = Modifier.size(68.dp),
-            shape = RoundedCornerShape(22.dp),
-            color = MaterialTheme.colorScheme.primary,
+    Box(modifier = Modifier.fillMaxSize()) {
+        SafariWallpaper(modifier = Modifier.fillMaxSize())
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.12f)),
+        )
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(
+                start = 24.dp,
+                top = 42.dp,
+                end = 24.dp,
+                bottom = 132.dp,
+            ),
+            verticalArrangement = Arrangement.spacedBy(18.dp),
         ) {
-            Box(contentAlignment = Alignment.Center) {
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "喜好項目",
+                        modifier = Modifier.weight(1f),
+                        color = Color.White,
+                        style = MaterialTheme.typography.titleLarge.copy(fontSize = 26.sp),
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Icon(
+                        painter = painterResource(R.drawable.ic_person_24),
+                        contentDescription = "個人喜好項目",
+                        modifier = Modifier.size(24.dp),
+                        tint = Color.White.copy(alpha = 0.92f),
+                    )
+                }
+            }
+            if (bookmarks.isEmpty()) {
+                item {
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(20.dp),
+                        color = Color.White.copy(alpha = 0.16f),
+                        border = BorderStroke(0.75.dp, Color.White.copy(alpha = 0.24f)),
+                        shadowElevation = 2.dp,
+                    ) {
+                        Column(modifier = Modifier.padding(18.dp)) {
+                            Text(
+                                text = "加入第一個喜好項目",
+                                color = Color.White,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Text(
+                                text = "開啟網站後，點按下方書籤按鈕即可加入。",
+                                modifier = Modifier.padding(top = 4.dp),
+                                color = Color.White.copy(alpha = 0.74f),
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
+                    }
+                }
+            } else {
+                items(bookmarks.take(8).chunked(4)) { rowBookmarks ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        rowBookmarks.forEach { bookmark ->
+                            SafariFavorite(
+                                bookmark = bookmark,
+                                modifier = Modifier.weight(1f),
+                                onClick = { onBookmarkSelected(bookmark.id) },
+                            )
+                        }
+                        repeat(4 - rowBookmarks.size) {
+                            Spacer(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .aspectRatio(0.82f),
+                            )
+                        }
+                    }
+                }
+            }
+            item {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 8.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Surface(
+                        modifier = Modifier.clickable(
+                            role = Role.Button,
+                            onClick = onEditBookmarks,
+                        ),
+                        shape = RoundedCornerShape(22.dp),
+                        color = Color.White.copy(alpha = 0.18f),
+                        border = BorderStroke(0.75.dp, Color.White.copy(alpha = 0.28f)),
+                        shadowElevation = 3.dp,
+                    ) {
+                        Text(
+                            text = "編輯",
+                            modifier = Modifier.padding(horizontal = 24.dp, vertical = 10.dp),
+                            color = Color.White,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
+            }
+            item {
                 Text(
-                    text = "宇城",
-                    color = MaterialTheme.colorScheme.onPrimary,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
+                    text = "在下方搜尋，或向上滑動工具列查看所有分頁。",
+                    modifier = Modifier.fillMaxWidth(),
+                    color = Color.White.copy(alpha = 0.68f),
+                    textAlign = TextAlign.Center,
+                    style = MaterialTheme.typography.bodySmall,
                 )
             }
         }
-        Text(
-            text = "宇城翻譯",
-            modifier = Modifier.padding(top = 18.dp),
-            style = MaterialTheme.typography.titleLarge,
-            fontWeight = FontWeight.Bold,
+    }
+}
+
+@Composable
+private fun SafariWallpaper(modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier) {
+        drawRect(
+            brush = Brush.verticalGradient(
+                colors = listOf(
+                    Color(0xFFB9D7E8),
+                    Color(0xFF86A8C5),
+                    Color(0xFF2F5277),
+                    Color(0xFF0A233E),
+                ),
+            ),
         )
-        Text(
-            text = "從上方搜尋或輸入小說網址",
-            modifier = Modifier.padding(top = 6.dp),
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        Text(
-            text = "點按「文/A」翻譯，長按可調整翻譯設定",
-            modifier = Modifier.padding(top = 4.dp, bottom = 20.dp),
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        bookmarks.take(3).forEach { bookmark ->
-            TextButton(
-                onClick = { onBookmarkSelected(bookmark.id) },
-                modifier = Modifier.fillMaxWidth(),
+
+        val rightLight = Path().apply {
+            moveTo(size.width * 0.43f, 0f)
+            lineTo(size.width, 0f)
+            lineTo(size.width, size.height * 0.64f)
+            lineTo(size.width * 0.72f, size.height * 0.42f)
+            close()
+        }
+        drawPath(rightLight, Color(0xFFA9D7E8).copy(alpha = 0.72f))
+
+        val leftMountain = Path().apply {
+            moveTo(0f, size.height * 0.18f)
+            lineTo(size.width * 0.34f, size.height * 0.46f)
+            lineTo(size.width * 0.58f, size.height * 0.77f)
+            lineTo(size.width * 0.42f, size.height)
+            lineTo(0f, size.height)
+            close()
+        }
+        drawPath(leftMountain, Color(0xFF163E67).copy(alpha = 0.9f))
+
+        val middleRidge = Path().apply {
+            moveTo(size.width * 0.26f, size.height)
+            lineTo(size.width * 0.56f, size.height * 0.39f)
+            lineTo(size.width * 0.79f, size.height * 0.62f)
+            lineTo(size.width, size.height * 0.48f)
+            lineTo(size.width, size.height)
+            close()
+        }
+        drawPath(middleRidge, Color(0xFF71859A).copy(alpha = 0.88f))
+
+        val frontRidge = Path().apply {
+            moveTo(0f, size.height)
+            lineTo(size.width * 0.45f, size.height * 0.69f)
+            lineTo(size.width * 0.7f, size.height * 0.9f)
+            lineTo(size.width, size.height * 0.76f)
+            lineTo(size.width, size.height)
+            close()
+        }
+        drawPath(frontRidge, Color(0xFF0B3155).copy(alpha = 0.82f))
+    }
+}
+
+@Composable
+private fun SafariFavorite(
+    bookmark: BookmarkUi,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    val title = bookmark.title.ifBlank { safariAddressLabel(bookmark.url) }
+    Box(
+        modifier = modifier
+            .aspectRatio(0.82f)
+            .clip(RoundedCornerShape(16.dp))
+            .clickable(role = Role.Button, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 3.dp, vertical = 8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+        ) {
+            Surface(
+                modifier = Modifier.size(58.dp),
+                shape = RoundedCornerShape(15.dp),
+                color = Color.White.copy(alpha = 0.94f),
+                shadowElevation = 4.dp,
             ) {
-                Text(
-                    text = bookmark.title.ifBlank { bookmark.url },
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                Box(contentAlignment = Alignment.Center) {
+                    Text(
+                        text = title.trim().firstOrNull()?.uppercase() ?: "宇",
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.Bold,
+                        style = MaterialTheme.typography.titleLarge,
+                    )
+                }
             }
+            Text(
+                text = title,
+                modifier = Modifier.padding(top = 7.dp),
+                color = Color.White,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center,
+                style = MaterialTheme.typography.bodySmall,
+            )
         }
     }
 }
@@ -846,62 +1287,50 @@ private fun BrowserBottomBar(
     onForward: () -> Unit,
     onBookmarks: () -> Unit,
     onTabs: () -> Unit,
+    onNewTab: () -> Unit,
 ) {
     Surface(
-        color = MaterialTheme.colorScheme.surface,
-        shadowElevation = 6.dp,
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(56.dp),
-            horizontalArrangement = Arrangement.SpaceAround,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            BrowserToolbarButton(
-                icon = R.drawable.ic_arrow_back_24,
-                description = "上一頁",
-                enabled = state.canGoBack,
-                onClick = onBack,
+        Column {
+            HorizontalDivider(
+                thickness = 0.5.dp,
+                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
             )
-            BrowserToolbarButton(
-                icon = R.drawable.ic_arrow_forward_24,
-                description = "下一頁",
-                enabled = state.canGoForward,
-                onClick = onForward,
-            )
-            BrowserToolbarButton(
-                icon = if (state.isCurrentPageBookmarked) {
-                    R.drawable.ic_bookmark_filled_24
-                } else {
-                    R.drawable.ic_bookmark_border_24
-                },
-                description = "開啟書籤",
-                onClick = onBookmarks,
-                accent = state.isCurrentPageBookmarked,
-            )
-            Box(contentAlignment = Alignment.Center) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(50.dp),
+                horizontalArrangement = Arrangement.SpaceAround,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 BrowserToolbarButton(
-                    icon = R.drawable.ic_tabs_24,
-                    description = "分頁，共 ${state.tabs.size} 個",
-                    onClick = onTabs,
+                    icon = R.drawable.ic_arrow_back_24,
+                    description = "上一頁",
+                    enabled = state.canGoBack,
+                    onClick = onBack,
                 )
-                Surface(
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .size(19.dp),
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.primary,
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Text(
-                            text = state.tabs.size.coerceAtMost(99).toString(),
-                            color = MaterialTheme.colorScheme.onPrimary,
-                            fontSize = 9.sp,
-                            fontWeight = FontWeight.Bold,
-                        )
-                    }
-                }
+                BrowserToolbarButton(
+                    icon = R.drawable.ic_arrow_forward_24,
+                    description = "下一頁",
+                    enabled = state.canGoForward,
+                    onClick = onForward,
+                )
+                BrowserToolbarButton(
+                    icon = if (state.isCurrentPageBookmarked) {
+                        R.drawable.ic_bookmark_filled_24
+                    } else {
+                        R.drawable.ic_bookmark_border_24
+                    },
+                    description = "開啟書籤",
+                    onClick = onBookmarks,
+                    accent = state.isCurrentPageBookmarked,
+                )
+                TabOverviewButton(
+                    count = state.tabs.size,
+                    onClick = onTabs,
+                    onNewTab = onNewTab,
+                )
             }
         }
     }
@@ -926,8 +1355,47 @@ private fun BrowserToolbarButton(
             tint = when {
                 !enabled -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.32f)
                 accent -> MaterialTheme.colorScheme.primary
-                else -> MaterialTheme.colorScheme.onSurface
+                else -> MaterialTheme.colorScheme.primary
             },
+        )
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun TabOverviewButton(
+    count: Int,
+    onClick: () -> Unit,
+    onNewTab: () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .size(48.dp)
+            .clip(CircleShape)
+            .semantics {
+                contentDescription = "分頁，共 $count 個；長按新增分頁"
+            }
+            .combinedClickable(
+                role = Role.Button,
+                onClickLabel = "開啟分頁",
+                onLongClickLabel = "新增分頁",
+                onLongClick = onNewTab,
+                onClick = onClick,
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            painter = painterResource(R.drawable.ic_tabs_24),
+            contentDescription = null,
+            modifier = Modifier.size(27.dp),
+            tint = MaterialTheme.colorScheme.primary,
+        )
+        Text(
+            text = count.coerceAtMost(99).toString(),
+            modifier = Modifier.padding(start = 3.dp, top = 3.dp),
+            color = MaterialTheme.colorScheme.primary,
+            fontSize = 8.sp,
+            fontWeight = FontWeight.Bold,
         )
     }
 }
@@ -937,17 +1405,19 @@ private fun BrowserToolbarButton(
 private fun TranslationSettingsSheet(
     state: NovelUiState,
     onDismiss: () -> Unit,
+    onProviderChanged: (TranslationProvider) -> Unit,
     onModelChanged: (String) -> Unit,
     onSourceLanguageChanged: (String) -> Unit,
     onTargetLanguageChanged: (String) -> Unit,
-    onShowOriginalChanged: (Boolean) -> Unit,
+    onDisplayModeChanged: (TranslationDisplayMode) -> Unit,
     onServerUrlChanged: (String) -> Unit,
     onTokenChanged: (String) -> Unit,
+    onDirectApiKeyChanged: (String) -> Unit,
     onSave: () -> Unit,
     onRequestClearCache: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var connectionExpanded by remember { mutableStateOf(false) }
+    var connectionExpanded by remember { mutableStateOf(state.serverBaseUrl.isBlank()) }
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
@@ -973,7 +1443,35 @@ private fun TranslationSettingsSheet(
             }
             item {
                 SettingPicker(
-                    label = "翻譯服務 LLM",
+                    label = "翻譯方式",
+                    value = state.translationProvider.name,
+                    options = TranslationProvider.entries.map(TranslationProvider::name),
+                    optionLabel = { value ->
+                        providerLabel(TranslationProvider.fromStored(value))
+                    },
+                    onSelected = { value ->
+                        onProviderChanged(TranslationProvider.fromStored(value))
+                    },
+                )
+            }
+            if (state.translationProvider.usesDirectApi) {
+                item {
+                    OutlinedTextField(
+                        value = state.apiKeyFor(),
+                        onValueChange = onDirectApiKeyChanged,
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text("${providerLabel(state.translationProvider)} 金鑰") },
+                        supportingText = {
+                            Text("金鑰不會寫入小說網頁；API 用量可能依服務方案計費。")
+                        },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                    )
+                }
+            }
+            item {
+                SettingPicker(
+                    label = "翻譯模型",
                     value = state.modelName,
                     options = state.availableModels.ifEmpty { listOf(state.modelName) },
                     loading = state.isModelListLoading,
@@ -1007,50 +1505,57 @@ private fun TranslationSettingsSheet(
                 )
             }
             item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("顯示原文", style = MaterialTheme.typography.titleSmall)
-                        Text(
-                            text = "翻譯完成後保留原文，方便雙語對照",
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                    }
-                    Switch(
-                        checked = state.showOriginal,
-                        onCheckedChange = onShowOriginalChanged,
+                Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                    Text("顯示模式", style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        text = "選擇網頁要顯示原文、雙語對照或僅顯示譯文。",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    TranslationModeSelector(
+                        selected = state.displayMode,
+                        onSelected = onDisplayModeChanged,
+                        enabled = !state.isTranslationSettingsSaving,
                     )
                 }
             }
             item { HorizontalDivider() }
             item {
                 TextButton(onClick = { connectionExpanded = !connectionExpanded }) {
-                    Text(if (connectionExpanded) "收合連線與快取" else "連線與快取")
+                    val label = if (state.translationProvider == TranslationProvider.LOCAL_SERVER) {
+                        "伺服器連線與快取"
+                    } else {
+                        "翻譯快取"
+                    }
+                    Text(if (connectionExpanded) "收合$label" else label)
                 }
             }
             if (connectionExpanded) {
-                item {
-                    OutlinedTextField(
-                        value = state.serverBaseUrl,
-                        onValueChange = onServerUrlChanged,
-                        modifier = Modifier.fillMaxWidth(),
-                        label = { Text("翻譯伺服器 URL") },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-                    )
-                }
-                item {
-                    OutlinedTextField(
-                        value = state.apiToken,
-                        onValueChange = onTokenChanged,
-                        modifier = Modifier.fillMaxWidth(),
-                        label = { Text("API Token") },
-                        singleLine = true,
-                        visualTransformation = PasswordVisualTransformation(),
-                    )
+                if (state.translationProvider == TranslationProvider.LOCAL_SERVER) {
+                    item {
+                        OutlinedTextField(
+                            value = state.serverBaseUrl,
+                            onValueChange = onServerUrlChanged,
+                            modifier = Modifier.fillMaxWidth(),
+                            label = { Text("翻譯伺服器 URL") },
+                            placeholder = { Text("http://電腦的 VPN IP:8787/") },
+                            supportingText = {
+                                Text("請填執行翻譯伺服器那台電腦的 VPN IP，不是 PiVPN 閘道器。")
+                            },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                        )
+                    }
+                    item {
+                        OutlinedTextField(
+                            value = state.apiToken,
+                            onValueChange = onTokenChanged,
+                            modifier = Modifier.fillMaxWidth(),
+                            label = { Text("翻譯伺服器 Token") },
+                            singleLine = true,
+                            visualTransformation = PasswordVisualTransformation(),
+                        )
+                    }
                 }
                 item {
                     OutlinedButton(
@@ -1084,6 +1589,13 @@ private fun TranslationSettingsSheet(
             }
         }
     }
+}
+
+private fun providerLabel(provider: TranslationProvider): String = when (provider) {
+    TranslationProvider.LOCAL_SERVER -> "本機翻譯伺服器"
+    TranslationProvider.GEMINI -> "Gemini API"
+    TranslationProvider.OPENAI -> "OpenAI GPT API"
+    TranslationProvider.GROK -> "xAI Grok API"
 }
 
 @Composable
@@ -1146,98 +1658,346 @@ private fun SettingPicker(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun TabsSheet(
+private fun SafariTabsOverview(
     tabs: List<BrowserTabUi>,
     activeTabId: String,
     onDismiss: () -> Unit,
     onSelect: (String) -> Unit,
     onClose: (String) -> Unit,
     onNewTab: () -> Unit,
+    onOpenBookmarks: () -> Unit,
 ) {
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 20.dp, end = 20.dp, bottom = 28.dp),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = "分頁",
-                    modifier = Modifier.weight(1f),
-                    style = MaterialTheme.typography.titleLarge,
-                )
-                TextButton(onClick = onNewTab) { Text("新增分頁") }
+    var searchVisible by remember { mutableStateOf(false) }
+    var query by remember { mutableStateOf("") }
+    val visibleTabs = remember(tabs, query) {
+        val normalized = query.trim()
+        if (normalized.isBlank()) {
+            tabs
+        } else {
+            tabs.filter { tab ->
+                tab.title.contains(normalized, ignoreCase = true) ||
+                    tab.url.contains(normalized, ignoreCase = true)
             }
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(360.dp),
-            ) {
-                items(tabs, key = BrowserTabUi::id) { tab ->
-                    Row(
+        }
+    }
+    val chromeColor = Color(0xFF2A2A2C).copy(alpha = 0.94f)
+
+    Surface(
+        modifier = Modifier.fillMaxSize(),
+        color = Color(0xFF151516),
+    ) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    SafariOverviewCircleButton(
+                        icon = R.drawable.ic_more_24,
+                        description = "更多與書籤",
+                        containerColor = chromeColor,
+                        onClick = onOpenBookmarks,
+                    )
+                    Text(
+                        text = "${tabs.size} 個分頁",
+                        color = Color.White.copy(alpha = 0.82f),
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    SafariOverviewCircleButton(
+                        icon = if (searchVisible) R.drawable.ic_close_24 else R.drawable.ic_search_24,
+                        description = if (searchVisible) "關閉分頁搜尋" else "搜尋分頁",
+                        containerColor = chromeColor,
+                        onClick = {
+                            searchVisible = !searchVisible
+                            if (!searchVisible) query = ""
+                        },
+                    )
+                }
+
+                AnimatedVisibility(visible = searchVisible) {
+                    Surface(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .selectable(
-                                selected = tab.id == activeTabId,
-                                role = Role.Tab,
-                                onClick = { onSelect(tab.id) },
+                            .padding(horizontal = 16.dp, vertical = 2.dp)
+                            .height(44.dp),
+                        shape = RoundedCornerShape(14.dp),
+                        color = chromeColor,
+                    ) {
+                        BasicTextField(
+                            value = query,
+                            onValueChange = { query = it },
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(horizontal = 14.dp),
+                            singleLine = true,
+                            textStyle = MaterialTheme.typography.bodyMedium.copy(color = Color.White),
+                            cursorBrush = SolidColor(Color(0xFF0A84FF)),
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                            decorationBox = { innerTextField ->
+                                Row(
+                                    modifier = Modifier.fillMaxSize(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Icon(
+                                        painter = painterResource(R.drawable.ic_search_24),
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp),
+                                        tint = Color.White.copy(alpha = 0.58f),
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .padding(start = 8.dp),
+                                    ) {
+                                        innerTextField()
+                                        if (query.isBlank()) {
+                                            Text(
+                                                text = "搜尋分頁",
+                                                color = Color.White.copy(alpha = 0.5f),
+                                                style = MaterialTheme.typography.bodyMedium,
+                                            )
+                                        }
+                                    }
+                                }
+                            },
+                        )
+                    }
+                }
+
+                LazyVerticalGrid(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f),
+                    columns = GridCells.Fixed(2),
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(18.dp),
+                    contentPadding = PaddingValues(
+                        start = 16.dp,
+                        top = 10.dp,
+                        end = 16.dp,
+                        bottom = 102.dp,
+                    ),
+                ) {
+                    gridItems(visibleTabs, key = BrowserTabUi::id) { tab ->
+                        SafariTabCard(
+                            tab = tab,
+                            selected = tab.id == activeTabId,
+                            canClose = tabs.size > 1,
+                            onSelect = { onSelect(tab.id) },
+                            onClose = { onClose(tab.id) },
+                        )
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .align(Alignment.BottomCenter)
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                SafariOverviewCircleButton(
+                    icon = R.drawable.ic_add_24,
+                    description = "新增分頁",
+                    containerColor = chromeColor,
+                    onClick = onNewTab,
+                )
+                Spacer(Modifier.weight(1f))
+                Surface(
+                    shape = RoundedCornerShape(22.dp),
+                    color = chromeColor,
+                    border = BorderStroke(0.5.dp, Color.White.copy(alpha = 0.08f)),
+                ) {
+                    Row(modifier = Modifier.padding(3.dp)) {
+                        Surface(
+                            shape = RoundedCornerShape(18.dp),
+                            color = Color.White.copy(alpha = 0.16f),
+                        ) {
+                            Text(
+                                text = "分頁",
+                                modifier = Modifier.padding(horizontal = 18.dp, vertical = 9.dp),
+                                color = Color.White,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
                             )
-                            .padding(vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                        }
+                        Text(
+                            text = "起始頁",
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(18.dp))
+                                .clickable(role = Role.Button, onClick = onNewTab)
+                                .padding(horizontal = 16.dp, vertical = 9.dp),
+                            color = Color.White.copy(alpha = 0.68f),
+                            style = MaterialTheme.typography.labelLarge,
+                        )
+                    }
+                }
+                Spacer(Modifier.weight(1f))
+                SafariOverviewCircleButton(
+                    icon = R.drawable.ic_done_24,
+                    description = "完成",
+                    containerColor = Color(0xFF0A84FF),
+                    onClick = onDismiss,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SafariOverviewCircleButton(
+    @DrawableRes icon: Int,
+    description: String,
+    containerColor: Color,
+    onClick: () -> Unit,
+) {
+    Surface(
+        modifier = Modifier.size(48.dp),
+        shape = CircleShape,
+        color = containerColor,
+        border = BorderStroke(0.5.dp, Color.White.copy(alpha = 0.1f)),
+        shadowElevation = 4.dp,
+    ) {
+        IconButton(onClick = onClick) {
+            Icon(
+                painter = painterResource(icon),
+                contentDescription = description,
+                modifier = Modifier.size(22.dp),
+                tint = Color.White,
+            )
+        }
+    }
+}
+
+@Composable
+private fun SafariTabCard(
+    tab: BrowserTabUi,
+    selected: Boolean,
+    canClose: Boolean,
+    onSelect: () -> Unit,
+    onClose: () -> Unit,
+) {
+    val shape = RoundedCornerShape(16.dp)
+    val displayTitle = tab.title.ifBlank { "新分頁" }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .clickable(role = Role.Tab, onClick = onSelect),
+    ) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(0.66f)
+                .border(
+                    width = if (selected) 2.dp else 0.75.dp,
+                    color = if (selected) Color(0xFF0A84FF) else Color.White.copy(alpha = 0.18f),
+                    shape = shape,
+                ),
+            shape = shape,
+            color = Color.White,
+            shadowElevation = if (selected) 5.dp else 2.dp,
+        ) {
+            Box(modifier = Modifier.fillMaxSize()) {
+                if (tab.url.isBlank()) {
+                    SafariWallpaper(modifier = Modifier.fillMaxSize())
+                    Text(
+                        text = "喜好項目",
+                        modifier = Modifier.padding(start = 12.dp, top = 14.dp),
+                        color = Color.White,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                    )
+                } else {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color(0xFFF3F3F5)),
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(10.dp)
-                                .clip(CircleShape)
-                                .background(
-                                    if (tab.id == activeTabId) MaterialTheme.colorScheme.primary
-                                    else MaterialTheme.colorScheme.outlineVariant,
-                                ),
+                                .fillMaxWidth()
+                                .height(24.dp)
+                                .background(Color(0xFFE3E3E7)),
                         )
                         Column(
-                            modifier = Modifier
-                                .weight(1f)
-                                .padding(horizontal = 12.dp),
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 16.dp),
+                            verticalArrangement = Arrangement.spacedBy(9.dp),
                         ) {
-                            Text(
-                                text = tab.title.ifBlank { "新分頁" },
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                style = MaterialTheme.typography.titleSmall,
-                            )
-                            if (tab.url.isNotBlank()) {
-                                Text(
-                                    text = tab.url,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    style = MaterialTheme.typography.bodySmall,
-                                )
-                            }
-                        }
-                        if (tabs.size > 1) {
-                            IconButton(
-                                onClick = { onClose(tab.id) },
-                                modifier = Modifier.size(48.dp),
+                            Surface(
+                                modifier = Modifier.size(40.dp),
+                                shape = RoundedCornerShape(11.dp),
+                                color = Color(0xFF0A84FF),
                             ) {
-                                Icon(
-                                    painter = painterResource(R.drawable.ic_close_24),
-                                    contentDescription = "關閉 ${tab.title.ifBlank { "新分頁" }}",
+                                Box(contentAlignment = Alignment.Center) {
+                                    Text(
+                                        text = displayTitle.trim().firstOrNull()?.uppercase() ?: "宇",
+                                        color = Color.White,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                }
+                            }
+                            repeat(6) { index ->
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth(if (index % 3 == 2) 0.66f else 1f)
+                                        .height(if (index == 0) 7.dp else 5.dp)
+                                        .clip(CircleShape)
+                                        .background(
+                                            if (index == 0) Color(0xFF8B8B92)
+                                            else Color(0xFFC9C9CE),
+                                        ),
                                 )
                             }
                         }
                     }
                 }
+                if (canClose) {
+                    Surface(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(7.dp),
+                        shape = CircleShape,
+                        color = Color.Black.copy(alpha = 0.72f),
+                    ) {
+                        IconButton(
+                            onClick = onClose,
+                            modifier = Modifier.size(32.dp),
+                        ) {
+                            Icon(
+                                painter = painterResource(R.drawable.ic_close_24),
+                                contentDescription = "關閉 $displayTitle",
+                                modifier = Modifier.size(15.dp),
+                                tint = Color.White,
+                            )
+                        }
+                    }
+                }
             }
         }
+        Text(
+            text = displayTitle,
+            modifier = Modifier.padding(start = 4.dp, top = 8.dp, end = 4.dp),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            color = Color.White,
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.SemiBold,
+        )
+        Text(
+            text = safariAddressLabel(tab.url),
+            modifier = Modifier.padding(start = 4.dp, top = 1.dp, end = 4.dp),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            color = Color.White.copy(alpha = 0.52f),
+            style = MaterialTheme.typography.bodySmall,
+        )
     }
 }
 

@@ -6,6 +6,13 @@ import org.junit.Test
 
 class TranslationModelsTest {
     @Test
+    fun `display modes report whether original text remains visible`() {
+        assertEquals(true, TranslationDisplayMode.ORIGINAL.includesOriginalText())
+        assertEquals(true, TranslationDisplayMode.BILINGUAL.includesOriginalText())
+        assertEquals(false, TranslationDisplayMode.TRANSLATION.includesOriginalText())
+    }
+
+    @Test
     fun `chapter key ignores fragments but preserves chapter query`() {
         val first = chapterKeyFor("HTTPS://Example.COM/book/../chapter/7?part=1#top")
         val same = chapterKeyFor("https://example.com/chapter/7?part=1#reader-position")

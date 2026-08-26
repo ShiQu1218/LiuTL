@@ -44,6 +44,11 @@ def translation_transport(
             )
         assert request.url.path == "/v1/chat/completions"
         body = json.loads(request.content)
+        response_format = body["response_format"]
+        assert response_format["type"] == "json_schema"
+        schema = response_format["json_schema"]
+        assert schema["strict"] is True
+        assert schema["schema"]["required"] == ["translations"]
         if model_log is not None:
             model_log.append(body["model"])
         system_prompt = body["messages"][0]["content"]
@@ -109,7 +114,7 @@ def test_health_and_ready(tmp_path: Path) -> None:
         namespace = build_cache_namespace("qwen3.5-9b", "1")
         assert client.get("/health").json() == {
             "status": "ok",
-            "version": "0.2.0",
+            "version": "0.2.1",
             "model": "qwen3.5-9b",
             "cacheNamespace": namespace,
         }
