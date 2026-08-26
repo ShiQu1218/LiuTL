@@ -46,6 +46,9 @@ def translation_transport(
         body = json.loads(request.content)
         if model_log is not None:
             model_log.append(body["model"])
+        system_prompt = body["messages"][0]["content"]
+        assert "only the complete, direct translation" in system_prompt
+        assert "Do not add translator notes, comments, explanations" in system_prompt
         prompt = json.loads(body["messages"][-1]["content"])
         call_log.append(prompt["items"])
         translated = [
