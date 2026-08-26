@@ -178,26 +178,11 @@ internal object WebScripts {
 
     private val translationStyles = """
         .nt-translation {
-          box-sizing: border-box;
           margin: .45em 0 1em;
-          padding: .7em .85em;
-          border-left: 3px solid #b6672f;
-          border-radius: 0 .45em .45em 0;
-          background: rgba(182, 103, 47, .09);
           color: inherit;
           font: inherit;
           line-height: 1.75;
           white-space: pre-wrap;
-        }
-        .nt-translation::before {
-          content: '譯';
-          display: inline-block;
-          margin-right: .6em;
-          color: #b6672f;
-          font-size: .72em;
-          font-weight: 700;
-          letter-spacing: .08em;
-          vertical-align: .12em;
         }
         html[data-nt-display-mode="original"] .nt-translation {
           display: none !important;
