@@ -6,6 +6,16 @@ import org.junit.Test
 
 class WebScriptsTest {
     @Test
+    fun `cookie consent script reveals choices without selecting one`() {
+        val script = WebScripts.revealCookieConsent
+
+        assertTrue(script.contains("isAcceptControl"))
+        assertTrue(script.contains("isRejectControl"))
+        assertTrue(script.contains("position', 'fixed"))
+        assertFalse(script.contains(".click("))
+    }
+
+    @Test
     fun `translation output has no badge border or background`() {
         val script = WebScripts.renderTranslations("W10=")
 

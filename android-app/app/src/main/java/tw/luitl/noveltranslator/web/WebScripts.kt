@@ -106,6 +106,52 @@ internal object WebScripts {
         })();
     """.trimIndent()
 
+    /**
+     * Brings a website's own cookie-consent action into the visible WebView viewport.
+     * It is static, makes no network request, and does not accept or reject anything on behalf
+     * of the user.  It is used only for the known mobile consent dialog whose buttons otherwise
+     * render below the browser chrome.
+     */
+    val revealCookieConsent = """
+        (() => {
+          const normalize = (value) => (value || '')
+            .replace(/\s+/g, ' ')
+            .trim()
+            .toLowerCase();
+          const controls = Array.from(document.querySelectorAll(
+            'button, [role="button"], input[type="button"], input[type="submit"]'
+          ));
+          const isAcceptControl = (node) => {
+            const label = normalize(
+              node.innerText || node.textContent || node.value || node.getAttribute('aria-label')
+            );
+            return /^(accept|allow)( all)? cookies$/.test(label) ||
+              /^(接受|允許)(全部|所有)?\s*(cookie|cookies)/.test(label);
+          };
+          const isRejectControl = (node) => /^(reject|decline)( optional)? cookies$/.test(
+            normalize(node.innerText || node.textContent || node.value || node.getAttribute('aria-label'))
+          );
+          const control = controls.find(isAcceptControl);
+          if (!control) return false;
+          const reveal = (node, bottom) => {
+            const style = node.style;
+            style.setProperty('position', 'fixed', 'important');
+            style.setProperty('left', '18px', 'important');
+            style.setProperty('right', '18px', 'important');
+            style.setProperty('bottom', bottom + 'px', 'important');
+            style.setProperty('width', 'calc(100vw - 36px)', 'important');
+            style.setProperty('min-height', '44px', 'important');
+            style.setProperty('z-index', '2147483647', 'important');
+            style.setProperty('visibility', 'visible', 'important');
+            style.setProperty('opacity', '1', 'important');
+          };
+          reveal(control, 14);
+          const reject = controls.find(isRejectControl);
+          if (reject) reveal(reject, 66);
+          return true;
+        })();
+    """.trimIndent()
+
     /** Payload must be a base64-encoded UTF-8 JSON array, never raw page/server text. */
     fun renderTranslations(base64Payload: String): String = """
         (() => {

@@ -13,10 +13,39 @@ import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
+import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.annotation.MainThread
+import androidx.webkit.CookieManagerCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
+import androidx.webkit.WebStorageCompat
+
+/**
+ * A value-safe view of the cookies that can be sent to the current site.
+ *
+ * Cookie values deliberately never leave [SecureNovelWebView].  A browser UI can use the
+ * names and count to explain the current site's state without exposing session tokens in the
+ * app's Compose state, logs, or accessibility tree.
+ */
+data class CookieSummary(
+    val site: String? = null,
+    val cookieCount: Int = 0,
+    val cookieNames: List<String> = emptyList(),
+    val firstPartyCookiesEnabled: Boolean,
+    val thirdPartyCookiesEnabled: Boolean,
+    val privateBrowsing: Boolean,
+    val supportsCompleteDataClearing: Boolean,
+)
+
+/** Result returned after a cookie and website-data clear operation has finished. */
+data class CookieClearResult(
+    val success: Boolean,
+    val clearedSite: String? = null,
+    val complete: Boolean = true,
+    val message: String? = null,
+)
 
 data class WebViewCallbacks(
     val onPageStarted: (String) -> Unit,
@@ -39,7 +68,23 @@ class SecureNovelWebView(
     private val profileName: String? = null,
 ) : WebView(context) {
     private val profileCookieManager: CookieManager
+    private val profileWebStorage: WebStorage
     private val isPrivateBrowsing = profileName != null
+    private val cookiePreferences = context.applicationContext.getSharedPreferences(
+        COOKIE_PREFERENCES_NAME,
+        Context.MODE_PRIVATE,
+    )
+    private var firstPartyCookiesEnabled = if (isPrivateBrowsing) {
+        true
+    } else {
+        cookiePreferences.getBoolean(OPEN_FIRST_PARTY_COOKIES_KEY, true)
+    }
+    private var thirdPartyCookiesEnabled = if (isPrivateBrowsing) {
+        false
+    } else {
+        cookiePreferences.getBoolean(OPEN_THIRD_PARTY_COOKIES_KEY, true)
+    }
+    private var disposed = false
 
     init {
         if (profileName != null) {
@@ -48,35 +93,14 @@ class SecureNovelWebView(
             }
             WebViewCompat.setProfile(this, profileName)
         }
-        profileCookieManager = if (profileName != null) {
-            WebViewCompat.getProfile(this).cookieManager
-        } else {
-            CookieManager.getInstance()
-        }
-        settings.apply {
-            javaScriptEnabled = true
-            domStorageEnabled = true
-            allowFileAccess = false
-            allowContentAccess = false
-            javaScriptCanOpenWindowsAutomatically = false
-            setSupportMultipleWindows(true)
-            mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-            cacheMode = if (isPrivateBrowsing) {
-                WebSettings.LOAD_NO_CACHE
-            } else {
-                WebSettings.LOAD_DEFAULT
-            }
-            saveFormData = !isPrivateBrowsing
-            safeBrowsingEnabled = true
-            mediaPlaybackRequiresUserGesture = true
-        }
+        val profile = profileName?.let { WebViewCompat.getProfile(this) }
+        profileCookieManager = profile?.cookieManager ?: CookieManager.getInstance()
+        profileWebStorage = profile?.webStorage ?: WebStorage.getInstance()
+        configureWebSettings(settings)
         if (isPrivateBrowsing) {
             importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
         }
-        profileCookieManager.apply {
-            setAcceptCookie(true)
-            setAcceptThirdPartyCookies(this@SecureNovelWebView, !isPrivateBrowsing)
-        }
+        applyCookiePolicy()
         removeJavascriptInterface("searchBoxJavaBridge_")
         removeJavascriptInterface("accessibility")
         removeJavascriptInterface("accessibilityTraversal")
@@ -101,19 +125,12 @@ class SecureNovelWebView(
                 val popup = WebView(context)
                 profileName?.let { WebViewCompat.setProfile(popup, it) }
                 popup.apply {
-                    settings.javaScriptEnabled = true
-                    settings.domStorageEnabled = true
-                    settings.cacheMode = if (isPrivateBrowsing) {
-                        WebSettings.LOAD_NO_CACHE
-                    } else {
-                        WebSettings.LOAD_DEFAULT
-                    }
-                    settings.saveFormData = !isPrivateBrowsing
+                    configureWebSettings(settings)
                     if (isPrivateBrowsing) {
                         importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
                     }
                 }
-                profileCookieManager.setAcceptThirdPartyCookies(popup, !isPrivateBrowsing)
+                profileCookieManager.setAcceptThirdPartyCookies(popup, thirdPartyCookiesEnabled)
                 var forwarded = false
                 fun forward(url: String): Boolean {
                     if (forwarded) return true
@@ -189,6 +206,7 @@ class SecureNovelWebView(
             override fun onPageFinished(view: WebView, url: String) {
                 gateway.markNavigation(view, url)
                 if (!isPrivateBrowsing) profileCookieManager.flush()
+                if (!isPrivateBrowsing) revealCookieConsentWhenReady(url)
                 callbacks.onPageFinished(url, view.title.orEmpty())
                 notifyNavigationState()
             }
@@ -229,6 +247,145 @@ class SecureNovelWebView(
         gateway.attach(this)
     }
 
+    /**
+     * Returns a value-safe summary for the current HTTP(S) page.
+     *
+     * This must be called from the main thread, like every other [WebView] operation.
+     */
+    @MainThread
+    fun currentCookieSummary(): CookieSummary {
+        val currentUrl = currentHttpUrl()
+        val allCookieNames = currentUrl?.let(::allCookieNamesForUrl).orEmpty()
+        return CookieSummary(
+            site = currentUrl?.let(::hostForUrl),
+            cookieCount = allCookieNames.size,
+            cookieNames = allCookieNames.take(MAX_COOKIE_NAMES_IN_SUMMARY),
+            firstPartyCookiesEnabled = profileCookieManager.acceptCookie(),
+            thirdPartyCookiesEnabled = profileCookieManager.acceptThirdPartyCookies(this),
+            privateBrowsing = isPrivateBrowsing,
+            supportsCompleteDataClearing = supportsCompleteDataClearing(),
+        )
+    }
+
+    /**
+     * Enables or disables first-party cookies for this WebView profile.
+     *
+     * CookieManager is profile-scoped, so an open-browsing change applies to other open tabs in
+     * the same profile, while a private-browsing change remains confined to its private profile.
+     */
+    @MainThread
+    fun setFirstPartyCookiesEnabled(enabled: Boolean): CookieSummary {
+        firstPartyCookiesEnabled = enabled
+        profileCookieManager.setAcceptCookie(enabled)
+        if (!isPrivateBrowsing) {
+            cookiePreferences.edit()
+                .putBoolean(OPEN_FIRST_PARTY_COOKIES_KEY, enabled)
+                .apply()
+        }
+        flushCookiesIfPersistent()
+        return currentCookieSummary()
+    }
+
+    /**
+     * Enables or disables third-party cookies for this WebView.
+     *
+     * Private browsing always keeps third-party cookies disabled so that toggling this control
+     * cannot weaken the private profile's isolation policy.
+     */
+    @MainThread
+    fun setThirdPartyCookiesEnabled(enabled: Boolean): CookieSummary {
+        thirdPartyCookiesEnabled = enabled && !isPrivateBrowsing
+        profileCookieManager.setAcceptThirdPartyCookies(this, thirdPartyCookiesEnabled)
+        if (!isPrivateBrowsing) {
+            cookiePreferences.edit()
+                .putBoolean(OPEN_THIRD_PARTY_COOKIES_KEY, thirdPartyCookiesEnabled)
+                .apply()
+        }
+        flushCookiesIfPersistent()
+        return currentCookieSummary()
+    }
+
+    /**
+     * Clears cookies, cache, service workers, and JavaScript storage for the current site.
+     *
+     * Providers with DELETE_BROWSING_DATA clear the complete site scope. Older providers clear
+     * the current origin's accessible cookies and DOM storage and mark the result incomplete.
+     * The callback is always invoked on the UI thread.
+     */
+    @MainThread
+    fun clearCurrentSiteData(onComplete: (CookieClearResult) -> Unit = {}) {
+        val currentUrl = currentHttpUrl()
+        if (currentUrl == null) {
+            onComplete(
+                CookieClearResult(
+                    success = false,
+                    complete = false,
+                    message = "目前沒有可清除資料的網站",
+                ),
+            )
+            return
+        }
+        if (!supportsCompleteDataClearing()) {
+            clearCurrentSiteDataWithLegacyFallback(currentUrl, onComplete)
+            return
+        }
+
+        var clearedSite = hostForUrl(currentUrl)
+        runCatching {
+            clearedSite = WebStorageCompat.deleteBrowsingDataForSite(
+                profileWebStorage,
+                currentUrl,
+            ) {
+                flushCookiesIfPersistent()
+                onComplete(CookieClearResult(success = true, clearedSite = clearedSite))
+            }
+        }.onFailure { error ->
+            onComplete(
+                CookieClearResult(
+                    success = false,
+                    clearedSite = clearedSite,
+                    complete = false,
+                    message = "清除網站資料失敗：${error.message.orEmpty()}",
+                ),
+            )
+        }
+    }
+
+    /**
+     * Clears every cookie and all website data in this WebView profile.
+     *
+     * Open browsing and private browsing have different profiles, so this never crosses the
+     * privacy boundary between the two modes.
+     */
+    @MainThread
+    fun clearAllSiteData(onComplete: (CookieClearResult) -> Unit = {}) {
+        if (supportsCompleteDataClearing()) {
+            runCatching {
+                WebStorageCompat.deleteBrowsingData(profileWebStorage) {
+                    flushCookiesIfPersistent()
+                    onComplete(CookieClearResult(success = true))
+                }
+            }.onFailure { error ->
+                onComplete(
+                    CookieClearResult(
+                        success = false,
+                        complete = false,
+                        message = "清除所有網站資料失敗：${error.message.orEmpty()}",
+                    ),
+                )
+            }
+            return
+        }
+
+        clearAllSiteDataWithLegacyFallback(onComplete)
+    }
+
+    /** Reloads the current page without changing its navigation entry. */
+    @MainThread
+    fun reloadCurrentPage() {
+        if (currentHttpUrl() != null) reload()
+    }
+
     fun loadNovelUrl(rawUrl: String): Result<Unit> = runCatching {
         val uri = Uri.parse(rawUrl.trim())
         require(uri.scheme.equals("http", true) || uri.scheme.equals("https", true)) {
@@ -239,6 +396,7 @@ class SecureNovelWebView(
     }
 
     fun dispose() {
+        disposed = true
         gateway.detach(this)
         if (isPrivateBrowsing) {
             clearHistory()
@@ -257,7 +415,189 @@ class SecureNovelWebView(
         callbacks.onNavigationStateChanged(canGoBack(), canGoForward())
     }
 
+    private fun configureWebSettings(webSettings: WebSettings) {
+        webSettings.apply {
+            // Consent-management platforms commonly rely on JavaScript and DOM storage.
+            javaScriptEnabled = true
+            domStorageEnabled = true
+            allowFileAccess = false
+            allowContentAccess = false
+            javaScriptCanOpenWindowsAutomatically = false
+            setSupportMultipleWindows(true)
+            mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+            cacheMode = if (isPrivateBrowsing) {
+                WebSettings.LOAD_NO_CACHE
+            } else {
+                WebSettings.LOAD_DEFAULT
+            }
+            saveFormData = !isPrivateBrowsing
+            safeBrowsingEnabled = true
+            mediaPlaybackRequiresUserGesture = true
+        }
+    }
+
+    private fun applyCookiePolicy() {
+        profileCookieManager.apply {
+            // Open-browsing choices are stored separately so recreating a tab applies the
+            // user's preference instead of silently restoring cookie access.  Private browsing
+            // uses an isolated, memory-only profile and always keeps third-party cookies off.
+            setAcceptCookie(firstPartyCookiesEnabled)
+            setAcceptThirdPartyCookies(this@SecureNovelWebView, thirdPartyCookiesEnabled)
+        }
+    }
+
+    private fun revealCookieConsentWhenReady(expectedUrl: String) {
+        if (!usesCookieConsentViewportWorkaround(expectedUrl)) return
+        CONSENT_REVEAL_DELAYS_MILLIS.forEach { delayMillis ->
+            postDelayed({
+                if (!disposed && url == expectedUrl) {
+                    evaluateJavascript(WebScripts.revealCookieConsent, null)
+                }
+            }, delayMillis)
+        }
+    }
+
+    private fun usesCookieConsentViewportWorkaround(url: String): Boolean {
+        val host = hostForUrl(url)?.lowercase() ?: return false
+        return host == "nature.com" || host.endsWith(".nature.com")
+    }
+
+    private fun currentHttpUrl(): String? = runCatching {
+        url
+            ?.trim()
+            ?.takeIf(String::isNotEmpty)
+            ?.let(Uri::parse)
+            ?.takeIf { uri ->
+                (uri.scheme.equals("http", ignoreCase = true) ||
+                    uri.scheme.equals("https", ignoreCase = true)) &&
+                    !uri.host.isNullOrBlank()
+            }
+            ?.toString()
+    }.getOrNull()
+
+    private fun hostForUrl(url: String): String? = runCatching {
+        Uri.parse(url).host
+    }.getOrNull()
+
+    private fun allCookieNamesForUrl(url: String): List<String> {
+        val cookieHeaders = runCatching {
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.GET_COOKIE_INFO)) {
+                CookieManagerCompat.getCookieInfo(profileCookieManager, url)
+            } else {
+                profileCookieManager.getCookie(url)
+                    ?.split(';')
+                    .orEmpty()
+            }
+        }.getOrDefault(emptyList())
+
+        return cookieHeaders
+            .asSequence()
+            .map { header -> header.substringBefore('=').trim() }
+            .filter(String::isNotEmpty)
+            .distinct()
+            .toList()
+    }
+
+    private fun supportsCompleteDataClearing(): Boolean =
+        WebViewFeature.isFeatureSupported(WebViewFeature.DELETE_BROWSING_DATA)
+
+    private fun flushCookiesIfPersistent() {
+        if (!isPrivateBrowsing) profileCookieManager.flush()
+    }
+
+    private fun clearAllSiteDataWithLegacyFallback(
+        onComplete: (CookieClearResult) -> Unit,
+    ) {
+        runCatching {
+            profileCookieManager.removeAllCookies {
+                // This callback reports whether any cookies existed, not whether the completed
+                // removal operation itself succeeded. Clearing empty cookie storage is valid.
+                val fallbackSucceeded = runCatching {
+                    profileWebStorage.deleteAllData()
+                    clearCache(true)
+                    clearFormData()
+                    flushCookiesIfPersistent()
+                }.isSuccess
+                onComplete(
+                    CookieClearResult(
+                        success = fallbackSucceeded,
+                        complete = false,
+                        message = if (fallbackSucceeded) {
+                            "已以相容模式清除資料；此 WebView 未保證移除所有服務工作者資料"
+                        } else {
+                            "相容模式清除網站資料失敗"
+                        },
+                    ),
+                )
+            }
+        }.onFailure { error ->
+            onComplete(
+                CookieClearResult(
+                    success = false,
+                    complete = false,
+                    message = "清除所有網站資料失敗：${error.message.orEmpty()}",
+                ),
+            )
+        }
+    }
+
+    private fun clearCurrentSiteDataWithLegacyFallback(
+        currentUrl: String,
+        onComplete: (CookieClearResult) -> Unit,
+    ) {
+        val site = hostForUrl(currentUrl)
+        val cookieNames = allCookieNamesForUrl(currentUrl)
+
+        fun finish(cookieWriteFailed: Boolean) {
+            val result = runCatching {
+                val uri = Uri.parse(currentUrl)
+                val origin = "${uri.scheme}://${uri.authority}"
+                profileWebStorage.deleteOrigin(origin)
+                flushCookiesIfPersistent()
+            }
+            val success = result.isSuccess && !cookieWriteFailed
+            onComplete(
+                CookieClearResult(
+                    success = success,
+                    clearedSite = site,
+                    complete = false,
+                    message = when {
+                        result.isFailure -> "相容模式清除目前網站資料失敗：${result.exceptionOrNull()?.message.orEmpty()}"
+                        cookieWriteFailed -> "部分 Cookie 未能確認清除，其他網站儲存空間已清除"
+                        else -> "已完成相容模式清除；部分不同網域或路徑的 Cookie 可能仍保留"
+                    },
+                ),
+            )
+        }
+
+        if (cookieNames.isEmpty()) {
+            finish(cookieWriteFailed = false)
+            return
+        }
+
+        var pendingCookies = cookieNames.size
+        var cookieWriteFailed = false
+        cookieNames.forEach { name ->
+            runCatching {
+                profileCookieManager.setCookie(currentUrl, "$name=; Max-Age=0; Path=/") { wasSet ->
+                    cookieWriteFailed = cookieWriteFailed || !wasSet
+                    pendingCookies -= 1
+                    if (pendingCookies == 0) finish(cookieWriteFailed)
+                }
+            }.onFailure {
+                cookieWriteFailed = true
+                pendingCookies -= 1
+                if (pendingCookies == 0) finish(cookieWriteFailed)
+            }
+        }
+    }
+
     private companion object {
         const val POPUP_TIMEOUT_MILLIS = 15_000L
+        const val MAX_COOKIE_NAMES_IN_SUMMARY = 32
+        const val COOKIE_PREFERENCES_NAME = "browser_cookie_preferences"
+        const val OPEN_FIRST_PARTY_COOKIES_KEY = "open_first_party_cookies_enabled"
+        const val OPEN_THIRD_PARTY_COOKIES_KEY = "open_third_party_cookies_enabled"
+        val CONSENT_REVEAL_DELAYS_MILLIS = longArrayOf(500L, 1_200L, 2_500L)
     }
 }

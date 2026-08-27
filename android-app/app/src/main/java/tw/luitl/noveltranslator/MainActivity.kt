@@ -7,9 +7,21 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.viewModels
 import androidx.annotation.DrawableRes
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -17,6 +29,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -64,12 +77,15 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -77,6 +93,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -100,6 +117,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -111,6 +129,8 @@ import tw.luitl.noveltranslator.ui.NovelUiState
 import tw.luitl.noveltranslator.ui.NovelViewModel
 import tw.luitl.noveltranslator.ui.TranslationDisplayMode
 import tw.luitl.noveltranslator.translation.TranslationProvider
+import tw.luitl.noveltranslator.web.CookieClearResult
+import tw.luitl.noveltranslator.web.CookieSummary
 import tw.luitl.noveltranslator.web.SecureNovelWebView
 import tw.luitl.noveltranslator.web.PrivateBrowsingProfile
 import tw.luitl.noveltranslator.web.WebViewCallbacks
@@ -156,11 +176,21 @@ private fun BrowserScreen(
             binding.instance == state.browserInstance
     }?.view
     var showTranslationSettings by remember { mutableStateOf(false) }
+    var showCookieManager by remember { mutableStateOf(false) }
     var showTabs by remember { mutableStateOf(false) }
     var showBookmarks by remember { mutableStateOf(false) }
     var chromeCollapsed by remember { mutableStateOf(false) }
     var scrollDeltaAccumulator by remember { mutableStateOf(0) }
     val privateBrowsingSupported = remember { PrivateBrowsingProfile.isSupported() }
+    val webContentBottomInset by animateDpAsState(
+        targetValue = when {
+            state.currentUrl.isBlank() -> 0.dp
+            chromeCollapsed -> 58.dp
+            else -> 112.dp
+        },
+        animationSpec = tween(180, easing = FastOutSlowInEasing),
+        label = "web-content-bottom-inset",
+    )
 
     fun submitAddress() {
         focusManager.clearFocus()
@@ -283,6 +313,7 @@ private fun BrowserScreen(
             BrowserWorkspace(
                 modifier = Modifier.fillMaxSize(),
                 state = state,
+                webContentBottomInset = webContentBottomInset,
                 onBrowserChanged = { binding ->
                     browserBinding = binding
                     onActiveBrowserChanged(binding)
@@ -317,6 +348,7 @@ private fun BrowserScreen(
                 onValueChange = viewModel::onUrlInputChanged,
                 onSubmit = ::submitAddress,
                 onReload = { activeBrowser?.reload() },
+                onCookies = { showCookieManager = activeBrowser != null && state.currentUrl.isNotBlank() },
                 onTranslate = viewModel::onTranslateClicked,
                 onTranslationSettings = ::openTranslationSettings,
                 onBack = { activeBrowser?.goBack() },
@@ -334,6 +366,24 @@ private fun BrowserScreen(
             AnimatedVisibility(
                 visible = showTabs,
                 modifier = Modifier.fillMaxSize(),
+                enter = fadeIn(animationSpec = tween(130)) +
+                    scaleIn(
+                        initialScale = 0.965f,
+                        animationSpec = spring(stiffness = 520f),
+                    ) +
+                    slideInVertically(
+                        initialOffsetY = { height -> height / 7 },
+                        animationSpec = tween(210, easing = FastOutSlowInEasing),
+                    ),
+                exit = fadeOut(animationSpec = tween(100)) +
+                    scaleOut(
+                        targetScale = 0.985f,
+                        animationSpec = tween(110, easing = FastOutSlowInEasing),
+                    ) +
+                    slideOutVertically(
+                        targetOffsetY = { height -> height / 10 },
+                        animationSpec = tween(120, easing = FastOutSlowInEasing),
+                    ),
             ) {
                 SafariTabsOverview(
                     tabs = state.tabs,
@@ -391,6 +441,14 @@ private fun BrowserScreen(
         )
     }
 
+    if (showCookieManager && activeBrowser != null) {
+        CookieManagerSheet(
+            browser = activeBrowser,
+            currentUrl = state.currentUrl,
+            onDismiss = { showCookieManager = false },
+        )
+    }
+
     if (showBookmarks) {
         BookmarksSheet(
             bookmarks = state.bookmarks,
@@ -431,6 +489,7 @@ private fun SafariBrowserChrome(
     onValueChange: (String) -> Unit,
     onSubmit: () -> Unit,
     onReload: () -> Unit,
+    onCookies: () -> Unit,
     onTranslate: () -> Unit,
     onTranslationSettings: () -> Unit,
     onBack: () -> Unit,
@@ -458,6 +517,7 @@ private fun SafariBrowserChrome(
             onValueChange = onValueChange,
             onSubmit = onSubmit,
             onReload = onReload,
+            onCookies = onCookies,
             onTranslate = onTranslate,
             onTranslationSettings = onTranslationSettings,
             onExpand = onExpand,
@@ -476,7 +536,27 @@ private fun SafariBrowserChrome(
             },
         )
 
-        AnimatedVisibility(visible = !collapsed && state.currentUrl.isNotBlank()) {
+        AnimatedVisibility(
+            visible = !collapsed && state.currentUrl.isNotBlank(),
+            enter = fadeIn(animationSpec = tween(120)) +
+                expandVertically(
+                    expandFrom = Alignment.Bottom,
+                    animationSpec = tween(220, easing = FastOutSlowInEasing),
+                ) +
+                slideInVertically(
+                    initialOffsetY = { height -> height / 2 },
+                    animationSpec = tween(220, easing = FastOutSlowInEasing),
+                ),
+            exit = fadeOut(animationSpec = tween(90)) +
+                shrinkVertically(
+                    shrinkTowards = Alignment.Bottom,
+                    animationSpec = tween(150, easing = FastOutSlowInEasing),
+                ) +
+                slideOutVertically(
+                    targetOffsetY = { height -> height / 3 },
+                    animationSpec = tween(150, easing = FastOutSlowInEasing),
+                ),
+        ) {
             BrowserBottomBar(
                 state = state,
                 privateBrowsing = state.browsingMode == BrowsingMode.PRIVATE,
@@ -518,6 +598,40 @@ private fun Modifier.openTabsOnSwipeUp(onOpenTabs: () -> Unit): Modifier =
         )
     }
 
+private fun Modifier.openTranslationSettingsOnSwipeUp(
+    enabled: Boolean,
+    onOpen: () -> Unit,
+): Modifier {
+    if (!enabled) return this
+    return pointerInput(enabled, onOpen) {
+        val triggerDistance = 40.dp.toPx()
+        var distance = 0f
+        var opened = false
+        detectDragGesturesAfterLongPress(
+            onDragStart = {
+                distance = 0f
+                opened = false
+            },
+            onDrag = { change, amount ->
+                change.consume()
+                distance += amount.y
+                if (!opened && distance <= -triggerDistance) {
+                    opened = true
+                    onOpen()
+                }
+            },
+            onDragEnd = {
+                distance = 0f
+                opened = false
+            },
+            onDragCancel = {
+                distance = 0f
+                opened = false
+            },
+        )
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun AddressBar(
@@ -532,6 +646,7 @@ private fun AddressBar(
     onValueChange: (String) -> Unit,
     onSubmit: () -> Unit,
     onReload: () -> Unit,
+    onCookies: () -> Unit,
     onTranslate: () -> Unit,
     onTranslationSettings: () -> Unit,
     onExpand: () -> Unit,
@@ -552,6 +667,11 @@ private fun AddressBar(
             else -> 48.dp
         },
         label = "address-height",
+    )
+    val pillWidthFraction by animateFloatAsState(
+        targetValue = if (isCompact) 0.68f else 1f,
+        animationSpec = tween(220, easing = FastOutSlowInEasing),
+        label = "address-width",
     )
     val pillColor by animateColorAsState(
         targetValue = if (privateBrowsing) {
@@ -601,7 +721,7 @@ private fun AddressBar(
     ) {
         Row(
             modifier = Modifier
-                .fillMaxWidth(if (isCompact) 0.68f else 1f)
+                .fillMaxWidth(pillWidthFraction)
                 .padding(
                     start = if (isCompact) 0.dp else 10.dp,
                     top = 7.dp,
@@ -611,7 +731,7 @@ private fun AddressBar(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            if (currentUrl.isBlank() && !isCompact) {
+            if (!isCompact) {
                 Surface(
                     modifier = Modifier.size(48.dp),
                     shape = CircleShape,
@@ -619,11 +739,19 @@ private fun AddressBar(
                     border = BorderStroke(0.75.dp, Color.White.copy(alpha = 0.2f)),
                     shadowElevation = 4.dp,
                 ) {
-                    IconButton(onClick = onBack, enabled = canGoBack) {
+                    IconButton(
+                        onClick = if (currentUrl.isBlank()) onBack else onCookies,
+                        enabled = if (currentUrl.isBlank()) canGoBack else true,
+                    ) {
                         Icon(
-                            painter = painterResource(R.drawable.ic_arrow_back_24),
-                            contentDescription = "上一頁",
-                            tint = Color.White.copy(alpha = if (canGoBack) 1f else 0.42f),
+                            painter = painterResource(
+                                if (currentUrl.isBlank()) R.drawable.ic_arrow_back_24
+                                else R.drawable.ic_cookie_24,
+                            ),
+                            contentDescription = if (currentUrl.isBlank()) "上一頁" else "Cookie 與網站資料",
+                            tint = Color.White.copy(
+                                alpha = if (currentUrl.isBlank() && !canGoBack) 0.42f else 1f,
+                            ),
                         )
                     }
                 }
@@ -789,14 +917,18 @@ private fun AddressBar(
                             contentDescription = if (privateBrowsing) {
                                 "隱密瀏覽已開啟；翻譯功能已停用"
                             } else {
-                                "翻譯目前頁面；長按開啟翻譯設定"
+                                "翻譯目前頁面；長按或按住向上滑開啟翻譯設定"
                             }
                         }
+                        .openTranslationSettingsOnSwipeUp(
+                            enabled = !isClearingCache && !privateBrowsing,
+                            onOpen = onTranslationSettings,
+                        )
                         .combinedClickable(
                             enabled = !isClearingCache && !privateBrowsing,
                             role = Role.Button,
                             onClickLabel = "翻譯目前頁面",
-                            onLongClickLabel = "開啟翻譯設定",
+                            onLongClickLabel = "長按或按住向上滑開啟翻譯設定",
                             onLongClick = onTranslationSettings,
                             onClick = onTranslate,
                         ),
@@ -825,19 +957,30 @@ private fun AddressBar(
                                 color = MaterialTheme.colorScheme.onPrimary,
                             )
                         } else {
-                            Text(
-                                text = if (privateBrowsing) "隱" else "文/A",
-                                color = if (privateBrowsing) {
-                                    Color.White
-                                } else if (active) {
-                                    MaterialTheme.colorScheme.onPrimary
-                                } else if (currentUrl.isBlank()) {
-                                    Color.White
-                                } else {
-                                    MaterialTheme.colorScheme.primary
-                                },
-                                fontWeight = FontWeight.SemiBold,
-                                fontSize = 13.sp,
+                            val glyphTint = if (privateBrowsing) {
+                                Color.White.copy(alpha = 0.58f)
+                            } else if (active) {
+                                MaterialTheme.colorScheme.onPrimary
+                            } else if (currentUrl.isBlank()) {
+                                Color.White
+                            } else {
+                                MaterialTheme.colorScheme.primary
+                            }
+                            val glyphScale by animateFloatAsState(
+                                targetValue = if (translationEnabled) 1.08f else 1f,
+                                animationSpec = spring(stiffness = 580f),
+                                label = "translation-glyph-scale",
+                            )
+                            Icon(
+                                painter = painterResource(R.drawable.ic_translate_art_24),
+                                contentDescription = null,
+                                modifier = Modifier
+                                    .size(27.dp)
+                                    .graphicsLayer(
+                                        scaleX = glyphScale,
+                                        scaleY = glyphScale,
+                                    ),
+                                tint = glyphTint,
                             )
                         }
                     }
@@ -916,6 +1059,7 @@ private fun TranslationModeSelector(
 private fun BrowserWorkspace(
     modifier: Modifier,
     state: NovelUiState,
+    webContentBottomInset: Dp,
     onBrowserChanged: (BrowserBinding?) -> Unit,
     restoreBrowserState: (String) -> Bundle?,
     saveBrowserState: (String, Bundle) -> Unit,
@@ -1050,7 +1194,9 @@ private fun BrowserWorkspace(
                             )
                         }
                     },
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(bottom = webContentBottomInset),
                     onRelease = { released ->
                         val saved = Bundle()
                         runCatching { released.saveState(saved) }
@@ -1527,6 +1673,246 @@ private fun TabOverviewButton(
             color = tint,
             fontSize = 8.sp,
             fontWeight = FontWeight.Bold,
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun CookieManagerSheet(
+    browser: SecureNovelWebView,
+    currentUrl: String,
+    onDismiss: () -> Unit,
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var summary by remember(browser) { mutableStateOf(browser.currentCookieSummary()) }
+    var statusMessage by remember(browser, currentUrl) { mutableStateOf<String?>(null) }
+    var clearingData by remember { mutableStateOf(false) }
+    var confirmClearAll by remember { mutableStateOf(false) }
+    var refreshToken by remember { mutableIntStateOf(0) }
+
+    fun refreshSummary() {
+        summary = browser.currentCookieSummary()
+    }
+
+    fun applyClearResult(result: CookieClearResult, reload: Boolean) {
+        clearingData = false
+        statusMessage = when {
+            result.success && result.complete -> "已清除網站資料。"
+            result.success -> result.message ?: "已以相容模式清除資料。"
+            else -> result.message ?: "清除網站資料時發生問題。"
+        }
+        refreshToken += 1
+        if (result.success && reload) browser.reloadCurrentPage()
+    }
+
+    LaunchedEffect(browser, currentUrl, refreshToken) {
+        refreshSummary()
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+    ) {
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxWidth()
+                .imePadding(),
+            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            item {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Surface(
+                        modifier = Modifier.size(42.dp),
+                        shape = CircleShape,
+                        color = if (summary.privateBrowsing) Color(0xFF2C2C2E)
+                        else MaterialTheme.colorScheme.primaryContainer,
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_cookie_24),
+                            contentDescription = null,
+                            modifier = Modifier.padding(10.dp),
+                            tint = if (summary.privateBrowsing) Color.White
+                            else MaterialTheme.colorScheme.onPrimaryContainer,
+                        )
+                    }
+                    Column(modifier = Modifier.padding(start = 12.dp)) {
+                        Text("Cookie 與網站資料", style = MaterialTheme.typography.titleLarge)
+                        Text(
+                            text = summary.site ?: safariAddressLabel(currentUrl),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                }
+            }
+            item {
+                Text(
+                    text = if (summary.privateBrowsing) {
+                        "這個隱密工作階段使用獨立資料容器；第三方 Cookie 保持關閉。"
+                    } else {
+                        "開放瀏覽已支援網站的 Cookie 同意頁與登入流程。若同意頁沒有出現，可清除此網站資料後重新載入。"
+                    },
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+            item {
+                CookiePreferenceRow(
+                    title = "允許網站 Cookie",
+                    description = "讓網站保存登入狀態與 Cookie 同意選擇。",
+                    checked = summary.firstPartyCookiesEnabled,
+                    onCheckedChange = { enabled ->
+                        summary = browser.setFirstPartyCookiesEnabled(enabled)
+                        statusMessage = if (enabled) "已允許網站 Cookie，正在重新載入。" else "已封鎖網站 Cookie。"
+                        browser.reloadCurrentPage()
+                    },
+                )
+            }
+            item {
+                CookiePreferenceRow(
+                    title = "允許第三方 Cookie",
+                    description = if (summary.privateBrowsing) {
+                        "隱密瀏覽固定關閉第三方 Cookie。"
+                    } else {
+                        "部分 Cookie 同意服務與嵌入內容需要這項設定；會套用到開放瀏覽分頁。"
+                    },
+                    checked = summary.thirdPartyCookiesEnabled,
+                    enabled = !summary.privateBrowsing,
+                    onCheckedChange = { enabled ->
+                        summary = browser.setThirdPartyCookiesEnabled(enabled)
+                        statusMessage = if (enabled) "已允許第三方 Cookie，正在重新載入。" else "已封鎖第三方 Cookie。"
+                        browser.reloadCurrentPage()
+                    },
+                )
+            }
+            item { HorizontalDivider() }
+            item {
+                Text(
+                    text = "此網站目前可傳送 ${summary.cookieCount} 個 Cookie",
+                    style = MaterialTheme.typography.titleSmall,
+                )
+                Text(
+                    text = if (summary.cookieNames.isEmpty()) {
+                        "尚未讀到 Cookie 名稱。"
+                    } else {
+                        buildString {
+                            append(summary.cookieNames.joinToString(separator = " · "))
+                            if (summary.cookieCount > summary.cookieNames.size) {
+                                append(" · 另有 ${summary.cookieCount - summary.cookieNames.size} 個")
+                            }
+                        }
+                    },
+                    modifier = Modifier.padding(top = 5.dp),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+            statusMessage?.let { message ->
+                item {
+                    Text(
+                        text = message,
+                        color = if (message.startsWith("已")) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.error
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+            }
+            item {
+                OutlinedButton(
+                    onClick = {
+                        clearingData = true
+                        browser.clearCurrentSiteData { result ->
+                            applyClearResult(result, reload = true)
+                        }
+                    },
+                    enabled = !clearingData && summary.site != null,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(if (clearingData) "正在清除…" else "清除此網站資料並重新載入")
+                }
+                if (!summary.supportsCompleteDataClearing) {
+                    Text(
+                        text = "目前的 Android System WebView 會以相容模式清除資料；不同網域或路徑的 Cookie、快取與服務工作者資料可能仍需使用下方全部清除。",
+                        modifier = Modifier.padding(top = 6.dp),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+            }
+            item {
+                TextButton(
+                    onClick = { confirmClearAll = true },
+                    enabled = !clearingData,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("清除此瀏覽模式的所有 Cookie 與網站資料")
+                }
+            }
+        }
+    }
+
+    if (confirmClearAll) {
+        AlertDialog(
+            onDismissRequest = { confirmClearAll = false },
+            title = { Text("清除所有 Cookie 與網站資料？") },
+            text = {
+                Text(
+                    if (summary.privateBrowsing) {
+                        "這會清除目前隱密工作階段的所有 Cookie、網站儲存空間與快取。"
+                    } else {
+                        "這會清除開放瀏覽的所有 Cookie、網站儲存空間與快取，並讓網站重新要求 Cookie 同意。"
+                    },
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmClearAll = false
+                        clearingData = true
+                        browser.clearAllSiteData { result ->
+                            applyClearResult(result, reload = true)
+                        }
+                    },
+                ) { Text("清除") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmClearAll = false }) { Text("取消") }
+            },
+        )
+    }
+}
+
+@Composable
+private fun CookiePreferenceRow(
+    title: String,
+    description: String,
+    checked: Boolean,
+    enabled: Boolean = true,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.titleSmall)
+            Text(
+                text = description,
+                modifier = Modifier.padding(top = 3.dp),
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = if (enabled) 1f else 0.58f),
+                style = MaterialTheme.typography.bodySmall,
+            )
+        }
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            enabled = enabled,
+            colors = SwitchDefaults.colors(),
         )
     }
 }
