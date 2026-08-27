@@ -3,18 +3,19 @@
 ## 目標行為
 
 1. 「宇城翻譯」冷啟動時顯示原生起始頁，而不是空白 WebView；使用者可在同一欄位搜尋或輸入 HTTP(S) 網址。
-2. App 提供上一頁／下一頁、Cookie 登入、分頁與書籤。分頁的 URL／標題、目前分頁與書籤會持久保存；上一頁／下一頁的 WebView 歷史只屬於當次執行狀態。
-3. 使用者進入章節後，點按網址列旁的「文/A」才開始送出內容；長按則開啟翻譯服務、本機連線或雲端 API 金鑰、模型、來源語言、目標語言及原文／雙語／譯文設定。
-4. 翻譯先提交可視範圍段落，結果依批次以純文字插入；捲動時重新偵測 viewport，優先處理可視段落並預取其後有限段落。
-5. 使用者可在長按「文/A」的翻譯設定中切換原文、雙語、譯文三種模式；選擇時立即預覽，儲存後精確持久化。主畫面不放常駐模式列。譯文模式只隱藏已取得譯文的原文段落，尚未翻譯的內容仍顯示。
-6. 本機模式依選定模型由 `/health` 或 `/v1/models` 取得不透明 `cacheNamespace`；Gemini、OpenAI 與 xAI 直接 API 模式則由 App 依服務、模型與直接 API 提示版本建立 namespace。服務、模型、提示版本、來源語言或目標語言改變後，不會命中其他設定的譯文。
+2. App 提供上一頁／下一頁、Cookie 登入、分頁與書籤。開放瀏覽的分頁 URL／標題、目前分頁與書籤會持久保存；上一頁／下一頁的 WebView 歷史只屬於當次執行狀態。
+3. 分頁總覽底部左側是隱密瀏覽、右側是開放瀏覽。隱密分頁只存於記憶體，共用當次隱密工作階段的獨立 AndroidX WebKit Profile；它與預設 Profile 的 Cookie、DOM storage、快取及 Service Worker 分離，關閉最後一個隱密分頁或冷啟動後刪除。
+4. 使用者進入章節後，點按網址列旁的「文/A」才開始送出內容；長按則開啟翻譯服務、本機連線或雲端 API 金鑰、模型、來源語言、目標語言及原文／雙語／譯文設定。隱密瀏覽停用書籤與翻譯，避免寫入 DataStore、Room、本機伺服器或雲端 API。
+5. 翻譯先提交可視範圍段落，結果依批次以純文字插入；捲動時重新偵測 viewport，優先處理可視段落並預取其後有限段落。
+6. 使用者可在長按「文/A」的翻譯設定中切換原文、雙語、譯文三種模式；選擇時立即預覽，儲存後精確持久化。主畫面不放常駐模式列。譯文模式只隱藏已取得譯文的原文段落，尚未翻譯的內容仍顯示。
+7. 本機模式依選定模型由 `/health` 或 `/v1/models` 取得不透明 `cacheNamespace`；Gemini、OpenAI 與 xAI 直接 API 模式則由 App 依服務、模型與直接 API 提示版本建立 namespace。服務、模型、提示版本、來源語言或目標語言改變後，不會命中其他設定的譯文。
 
 ## 元件與責任
 
 | 元件 | 責任 | 不應持有／執行 |
 | --- | --- | --- |
 | Compose 瀏覽器 UI | 起始頁、搜尋／網址列、文/A、分頁、書籤，以及翻譯設定內的顯示模式 | 網站 DOM、LM Studio 位址 |
-| Android WebView | 顯示網站、Cookie／登入、頁面歷史、擷取可翻譯文字與段落順序 | API token／金鑰、任意原生功能 |
+| Android WebView | 顯示網站、Cookie／登入、頁面歷史、擷取可翻譯文字與段落順序；預設 Profile 與隱密 Profile 隔離 | API token／金鑰、任意原生功能 |
 | Android 原生層 | 正規化網址／搜尋、導覽協調、翻譯排程、呼叫本機或雲端 API、把譯文以文字寫回頁面 | 將 token／金鑰放入 JavaScript／DOM |
 | Android DataStore | 翻譯服務、本機 Token、各雲端 API 金鑰與翻譯偏好、分頁目前 URL／標題、目前分頁、書籤 | 完整章節譯文、WebView 歷史堆疊 |
 | Android Room | 逐段譯文、模型 namespace metadata | 網站帳密、API token |
@@ -88,6 +89,7 @@ sequenceDiagram
 - 分頁持久資料是每頁的 ID、標題與目前 URL。App 重開可恢復頁面位置資訊，但不把完整 WebView back/forward 歷史序列化到 DataStore。
 - 書籤以 ID、標題與 URL 保存；載入時會修復空白 ID、移除重複 URL，且至少保留一個分頁。
 - WebView 支援網站以使用者手勢要求新視窗；App 用暫時 WebView 取得第一個 HTTP(S) URL，轉入目前分頁後銷毀暫時實例。自動彈窗與非 HTTP(S) 主頁導覽不會取得額外原生能力。
+- 隱密工作階段以隨機名稱建立獨立 WebView Profile，所有當次隱密分頁共用它；popup 也指定相同 Profile。關閉最後一個隱密分頁時，先銷毀 WebView，再清除網站資料並刪除 Profile。當次 process 異常終止留下的 Profile 會在下次冷啟動時刪除。
 - 切換頁面、分頁、WebView generation 或 renderer 時，進行中的翻譯工作會取消或因 URL／generation 驗證而不再回寫。
 
 ## 顯示模式

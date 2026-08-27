@@ -10,9 +10,15 @@ import tw.luitl.noveltranslator.network.DirectTranslationApiClient
 import tw.luitl.noveltranslator.network.TranslationApiClient
 import tw.luitl.noveltranslator.settings.SettingsRepository
 import tw.luitl.noveltranslator.translation.TranslationEngine
+import tw.luitl.noveltranslator.web.PrivateBrowsingProfile
 import java.util.concurrent.TimeUnit
 
 class NovelTranslatorApplication : Application() {
+    override fun onCreate() {
+        super.onCreate()
+        PrivateBrowsingProfile.clearStaleProfiles()
+    }
+
     val settingsRepository by lazy { SettingsRepository(this) }
     val browserRepository by lazy { BrowserRepository(this) }
 

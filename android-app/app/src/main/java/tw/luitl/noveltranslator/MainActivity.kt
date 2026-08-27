@@ -103,6 +103,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import tw.luitl.noveltranslator.browser.BrowsingMode
 import tw.luitl.noveltranslator.ui.BookmarkUi
 import tw.luitl.noveltranslator.ui.BrowserTabUi
 import tw.luitl.noveltranslator.ui.NovelTranslatorTheme
@@ -112,6 +113,7 @@ import tw.luitl.noveltranslator.ui.TranslationDisplayMode
 import tw.luitl.noveltranslator.ui.apiKeyFor
 import tw.luitl.noveltranslator.translation.TranslationProvider
 import tw.luitl.noveltranslator.web.SecureNovelWebView
+import tw.luitl.noveltranslator.web.PrivateBrowsingProfile
 import tw.luitl.noveltranslator.web.WebViewCallbacks
 
 class MainActivity : ComponentActivity() {
@@ -159,6 +161,7 @@ private fun BrowserScreen(
     var showBookmarks by remember { mutableStateOf(false) }
     var chromeCollapsed by remember { mutableStateOf(false) }
     var scrollDeltaAccumulator by remember { mutableStateOf(0) }
+    val privateBrowsingSupported = remember { PrivateBrowsingProfile.isSupported() }
 
     fun submitAddress() {
         focusManager.clearFocus()
@@ -166,6 +169,14 @@ private fun BrowserScreen(
     }
 
     fun openTranslationSettings() {
+        if (state.browsingMode == BrowsingMode.PRIVATE) {
+            viewModel.reportInputError(
+                IllegalStateException(
+                    "隱密瀏覽不會傳送或保存頁面內容；請切換至開放瀏覽後再翻譯",
+                ),
+            )
+            return
+        }
         showTranslationSettings = true
         viewModel.onTranslationSettingsOpened()
     }
@@ -255,6 +266,14 @@ private fun BrowserScreen(
         }
     }
 
+    LaunchedEffect(state.privateProfileClearRequest?.id, browserBinding) {
+        val request = state.privateProfileClearRequest ?: return@LaunchedEffect
+        if (browserBinding?.profileName == request.profileName) return@LaunchedEffect
+        PrivateBrowsingProfile.clearProfile(request.profileName) {
+            viewModel.onPrivateProfileCleared(request.id)
+        }
+    }
+
     Surface(
         modifier = Modifier
             .fillMaxSize()
@@ -303,7 +322,11 @@ private fun BrowserScreen(
                 onTranslationSettings = ::openTranslationSettings,
                 onBack = { activeBrowser?.goBack() },
                 onForward = { activeBrowser?.goForward() },
-                onBookmarks = { showBookmarks = true },
+                onBookmarks = {
+                    if (state.browsingMode == BrowsingMode.OPEN) {
+                        showBookmarks = true
+                    }
+                },
                 onTabs = ::openTabs,
                 onNewTab = viewModel::onNewTab,
                 onTabSelected = viewModel::onTabSelected,
@@ -316,6 +339,8 @@ private fun BrowserScreen(
                 SafariTabsOverview(
                     tabs = state.tabs,
                     activeTabId = state.activeTabId,
+                    browsingMode = state.browsingMode,
+                    privateBrowsingSupported = privateBrowsingSupported,
                     onDismiss = { showTabs = false },
                     onSelect = { tabId ->
                         showTabs = false
@@ -327,8 +352,21 @@ private fun BrowserScreen(
                         viewModel.onNewTab()
                     },
                     onOpenBookmarks = {
-                        showTabs = false
-                        showBookmarks = true
+                        if (state.browsingMode == BrowsingMode.OPEN) {
+                            showTabs = false
+                            showBookmarks = true
+                        }
+                    },
+                    onBrowsingModeSelected = { mode ->
+                        if (mode == BrowsingMode.PRIVATE && !privateBrowsingSupported) {
+                            viewModel.reportInputError(
+                                IllegalStateException(
+                                    "請更新 Android System WebView，以啟用獨立資料設定檔",
+                                ),
+                            )
+                        } else {
+                            viewModel.onBrowsingModeSelected(mode)
+                        }
                     },
                 )
             }
@@ -412,6 +450,7 @@ private fun SafariBrowserChrome(
         AddressBar(
             value = value,
             currentUrl = state.currentUrl,
+            privateBrowsing = state.browsingMode == BrowsingMode.PRIVATE,
             collapsed = collapsed,
             canGoBack = state.canGoBack,
             isTranslating = state.isTranslating,
@@ -441,6 +480,7 @@ private fun SafariBrowserChrome(
         AnimatedVisibility(visible = !collapsed && state.currentUrl.isNotBlank()) {
             BrowserBottomBar(
                 state = state,
+                privateBrowsing = state.browsingMode == BrowsingMode.PRIVATE,
                 onBack = onBack,
                 onForward = onForward,
                 onBookmarks = onBookmarks,
@@ -484,6 +524,7 @@ private fun Modifier.openTabsOnSwipeUp(onOpenTabs: () -> Unit): Modifier =
 private fun AddressBar(
     value: String,
     currentUrl: String,
+    privateBrowsing: Boolean,
     collapsed: Boolean,
     canGoBack: Boolean,
     isTranslating: Boolean,
@@ -514,7 +555,9 @@ private fun AddressBar(
         label = "address-height",
     )
     val pillColor by animateColorAsState(
-        targetValue = if (isEditing) {
+        targetValue = if (privateBrowsing) {
+            Color(0xFF2C2C2E).copy(alpha = if (isEditing) 0.98f else 0.94f)
+        } else if (isEditing) {
             MaterialTheme.colorScheme.surface
         } else {
             MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.92f)
@@ -522,7 +565,9 @@ private fun AddressBar(
         label = "address-color",
     )
     val outlineColor by animateColorAsState(
-        targetValue = if (isEditing) {
+        targetValue = if (privateBrowsing) {
+            Color.White.copy(alpha = if (isEditing) 0.42f else 0.2f)
+        } else if (isEditing) {
             MaterialTheme.colorScheme.primary.copy(alpha = 0.72f)
         } else {
             MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.78f)
@@ -614,13 +659,15 @@ private fun AddressBar(
                     singleLine = true,
                     textStyle = MaterialTheme.typography.bodyMedium.copy(
                         color = if (isEditing) {
-                            MaterialTheme.colorScheme.onSurface
+                            if (privateBrowsing) Color.White else MaterialTheme.colorScheme.onSurface
                         } else {
                             Color.Transparent
                         },
                         textAlign = TextAlign.Start,
                     ),
-                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                    cursorBrush = SolidColor(
+                        if (privateBrowsing) Color.White else MaterialTheme.colorScheme.primary,
+                    ),
                     keyboardOptions = KeyboardOptions(
                         keyboardType = KeyboardType.Text,
                         imeAction = ImeAction.Search,
@@ -649,9 +696,10 @@ private fun AddressBar(
                                     .padding(start = 8.dp)
                                     .size(17.dp),
                                 tint = if (isEditing) {
-                                    MaterialTheme.colorScheme.primary
+                                    if (privateBrowsing) Color.White else MaterialTheme.colorScheme.primary
                                 } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                    if (privateBrowsing) Color.White.copy(alpha = 0.68f)
+                                    else MaterialTheme.colorScheme.onSurfaceVariant
                                 },
                             )
                             Box(
@@ -669,7 +717,8 @@ private fun AddressBar(
                                     Text(
                                         text = safariAddressLabel(currentUrl),
                                         modifier = Modifier.fillMaxWidth(),
-                                        color = MaterialTheme.colorScheme.onSurface,
+                                        color = if (privateBrowsing) Color.White
+                                        else MaterialTheme.colorScheme.onSurface,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                         textAlign = TextAlign.Center,
@@ -679,7 +728,8 @@ private fun AddressBar(
                                 } else if (value.isBlank()) {
                                     Text(
                                         text = "搜尋或輸入網址",
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        color = if (privateBrowsing) Color.White.copy(alpha = 0.58f)
+                                        else MaterialTheme.colorScheme.onSurfaceVariant,
                                         maxLines = 1,
                                         style = MaterialTheme.typography.bodyMedium,
                                     )
@@ -694,7 +744,8 @@ private fun AddressBar(
                                         painter = painterResource(R.drawable.ic_close_24),
                                         contentDescription = "清除網址",
                                         modifier = Modifier.size(16.dp),
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        tint = if (privateBrowsing) Color.White.copy(alpha = 0.7f)
+                                        else MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
                                 }
 
@@ -708,7 +759,8 @@ private fun AddressBar(
                                         painter = painterResource(R.drawable.ic_refresh_24),
                                         contentDescription = "重新載入",
                                         modifier = Modifier.size(19.dp),
-                                        tint = MaterialTheme.colorScheme.primary,
+                                        tint = if (privateBrowsing) Color.White
+                                        else MaterialTheme.colorScheme.primary,
                                     )
                                 }
 
@@ -735,10 +787,14 @@ private fun AddressBar(
                     modifier = Modifier
                         .size(48.dp)
                         .semantics {
-                            contentDescription = "翻譯目前頁面；長按開啟翻譯設定"
+                            contentDescription = if (privateBrowsing) {
+                                "隱密瀏覽已開啟；翻譯功能已停用"
+                            } else {
+                                "翻譯目前頁面；長按開啟翻譯設定"
+                            }
                         }
                         .combinedClickable(
-                            enabled = !isClearingCache,
+                            enabled = !isClearingCache && !privateBrowsing,
                             role = Role.Button,
                             onClickLabel = "翻譯目前頁面",
                             onLongClickLabel = "開啟翻譯設定",
@@ -746,10 +802,13 @@ private fun AddressBar(
                             onClick = onTranslate,
                         ),
                     shape = CircleShape,
-                    color = translationColor,
+                    color = if (privateBrowsing) Color.Black.copy(alpha = 0.48f)
+                    else translationColor,
                     border = BorderStroke(
                         0.75.dp,
-                        if (active) {
+                        if (privateBrowsing) {
+                            Color.White.copy(alpha = 0.22f)
+                        } else if (active) {
                             MaterialTheme.colorScheme.primary
                         } else if (currentUrl.isBlank()) {
                             Color.White.copy(alpha = 0.2f)
@@ -768,8 +827,10 @@ private fun AddressBar(
                             )
                         } else {
                             Text(
-                                text = "文/A",
-                                color = if (active) {
+                                text = if (privateBrowsing) "隱" else "文/A",
+                                color = if (privateBrowsing) {
+                                    Color.White
+                                } else if (active) {
                                     MaterialTheme.colorScheme.onPrimary
                                 } else if (currentUrl.isBlank()) {
                                     Color.White
@@ -868,19 +929,29 @@ private fun BrowserWorkspace(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .background(Color.White),
+            .background(
+                if (state.browsingMode == BrowsingMode.PRIVATE) Color(0xFF151516)
+                else Color.White,
+            ),
     ) {
         if (state.activeTabId.isNotBlank()) {
-            key(state.activeTabId, state.browserInstance) {
+            key(state.browsingMode, state.activeTabId, state.browserInstance) {
                 val originatingTabId = state.activeTabId
                 val originatingInstance = state.browserInstance
+                val originatingProfileName = state.webViewProfileName
                 AndroidView(
                     factory = { context ->
                         var restoredRequestId: Long? = null
+                        if (originatingProfileName != null) {
+                            check(PrivateBrowsingProfile.prepare(originatingProfileName)) {
+                                "隱密瀏覽資料設定檔建立失敗"
+                            }
+                        }
                         SecureNovelWebView(
-                        context = context,
-                        gateway = viewModel.pageGateway,
-                        callbacks = WebViewCallbacks(
+                            context = context,
+                            gateway = viewModel.pageGateway,
+                            profileName = originatingProfileName,
+                            callbacks = WebViewCallbacks(
                             onPageStarted = { url ->
                                 viewModel.onPageStarted(
                                     originatingTabId,
@@ -971,10 +1042,11 @@ private fun BrowserWorkspace(
                             }
                             onBrowserChanged(
                                 BrowserBinding(
-                                    originatingTabId,
-                                    originatingInstance,
-                                    created,
-                                    restoredRequestId,
+                                    tabId = originatingTabId,
+                                    instance = originatingInstance,
+                                    view = created,
+                                    profileName = originatingProfileName,
+                                    restoredRequestId = restoredRequestId,
                                 ),
                             )
                         }
@@ -985,11 +1057,16 @@ private fun BrowserWorkspace(
                         runCatching { released.saveState(saved) }
                             .getOrNull()
                             ?.let { saveBrowserState(originatingTabId, saved) }
+                        released.dispose()
                         onBrowserReleased(
-                            BrowserBinding(originatingTabId, originatingInstance, released),
+                            BrowserBinding(
+                                tabId = originatingTabId,
+                                instance = originatingInstance,
+                                view = released,
+                                profileName = originatingProfileName,
+                            ),
                         )
                         viewModel.onWebViewReleased(originatingTabId, originatingInstance)
-                        released.dispose()
                     },
                 )
             }
@@ -998,6 +1075,7 @@ private fun BrowserWorkspace(
         if (state.currentUrl.isBlank()) {
             StartPage(
                 bookmarks = state.bookmarks,
+                isPrivateBrowsing = state.browsingMode == BrowsingMode.PRIVATE,
                 onBookmarkSelected = onBookmarkSelected,
                 onEditBookmarks = onEditBookmarks,
             )
@@ -1050,6 +1128,7 @@ private fun BrowserWorkspace(
 @Composable
 private fun StartPage(
     bookmarks: List<BookmarkUi>,
+    isPrivateBrowsing: Boolean,
     onBookmarkSelected: (String) -> Unit,
     onEditBookmarks: () -> Unit,
 ) {
@@ -1058,7 +1137,7 @@ private fun StartPage(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.12f)),
+                .background(Color.Black.copy(alpha = if (isPrivateBrowsing) 0.5f else 0.12f)),
         )
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
@@ -1076,21 +1155,55 @@ private fun StartPage(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = "喜好項目",
+                        text = if (isPrivateBrowsing) "隱密瀏覽" else "喜好項目",
                         modifier = Modifier.weight(1f),
                         color = Color.White,
                         style = MaterialTheme.typography.titleLarge.copy(fontSize = 26.sp),
                         fontWeight = FontWeight.Bold,
                     )
                     Icon(
-                        painter = painterResource(R.drawable.ic_person_24),
-                        contentDescription = "個人喜好項目",
+                        painter = painterResource(
+                            if (isPrivateBrowsing) R.drawable.ic_lock_24
+                            else R.drawable.ic_person_24,
+                        ),
+                        contentDescription = if (isPrivateBrowsing) "隱密瀏覽已開啟" else "個人喜好項目",
                         modifier = Modifier.size(24.dp),
                         tint = Color.White.copy(alpha = 0.92f),
                     )
                 }
             }
-            if (bookmarks.isEmpty()) {
+            if (isPrivateBrowsing) {
+                item {
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(20.dp),
+                        color = Color.Black.copy(alpha = 0.3f),
+                        border = BorderStroke(0.75.dp, Color.White.copy(alpha = 0.24f)),
+                        shadowElevation = 2.dp,
+                    ) {
+                        Column(modifier = Modifier.padding(18.dp)) {
+                            Text(
+                                text = "獨立的瀏覽資料",
+                                color = Color.White,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Text(
+                                text = "隱密分頁僅保留在記憶體，Cookie 與網站儲存空間和開放瀏覽分離；關閉最後一個隱密分頁後會清除。",
+                                modifier = Modifier.padding(top = 5.dp),
+                                color = Color.White.copy(alpha = 0.76f),
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                            Text(
+                                text = "網站、網路服務商或管理此裝置的人仍可能看到你的活動。",
+                                modifier = Modifier.padding(top = 9.dp),
+                                color = Color.White.copy(alpha = 0.58f),
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
+                    }
+                }
+            } else if (bookmarks.isEmpty()) {
                 item {
                     Surface(
                         modifier = Modifier.fillMaxWidth(),
@@ -1138,36 +1251,42 @@ private fun StartPage(
                     }
                 }
             }
-            item {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 8.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Surface(
-                        modifier = Modifier.clickable(
-                            role = Role.Button,
-                            onClick = onEditBookmarks,
-                        ),
-                        shape = RoundedCornerShape(22.dp),
-                        color = Color.White.copy(alpha = 0.18f),
-                        border = BorderStroke(0.75.dp, Color.White.copy(alpha = 0.28f)),
-                        shadowElevation = 3.dp,
+            if (!isPrivateBrowsing) {
+                item {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 8.dp),
+                        contentAlignment = Alignment.Center,
                     ) {
-                        Text(
-                            text = "編輯",
-                            modifier = Modifier.padding(horizontal = 24.dp, vertical = 10.dp),
-                            color = Color.White,
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.SemiBold,
-                        )
+                        Surface(
+                            modifier = Modifier.clickable(
+                                role = Role.Button,
+                                onClick = onEditBookmarks,
+                            ),
+                            shape = RoundedCornerShape(22.dp),
+                            color = Color.White.copy(alpha = 0.18f),
+                            border = BorderStroke(0.75.dp, Color.White.copy(alpha = 0.28f)),
+                            shadowElevation = 3.dp,
+                        ) {
+                            Text(
+                                text = "編輯",
+                                modifier = Modifier.padding(horizontal = 24.dp, vertical = 10.dp),
+                                color = Color.White,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
                     }
                 }
             }
             item {
                 Text(
-                    text = "在下方搜尋，或向上滑動工具列查看所有分頁。",
+                    text = if (isPrivateBrowsing) {
+                        "在下方搜尋；向上滑動工具列可切回開放瀏覽。"
+                    } else {
+                        "在下方搜尋，或向上滑動工具列查看所有分頁。"
+                    },
                     modifier = Modifier.fillMaxWidth(),
                     color = Color.White.copy(alpha = 0.68f),
                     textAlign = TextAlign.Center,
@@ -1283,6 +1402,7 @@ private fun SafariFavorite(
 @Composable
 private fun BrowserBottomBar(
     state: NovelUiState,
+    privateBrowsing: Boolean,
     onBack: () -> Unit,
     onForward: () -> Unit,
     onBookmarks: () -> Unit,
@@ -1290,12 +1410,14 @@ private fun BrowserBottomBar(
     onNewTab: () -> Unit,
 ) {
     Surface(
-        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
+        color = if (privateBrowsing) Color(0xFF1C1C1E).copy(alpha = 0.97f)
+        else MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
     ) {
         Column {
             HorizontalDivider(
                 thickness = 0.5.dp,
-                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+                color = if (privateBrowsing) Color.White.copy(alpha = 0.12f)
+                else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
             )
             Row(
                 modifier = Modifier
@@ -1308,28 +1430,35 @@ private fun BrowserBottomBar(
                     icon = R.drawable.ic_arrow_back_24,
                     description = "上一頁",
                     enabled = state.canGoBack,
+                    tint = if (privateBrowsing) Color.White else null,
                     onClick = onBack,
                 )
                 BrowserToolbarButton(
                     icon = R.drawable.ic_arrow_forward_24,
                     description = "下一頁",
                     enabled = state.canGoForward,
+                    tint = if (privateBrowsing) Color.White else null,
                     onClick = onForward,
                 )
                 BrowserToolbarButton(
-                    icon = if (state.isCurrentPageBookmarked) {
+                    icon = if (privateBrowsing) {
+                        R.drawable.ic_lock_24
+                    } else if (state.isCurrentPageBookmarked) {
                         R.drawable.ic_bookmark_filled_24
                     } else {
                         R.drawable.ic_bookmark_border_24
                     },
-                    description = "開啟書籤",
+                    description = if (privateBrowsing) "隱密瀏覽不保存書籤" else "開啟書籤",
                     onClick = onBookmarks,
                     accent = state.isCurrentPageBookmarked,
+                    enabled = !privateBrowsing,
+                    tint = if (privateBrowsing) Color.White else null,
                 )
                 TabOverviewButton(
                     count = state.tabs.size,
                     onClick = onTabs,
                     onNewTab = onNewTab,
+                    tint = if (privateBrowsing) Color.White else MaterialTheme.colorScheme.primary,
                 )
             }
         }
@@ -1343,6 +1472,7 @@ private fun BrowserToolbarButton(
     onClick: () -> Unit,
     enabled: Boolean = true,
     accent: Boolean = false,
+    tint: Color? = null,
 ) {
     IconButton(
         onClick = onClick,
@@ -1353,9 +1483,10 @@ private fun BrowserToolbarButton(
             painter = painterResource(icon),
             contentDescription = description,
             tint = when {
-                !enabled -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.32f)
-                accent -> MaterialTheme.colorScheme.primary
-                else -> MaterialTheme.colorScheme.primary
+                !enabled -> tint?.copy(alpha = 0.32f)
+                    ?: MaterialTheme.colorScheme.onSurface.copy(alpha = 0.32f)
+                accent -> tint ?: MaterialTheme.colorScheme.primary
+                else -> tint ?: MaterialTheme.colorScheme.primary
             },
         )
     }
@@ -1367,6 +1498,7 @@ private fun TabOverviewButton(
     count: Int,
     onClick: () -> Unit,
     onNewTab: () -> Unit,
+    tint: Color = MaterialTheme.colorScheme.primary,
 ) {
     Box(
         modifier = Modifier
@@ -1388,12 +1520,12 @@ private fun TabOverviewButton(
             painter = painterResource(R.drawable.ic_tabs_24),
             contentDescription = null,
             modifier = Modifier.size(27.dp),
-            tint = MaterialTheme.colorScheme.primary,
+            tint = tint,
         )
         Text(
             text = count.coerceAtMost(99).toString(),
             modifier = Modifier.padding(start = 3.dp, top = 3.dp),
-            color = MaterialTheme.colorScheme.primary,
+            color = tint,
             fontSize = 8.sp,
             fontWeight = FontWeight.Bold,
         )
@@ -1662,11 +1794,14 @@ private fun SettingPicker(
 private fun SafariTabsOverview(
     tabs: List<BrowserTabUi>,
     activeTabId: String,
+    browsingMode: BrowsingMode,
+    privateBrowsingSupported: Boolean,
     onDismiss: () -> Unit,
     onSelect: (String) -> Unit,
     onClose: (String) -> Unit,
     onNewTab: () -> Unit,
     onOpenBookmarks: () -> Unit,
+    onBrowsingModeSelected: (BrowsingMode) -> Unit,
 ) {
     var searchVisible by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
@@ -1682,6 +1817,15 @@ private fun SafariTabsOverview(
         }
     }
     val chromeColor = Color(0xFF2A2A2C).copy(alpha = 0.94f)
+    val accentColor = if (browsingMode == BrowsingMode.PRIVATE) {
+        Color(0xFFBF5AF2)
+    } else {
+        Color(0xFF0A84FF)
+    }
+
+    LaunchedEffect(browsingMode) {
+        query = ""
+    }
 
     Surface(
         modifier = Modifier.fillMaxSize(),
@@ -1697,13 +1841,26 @@ private fun SafariTabsOverview(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     SafariOverviewCircleButton(
-                        icon = R.drawable.ic_more_24,
-                        description = "更多與書籤",
+                        icon = if (browsingMode == BrowsingMode.PRIVATE) {
+                            R.drawable.ic_lock_24
+                        } else {
+                            R.drawable.ic_more_24
+                        },
+                        description = if (browsingMode == BrowsingMode.PRIVATE) {
+                            "隱密瀏覽不顯示書籤"
+                        } else {
+                            "更多與書籤"
+                        },
                         containerColor = chromeColor,
+                        enabled = browsingMode == BrowsingMode.OPEN,
                         onClick = onOpenBookmarks,
                     )
                     Text(
-                        text = "${tabs.size} 個分頁",
+                        text = if (browsingMode == BrowsingMode.PRIVATE) {
+                            "${tabs.size} 個隱密分頁"
+                        } else {
+                            "${tabs.size} 個分頁"
+                        },
                         color = Color.White.copy(alpha = 0.82f),
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.SemiBold,
@@ -1787,7 +1944,8 @@ private fun SafariTabsOverview(
                         SafariTabCard(
                             tab = tab,
                             selected = tab.id == activeTabId,
-                            canClose = tabs.size > 1,
+                            canClose = tabs.size > 1 || browsingMode == BrowsingMode.PRIVATE,
+                            privateBrowsing = browsingMode == BrowsingMode.PRIVATE,
                             onSelect = { onSelect(tab.id) },
                             onClose = { onClose(tab.id) },
                         )
@@ -1815,26 +1973,17 @@ private fun SafariTabsOverview(
                     border = BorderStroke(0.5.dp, Color.White.copy(alpha = 0.08f)),
                 ) {
                     Row(modifier = Modifier.padding(3.dp)) {
-                        Surface(
-                            shape = RoundedCornerShape(18.dp),
-                            color = Color.White.copy(alpha = 0.16f),
-                        ) {
-                            Text(
-                                text = "分頁",
-                                modifier = Modifier.padding(horizontal = 18.dp, vertical = 9.dp),
-                                color = Color.White,
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                        }
-                        Text(
-                            text = "起始頁",
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(18.dp))
-                                .clickable(role = Role.Button, onClick = onNewTab)
-                                .padding(horizontal = 16.dp, vertical = 9.dp),
-                            color = Color.White.copy(alpha = 0.68f),
-                            style = MaterialTheme.typography.labelLarge,
+                        SafariBrowsingModeSegment(
+                            label = "隱密瀏覽",
+                            selected = browsingMode == BrowsingMode.PRIVATE,
+                            enabled = privateBrowsingSupported,
+                            onClick = { onBrowsingModeSelected(BrowsingMode.PRIVATE) },
+                        )
+                        SafariBrowsingModeSegment(
+                            label = "開放瀏覽",
+                            selected = browsingMode == BrowsingMode.OPEN,
+                            enabled = true,
+                            onClick = { onBrowsingModeSelected(BrowsingMode.OPEN) },
                         )
                     }
                 }
@@ -1842,7 +1991,7 @@ private fun SafariTabsOverview(
                 SafariOverviewCircleButton(
                     icon = R.drawable.ic_done_24,
                     description = "完成",
-                    containerColor = Color(0xFF0A84FF),
+                    containerColor = accentColor,
                     onClick = onDismiss,
                 )
             }
@@ -1855,6 +2004,7 @@ private fun SafariOverviewCircleButton(
     @DrawableRes icon: Int,
     description: String,
     containerColor: Color,
+    enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
     Surface(
@@ -1864,14 +2014,47 @@ private fun SafariOverviewCircleButton(
         border = BorderStroke(0.5.dp, Color.White.copy(alpha = 0.1f)),
         shadowElevation = 4.dp,
     ) {
-        IconButton(onClick = onClick) {
+        IconButton(onClick = onClick, enabled = enabled) {
             Icon(
                 painter = painterResource(icon),
                 contentDescription = description,
                 modifier = Modifier.size(22.dp),
-                tint = Color.White,
+                tint = Color.White.copy(alpha = if (enabled) 1f else 0.42f),
             )
         }
+    }
+}
+
+@Composable
+private fun SafariBrowsingModeSegment(
+    label: String,
+    selected: Boolean,
+    enabled: Boolean,
+    onClick: () -> Unit,
+) {
+    Surface(
+        modifier = Modifier.selectable(
+            selected = selected,
+            enabled = enabled,
+            role = Role.Tab,
+            onClick = onClick,
+        ),
+        shape = RoundedCornerShape(18.dp),
+        color = if (selected) Color.White.copy(alpha = 0.16f) else Color.Transparent,
+    ) {
+        Text(
+            text = label,
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+            color = Color.White.copy(
+                alpha = when {
+                    !enabled -> 0.32f
+                    selected -> 1f
+                    else -> 0.68f
+                },
+            ),
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+        )
     }
 }
 
@@ -1880,6 +2063,7 @@ private fun SafariTabCard(
     tab: BrowserTabUi,
     selected: Boolean,
     canClose: Boolean,
+    privateBrowsing: Boolean,
     onSelect: () -> Unit,
     onClose: () -> Unit,
 ) {
@@ -1897,7 +2081,11 @@ private fun SafariTabCard(
                 .aspectRatio(0.66f)
                 .border(
                     width = if (selected) 2.dp else 0.75.dp,
-                    color = if (selected) Color(0xFF0A84FF) else Color.White.copy(alpha = 0.18f),
+                    color = if (selected) {
+                        if (privateBrowsing) Color(0xFFBF5AF2) else Color(0xFF0A84FF)
+                    } else {
+                        Color.White.copy(alpha = 0.18f)
+                    },
                     shape = shape,
                 ),
             shape = shape,
@@ -1908,7 +2096,7 @@ private fun SafariTabCard(
                 if (tab.url.isBlank()) {
                     SafariWallpaper(modifier = Modifier.fillMaxSize())
                     Text(
-                        text = "喜好項目",
+                        text = if (privateBrowsing) "隱密瀏覽" else "喜好項目",
                         modifier = Modifier.padding(start = 12.dp, top = 14.dp),
                         color = Color.White,
                         style = MaterialTheme.typography.labelMedium,
@@ -2140,5 +2328,6 @@ private data class BrowserBinding(
     val tabId: String,
     val instance: Int,
     val view: SecureNovelWebView,
+    val profileName: String? = null,
     val restoredRequestId: Long? = null,
 )

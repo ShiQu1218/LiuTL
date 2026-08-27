@@ -5,6 +5,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Message
+import android.view.View
 import android.webkit.CookieManager
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
@@ -14,6 +15,8 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
 
 data class WebViewCallbacks(
     val onPageStarted: (String) -> Unit,
@@ -28,13 +31,28 @@ data class WebViewCallbacks(
 )
 
 @SuppressLint("SetJavaScriptEnabled", "ViewConstructor")
+@Suppress("DEPRECATION")
 class SecureNovelWebView(
     context: Context,
     private val gateway: WebPageGateway,
     private val callbacks: WebViewCallbacks,
+    private val profileName: String? = null,
 ) : WebView(context) {
+    private val profileCookieManager: CookieManager
+    private val isPrivateBrowsing = profileName != null
 
     init {
+        if (profileName != null) {
+            require(WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
+                "目前系統 WebView 不支援獨立隱密瀏覽資料設定檔"
+            }
+            WebViewCompat.setProfile(this, profileName)
+        }
+        profileCookieManager = if (profileName != null) {
+            WebViewCompat.getProfile(this).cookieManager
+        } else {
+            CookieManager.getInstance()
+        }
         settings.apply {
             javaScriptEnabled = true
             domStorageEnabled = true
@@ -43,13 +61,21 @@ class SecureNovelWebView(
             javaScriptCanOpenWindowsAutomatically = false
             setSupportMultipleWindows(true)
             mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-            cacheMode = WebSettings.LOAD_DEFAULT
+            cacheMode = if (isPrivateBrowsing) {
+                WebSettings.LOAD_NO_CACHE
+            } else {
+                WebSettings.LOAD_DEFAULT
+            }
+            saveFormData = !isPrivateBrowsing
             safeBrowsingEnabled = true
             mediaPlaybackRequiresUserGesture = true
         }
-        CookieManager.getInstance().apply {
+        if (isPrivateBrowsing) {
+            importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
+        }
+        profileCookieManager.apply {
             setAcceptCookie(true)
-            setAcceptThirdPartyCookies(this@SecureNovelWebView, true)
+            setAcceptThirdPartyCookies(this@SecureNovelWebView, !isPrivateBrowsing)
         }
         removeJavascriptInterface("searchBoxJavaBridge_")
         removeJavascriptInterface("accessibility")
@@ -72,11 +98,22 @@ class SecureNovelWebView(
             ): Boolean {
                 if (!isUserGesture || resultMsg == null) return false
                 val transport = resultMsg.obj as? WebView.WebViewTransport ?: return false
-                val popup = WebView(context).apply {
+                val popup = WebView(context)
+                profileName?.let { WebViewCompat.setProfile(popup, it) }
+                popup.apply {
                     settings.javaScriptEnabled = true
                     settings.domStorageEnabled = true
+                    settings.cacheMode = if (isPrivateBrowsing) {
+                        WebSettings.LOAD_NO_CACHE
+                    } else {
+                        WebSettings.LOAD_DEFAULT
+                    }
+                    settings.saveFormData = !isPrivateBrowsing
+                    if (isPrivateBrowsing) {
+                        importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
+                    }
                 }
-                CookieManager.getInstance().setAcceptThirdPartyCookies(popup, true)
+                profileCookieManager.setAcceptThirdPartyCookies(popup, !isPrivateBrowsing)
                 var forwarded = false
                 fun forward(url: String): Boolean {
                     if (forwarded) return true
@@ -151,7 +188,7 @@ class SecureNovelWebView(
 
             override fun onPageFinished(view: WebView, url: String) {
                 gateway.markNavigation(view, url)
-                CookieManager.getInstance().flush()
+                if (!isPrivateBrowsing) profileCookieManager.flush()
                 callbacks.onPageFinished(url, view.title.orEmpty())
                 notifyNavigationState()
             }
@@ -203,7 +240,13 @@ class SecureNovelWebView(
 
     fun dispose() {
         gateway.detach(this)
-        CookieManager.getInstance().flush()
+        if (isPrivateBrowsing) {
+            clearHistory()
+            clearFormData()
+            clearCache(true)
+        } else {
+            profileCookieManager.flush()
+        }
         stopLoading()
         webChromeClient = null
         removeAllViews()

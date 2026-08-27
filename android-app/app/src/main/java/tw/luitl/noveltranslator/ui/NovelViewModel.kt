@@ -16,9 +16,14 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import tw.luitl.noveltranslator.NovelTranslatorApplication
 import tw.luitl.noveltranslator.browser.Bookmark
+import tw.luitl.noveltranslator.browser.BrowsingMode
 import tw.luitl.noveltranslator.browser.BrowserRepository
 import tw.luitl.noveltranslator.browser.BrowserSession
 import tw.luitl.noveltranslator.browser.BrowserTab
+import tw.luitl.noveltranslator.browser.DEFAULT_TAB_TITLE
+import tw.luitl.noveltranslator.browser.PrivateBrowserSession
+import tw.luitl.noveltranslator.browser.PrivateBrowserSessionController
+import tw.luitl.noveltranslator.browser.defaultBrowserSession
 import tw.luitl.noveltranslator.settings.AppSettings
 import tw.luitl.noveltranslator.settings.DEFAULT_SERVER_BASE_URL
 import tw.luitl.noveltranslator.settings.SettingsRepository
@@ -28,7 +33,9 @@ import tw.luitl.noveltranslator.translation.TranslationEngine
 import tw.luitl.noveltranslator.translation.TranslationOptions
 import tw.luitl.noveltranslator.translation.TranslationProvider
 import tw.luitl.noveltranslator.web.WebPageGateway
+import tw.luitl.noveltranslator.web.PRIVATE_PROFILE_PREFIX
 import tw.luitl.noveltranslator.web.browserInputToUrl
+import java.util.UUID
 
 typealias TranslationDisplayMode =
     tw.luitl.noveltranslator.translation.TranslationDisplayMode
@@ -49,6 +56,11 @@ data class BookmarkUi(
     val id: String,
     val title: String,
     val url: String,
+)
+
+data class PrivateProfileClearRequest(
+    val id: Long,
+    val profileName: String,
 )
 
 data class NovelUiState(
@@ -72,6 +84,9 @@ data class NovelUiState(
     val displayMode: TranslationDisplayMode = TranslationDisplayMode.BILINGUAL,
     val tabs: List<BrowserTabUi> = emptyList(),
     val activeTabId: String = "",
+    val browsingMode: BrowsingMode = BrowsingMode.OPEN,
+    val webViewProfileName: String? = null,
+    val privateProfileClearRequest: PrivateProfileClearRequest? = null,
     val bookmarks: List<BookmarkUi> = emptyList(),
     val isCurrentPageBookmarked: Boolean = false,
     val navigationRequest: BrowserNavigationRequest? = null,
@@ -117,7 +132,10 @@ class NovelViewModel(
     private var pageEpoch: Long = 0
     private var navigationSequence: Long = 0
     private var currentSettings = AppSettings()
-    private var currentSession = BrowserSession()
+    private var openSession = defaultBrowserSession()
+    private val privateSessionController = PrivateBrowserSessionController()
+    private var privateProfileName: String? = null
+    private var privateProfileClearSequence = 0L
     private var settingsLoaded = false
     private val browserViewStates = linkedMapOf<String, Bundle>()
     private val discardedBrowserTabs = mutableSetOf<String>()
@@ -452,17 +470,70 @@ class NovelViewModel(
     }
 
     fun onNewTab() {
-        launchBrowserMutation { browserRepository.createTab() }
+        if (_uiState.value.browsingMode == BrowsingMode.PRIVATE) {
+            applyPrivateSession(privateSessionController.createTab())
+        } else {
+            launchBrowserMutation { browserRepository.createTab() }
+        }
     }
 
     fun onTabSelected(tabId: String) {
         if (tabId == _uiState.value.activeTabId) return
-        launchBrowserMutation { browserRepository.switchTab(tabId) }
+        if (_uiState.value.browsingMode == BrowsingMode.PRIVATE) {
+            applyPrivateSession(privateSessionController.switchTab(tabId))
+        } else {
+            launchBrowserMutation { browserRepository.switchTab(tabId) }
+        }
     }
 
     fun onTabClosed(tabId: String) {
         discardBrowserState(tabId)
-        launchBrowserMutation { browserRepository.closeTab(tabId) }
+        if (_uiState.value.browsingMode == BrowsingMode.PRIVATE) {
+            val session = privateSessionController.closeTab(tabId)
+            if (session.tabs.isEmpty()) {
+                val profileToClear = privateProfileName
+                privateProfileName = null
+                showOpenSession()
+                if (profileToClear != null) {
+                    _uiState.update {
+                        it.copy(
+                            privateProfileClearRequest = PrivateProfileClearRequest(
+                                id = ++privateProfileClearSequence,
+                                profileName = profileToClear,
+                            ),
+                        )
+                    }
+                }
+            } else {
+                applyPrivateSession(session)
+            }
+        } else {
+            launchBrowserMutation { browserRepository.closeTab(tabId) }
+        }
+    }
+
+    fun onBrowsingModeSelected(mode: BrowsingMode) {
+        if (mode == _uiState.value.browsingMode) return
+        when (mode) {
+            BrowsingMode.PRIVATE -> {
+                if (privateProfileName == null) {
+                    privateProfileName = PRIVATE_PROFILE_PREFIX + UUID.randomUUID()
+                }
+                showPrivateSession(privateSessionController.ensureTab())
+            }
+
+            BrowsingMode.OPEN -> showOpenSession()
+        }
+    }
+
+    fun onPrivateProfileCleared(requestId: Long) {
+        _uiState.update { state ->
+            if (state.privateProfileClearRequest?.id == requestId) {
+                state.copy(privateProfileClearRequest = null)
+            } else {
+                state
+            }
+        }
     }
 
     fun restoreBrowserState(tabId: String): Bundle? =
@@ -485,6 +556,10 @@ class NovelViewModel(
 
     fun onBookmarkToggle() {
         val state = _uiState.value
+        if (state.browsingMode == BrowsingMode.PRIVATE) {
+            showError(IllegalStateException("隱密瀏覽不會保存書籤或瀏覽紀錄"))
+            return
+        }
         if (state.currentUrl.isBlank()) return
         launchBrowserMutation {
             browserRepository.toggleBookmark(state.pageTitle, state.currentUrl)
@@ -492,7 +567,8 @@ class NovelViewModel(
     }
 
     fun onBookmarkSelected(bookmarkId: String) {
-        val bookmark = currentSession.bookmarks.firstOrNull { it.id == bookmarkId } ?: return
+        if (_uiState.value.browsingMode == BrowsingMode.PRIVATE) return
+        val bookmark = openSession.bookmarks.firstOrNull { it.id == bookmarkId } ?: return
         requestNavigation(_uiState.value.activeTabId, bookmark.url)
     }
 
@@ -564,9 +640,7 @@ class NovelViewModel(
             )
         }
         if (tabId.isNotBlank()) {
-            launchBrowserMutation {
-                browserRepository.updateTab(tabId, title, url)
-            }
+            updateActiveTabMetadata(tabId, title, url)
         }
     }
 
@@ -580,15 +654,17 @@ class NovelViewModel(
                 pageTitle = cleanTitle,
                 isPageLoading = false,
                 pageProgress = 100,
-                isCurrentPageBookmarked =
-                currentSession.bookmarks.any { bookmark -> bookmark.url == url },
-                statusMessage = "網頁已載入；正在檢查翻譯快取",
+                isCurrentPageBookmarked = state.browsingMode == BrowsingMode.OPEN &&
+                    openSession.bookmarks.any { bookmark -> bookmark.url == url },
+                statusMessage = if (state.browsingMode == BrowsingMode.PRIVATE) {
+                    "隱密瀏覽中；此分頁不會寫入瀏覽工作階段或翻譯快取"
+                } else {
+                    "網頁已載入；正在檢查翻譯快取"
+                },
             )
         }
         if (tabId.isNotBlank()) {
-            launchBrowserMutation {
-                browserRepository.updateTab(tabId, cleanTitle, url)
-            }
+            updateActiveTabMetadata(tabId, cleanTitle, url)
         }
         viewModelScope.launch { pageGateway.applyDisplayMode(_uiState.value.displayMode) }
         scheduleCacheRestore(pageEpoch)
@@ -599,9 +675,7 @@ class NovelViewModel(
         val state = _uiState.value
         _uiState.update { it.copy(pageTitle = title) }
         if (state.currentUrl.isNotBlank()) {
-            launchBrowserMutation {
-                browserRepository.updateTab(tabId, title, state.currentUrl)
-            }
+            updateActiveTabMetadata(tabId, title, state.currentUrl)
         }
     }
 
@@ -620,14 +694,11 @@ class NovelViewModel(
                 totalInRun = 0,
                 statusMessage = if (isReload) "網頁已重新載入" else "網頁內容已切換",
                 errorMessage = null,
-                isCurrentPageBookmarked = currentSession.bookmarks.any { bookmark ->
-                    bookmark.url == url
-                },
+                isCurrentPageBookmarked = it.browsingMode == BrowsingMode.OPEN &&
+                    openSession.bookmarks.any { bookmark -> bookmark.url == url },
             )
         }
-        launchBrowserMutation {
-            browserRepository.updateTab(tabId, state.pageTitle, url)
-        }
+        updateActiveTabMetadata(tabId, state.pageTitle, url)
         viewModelScope.launch {
             pageGateway.clearTranslations()
             pageGateway.applyDisplayMode(_uiState.value.displayMode)
@@ -661,7 +732,11 @@ class NovelViewModel(
                 urlInput = url,
                 isPageLoading = false,
                 pageProgress = 100,
-                statusMessage = "頁面已還原；正在檢查翻譯快取",
+                statusMessage = if (it.browsingMode == BrowsingMode.PRIVATE) {
+                    "隱密頁面已在記憶體中還原"
+                } else {
+                    "頁面已還原；正在檢查翻譯快取"
+                },
                 errorMessage = null,
             )
         }
@@ -672,7 +747,11 @@ class NovelViewModel(
     }
 
     private fun scheduleCacheRestore(epoch: Long) {
-        if (_uiState.value.isClearingCache) return
+        if (_uiState.value.isClearingCache ||
+            _uiState.value.browsingMode == BrowsingMode.PRIVATE
+        ) {
+            return
+        }
         pageReadyWork?.cancel()
         pageReadyWork = viewModelScope.launch {
             delay(300)
@@ -699,6 +778,14 @@ class NovelViewModel(
     fun onTranslateClicked() {
         val state = _uiState.value
         if (state.isClearingCache) return
+        if (state.browsingMode == BrowsingMode.PRIVATE) {
+            showError(
+                IllegalStateException(
+                    "隱密瀏覽不會傳送或保存頁面內容；請切換至開放瀏覽後再翻譯",
+                ),
+            )
+            return
+        }
         if (state.currentUrl.isBlank()) {
             showError(IllegalStateException("請先開啟要翻譯的網頁"))
             return
@@ -721,7 +808,12 @@ class NovelViewModel(
     }
 
     fun onWebViewScrolled(tabId: String, instance: Int) {
-        if (!isActiveBrowser(tabId, instance) || _uiState.value.isClearingCache) return
+        if (!isActiveBrowser(tabId, instance) ||
+            _uiState.value.isClearingCache ||
+            _uiState.value.browsingMode == BrowsingMode.PRIVATE
+        ) {
+            return
+        }
         scrollDebounce?.cancel()
         val epoch = pageEpoch
         scrollDebounce = viewModelScope.launch {
@@ -772,7 +864,11 @@ class NovelViewModel(
     fun reportInputError(error: Throwable) = showError(error)
 
     private suspend fun process(request: WorkRequest) {
-        if (request.pageEpoch != pageEpoch || !settingsLoaded || _uiState.value.isClearingCache) {
+        if (request.pageEpoch != pageEpoch ||
+            !settingsLoaded ||
+            _uiState.value.isClearingCache ||
+            _uiState.value.browsingMode == BrowsingMode.PRIVATE
+        ) {
             return
         }
         val snapshot = pageGateway.snapshot()
@@ -900,15 +996,119 @@ class NovelViewModel(
         return pageGateway.applyDisplayMode(_uiState.value.displayMode)
     }
 
+    private fun updateActiveTabMetadata(tabId: String, title: String, url: String) {
+        if (_uiState.value.browsingMode == BrowsingMode.PRIVATE) {
+            val session = privateSessionController.updateTab(tabId, title, url)
+            _uiState.update { state ->
+                if (state.browsingMode == BrowsingMode.PRIVATE) {
+                    state.copy(tabs = session.tabs.map { it.toUi() })
+                } else {
+                    state
+                }
+            }
+        } else {
+            launchBrowserMutation { browserRepository.updateTab(tabId, title, url) }
+        }
+    }
+
+    private fun applyPrivateSession(session: PrivateBrowserSession) {
+        if (_uiState.value.browsingMode != BrowsingMode.PRIVATE) return
+        val active = session.activeTab ?: return
+        if (_uiState.value.activeTabId == active.id) {
+            _uiState.update { it.copy(tabs = session.tabs.map { tab -> tab.toUi() }) }
+        } else {
+            activateSession(
+                mode = BrowsingMode.PRIVATE,
+                tabs = session.tabs,
+                active = active,
+                bookmarks = emptyList(),
+            )
+        }
+    }
+
+    private fun showPrivateSession(session: PrivateBrowserSession) {
+        val active = session.activeTab ?: return
+        activateSession(
+            mode = BrowsingMode.PRIVATE,
+            tabs = session.tabs,
+            active = active,
+            bookmarks = emptyList(),
+        )
+    }
+
+    private fun showOpenSession() {
+        val active = openSession.activeTab ?: return
+        activateSession(
+            mode = BrowsingMode.OPEN,
+            tabs = openSession.tabs,
+            active = active,
+            bookmarks = openSession.bookmarks,
+        )
+    }
+
+    private fun activateSession(
+        mode: BrowsingMode,
+        tabs: List<BrowserTab>,
+        active: BrowserTab,
+        bookmarks: List<Bookmark>,
+    ) {
+        cancelPageWork()
+        val navigation = active.url.takeIf(String::isNotBlank)?.let { url ->
+            BrowserNavigationRequest(
+                id = ++navigationSequence,
+                tabId = active.id,
+                url = url,
+            )
+        }
+        _uiState.update { state ->
+            state.copy(
+                browsingMode = mode,
+                webViewProfileName = if (mode == BrowsingMode.PRIVATE) {
+                    privateProfileName
+                } else {
+                    null
+                },
+                tabs = tabs.map { it.toUi() },
+                activeTabId = active.id,
+                bookmarks = if (mode == BrowsingMode.OPEN) {
+                    bookmarks.map { it.toUi() }
+                } else {
+                    emptyList()
+                },
+                currentUrl = active.url,
+                urlInput = active.url,
+                pageTitle = active.title.ifBlank { DEFAULT_TAB_TITLE },
+                isCurrentPageBookmarked = mode == BrowsingMode.OPEN &&
+                    bookmarks.any { bookmark -> bookmark.url == active.url },
+                navigationRequest = navigation,
+                canGoBack = false,
+                canGoForward = false,
+                isPageLoading = false,
+                translationEnabled = false,
+                isTranslating = false,
+                completedInRun = 0,
+                totalInRun = 0,
+                browserInstance = state.browserInstance + 1,
+                statusMessage = if (mode == BrowsingMode.PRIVATE) {
+                    "隱密瀏覽：分頁、Cookie 與網站儲存空間和開放瀏覽分離"
+                } else if (active.url.isBlank()) {
+                    "輸入網址或搜尋文字"
+                } else {
+                    "已切換至開放瀏覽"
+                },
+                errorMessage = null,
+            )
+        }
+    }
+
     private fun applyBrowserSession(session: BrowserSession) {
-        val previousActiveId = currentSession.activeTabId
+        val previousActiveId = openSession.activeTabId
         val activeChanged = previousActiveId != session.activeTabId
-        currentSession = session
+        openSession = session
+        if (_uiState.value.browsingMode == BrowsingMode.PRIVATE) return
         val active = session.activeTab
 
-        if (activeChanged) {
-            cancelPageWork()
-        }
+        if (activeChanged) cancelPageWork()
 
         val navigation = if (activeChanged && !active?.url.isNullOrBlank()) {
             BrowserNavigationRequest(
@@ -926,7 +1126,7 @@ class NovelViewModel(
                 bookmarks = session.bookmarks.map { it.toUi() },
                 currentUrl = if (activeChanged) active?.url.orEmpty() else state.currentUrl,
                 urlInput = if (activeChanged) active?.url.orEmpty() else state.urlInput,
-                pageTitle = if (activeChanged) active?.title.orEmpty().ifBlank { "新分頁" }
+                pageTitle = if (activeChanged) active?.title.orEmpty().ifBlank { DEFAULT_TAB_TITLE }
                 else state.pageTitle,
                 isCurrentPageBookmarked = session.bookmarks.any { bookmark ->
                     bookmark.url == (if (activeChanged) active?.url.orEmpty() else state.currentUrl)
