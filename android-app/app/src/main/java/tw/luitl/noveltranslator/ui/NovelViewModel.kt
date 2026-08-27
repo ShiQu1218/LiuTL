@@ -28,7 +28,6 @@ import tw.luitl.noveltranslator.settings.AppSettings
 import tw.luitl.noveltranslator.settings.DEFAULT_SERVER_BASE_URL
 import tw.luitl.noveltranslator.settings.SettingsRepository
 import tw.luitl.noveltranslator.settings.TranslationDisplayPreference
-import tw.luitl.noveltranslator.settings.apiCredential
 import tw.luitl.noveltranslator.translation.TranslationEngine
 import tw.luitl.noveltranslator.translation.TranslationOptions
 import tw.luitl.noveltranslator.translation.TranslationProvider
@@ -70,9 +69,9 @@ data class NovelUiState(
     val serverBaseUrl: String = DEFAULT_SERVER_BASE_URL,
     val apiToken: String = "",
     val translationProvider: TranslationProvider = AppSettings().translationProvider,
-    val geminiApiKey: String = "",
-    val openAiApiKey: String = "",
-    val grokApiKey: String = "",
+    /** Kept only in memory until the translation server confirms encrypted storage. */
+    val providerApiKeyDraft: String = "",
+    val configuredCloudProviders: Set<TranslationProvider> = emptySet(),
     val modelName: String = AppSettings().translationModel,
     val sourceLanguage: String = AppSettings().sourceLanguage,
     val targetLanguage: String = AppSettings().targetLanguage,
@@ -106,14 +105,6 @@ data class NovelUiState(
     val isClearingCache: Boolean = false,
 )
 
-fun NovelUiState.apiKeyFor(provider: TranslationProvider = translationProvider): String =
-    when (provider) {
-        TranslationProvider.LOCAL_SERVER -> apiToken
-        TranslationProvider.GEMINI -> geminiApiKey
-        TranslationProvider.OPENAI -> openAiApiKey
-        TranslationProvider.GROK -> grokApiKey
-    }
-
 class NovelViewModel(
     private val settingsRepository: SettingsRepository,
     private val browserRepository: BrowserRepository,
@@ -128,7 +119,7 @@ class NovelViewModel(
     private var scrollDebounce: Job? = null
     private var pageReadyWork: Job? = null
     private var modelCatalogJob: Job? = null
-    private var apiKeyModelRefreshJob: Job? = null
+    private var credentialStatusJob: Job? = null
     private var pageEpoch: Long = 0
     private var navigationSequence: Long = 0
     private var currentSettings = AppSettings()
@@ -151,9 +142,6 @@ class NovelViewModel(
                         serverBaseUrl = settings.serverBaseUrl,
                         apiToken = settings.apiToken,
                         translationProvider = settings.translationProvider,
-                        geminiApiKey = settings.geminiApiKey,
-                        openAiApiKey = settings.openAiApiKey,
-                        grokApiKey = settings.grokApiKey,
                         modelName = settings.translationModel,
                         sourceLanguage = settings.sourceLanguage,
                         targetLanguage = settings.targetLanguage,
@@ -202,9 +190,11 @@ class NovelViewModel(
     }
 
     fun onServerBaseUrlChanged(value: String) {
+        credentialStatusJob?.cancel()
         _uiState.update {
             it.copy(
                 serverBaseUrl = value,
+                configuredCloudProviders = emptySet(),
                 errorMessage = null,
                 translationSettingsError = null,
             )
@@ -212,32 +202,28 @@ class NovelViewModel(
     }
 
     fun onApiTokenChanged(value: String) {
+        credentialStatusJob?.cancel()
         _uiState.update {
-            it.copy(apiToken = value, errorMessage = null, translationSettingsError = null)
+            it.copy(
+                apiToken = value,
+                configuredCloudProviders = emptySet(),
+                errorMessage = null,
+                translationSettingsError = null,
+            )
         }
     }
 
-    fun onDirectApiKeyChanged(value: String) {
+    fun onProviderApiKeyChanged(value: String) {
         _uiState.update { state ->
-            when (state.translationProvider) {
-                TranslationProvider.LOCAL_SERVER -> state
-                TranslationProvider.GEMINI -> state.copy(geminiApiKey = value)
-                TranslationProvider.OPENAI -> state.copy(openAiApiKey = value)
-                TranslationProvider.GROK -> state.copy(grokApiKey = value)
-            }.copy(errorMessage = null, translationSettingsError = null)
-        }
-        apiKeyModelRefreshJob?.cancel()
-        val provider = _uiState.value.translationProvider
-        if (provider.usesDirectApi && value.trim().length >= 10) {
-            apiKeyModelRefreshJob = viewModelScope.launch {
-                delay(700)
-                loadModelCatalog(provider)
-            }
+            state.copy(
+                providerApiKeyDraft = value,
+                errorMessage = null,
+                translationSettingsError = null,
+            )
         }
     }
 
     fun onTranslationProviderChanged(provider: TranslationProvider) {
-        apiKeyModelRefreshJob?.cancel()
         _uiState.update { state ->
             val model = if (state.translationProvider == provider) {
                 state.modelName
@@ -248,11 +234,13 @@ class NovelViewModel(
                 translationProvider = provider,
                 modelName = model,
                 availableModels = (provider.builtInModels + model).distinct(),
+                providerApiKeyDraft = "",
                 isModelListLoading = false,
                 errorMessage = null,
                 translationSettingsError = null,
             )
         }
+        loadProviderCredentialStatuses()
         loadModelCatalog(provider)
     }
 
@@ -294,6 +282,7 @@ class NovelViewModel(
     }
 
     fun onTranslationSettingsOpened() {
+        loadProviderCredentialStatuses()
         loadModelCatalog(_uiState.value.translationProvider)
     }
 
@@ -301,8 +290,8 @@ class NovelViewModel(
         modelCatalogJob?.cancel()
         val snapshot = _uiState.value
         if (snapshot.translationProvider != provider) return
-        val apiKey = snapshot.apiKeyFor(provider)
-        val shouldLoad = provider == TranslationProvider.LOCAL_SERVER || apiKey.isNotBlank()
+        val shouldLoad =
+            provider == TranslationProvider.LOCAL_SERVER || snapshot.apiToken.isNotBlank()
         _uiState.update { state ->
             if (state.translationProvider != provider) {
                 state
@@ -323,7 +312,7 @@ class NovelViewModel(
                 translationEngine.fetchModelCatalog(
                     provider = provider,
                     baseUrl = snapshot.serverBaseUrl,
-                    apiKey = apiKey,
+                    apiToken = snapshot.apiToken,
                 )
             }.onSuccess { catalog ->
                 _uiState.update { state ->
@@ -358,9 +347,44 @@ class NovelViewModel(
         }
     }
 
+    private fun loadProviderCredentialStatuses() {
+        credentialStatusJob?.cancel()
+        val snapshot = _uiState.value
+        if (snapshot.apiToken.isBlank()) return
+        credentialStatusJob = viewModelScope.launch {
+            runCatching {
+                val configuredProviders = mutableSetOf<TranslationProvider>()
+                for (provider in TranslationProvider.entries) {
+                    if (provider.usesCloudProvider &&
+                        translationEngine.isProviderCredentialConfigured(
+                            provider = provider,
+                            baseUrl = snapshot.serverBaseUrl,
+                            apiToken = snapshot.apiToken,
+                        )
+                    ) {
+                        configuredProviders += provider
+                    }
+                }
+                configuredProviders.toSet()
+            }.onSuccess { configuredProviders ->
+                _uiState.update { state ->
+                    state.copy(configuredCloudProviders = configuredProviders)
+                }
+            }.onFailure { error ->
+                if (error is CancellationException) return@onFailure
+                _uiState.update { state ->
+                    state.copy(
+                        translationSettingsError =
+                            error.message ?: "讀取雲端 API 金鑰狀態失敗",
+                    )
+                }
+            }
+        }
+    }
+
     fun onTranslationSettingsDismissed() {
-        apiKeyModelRefreshJob?.cancel()
         modelCatalogJob?.cancel()
+        credentialStatusJob?.cancel()
         val settings = currentSettings
         val mode = settings.displayMode.toDisplayMode()
         _uiState.update {
@@ -368,9 +392,7 @@ class NovelViewModel(
                 serverBaseUrl = settings.serverBaseUrl,
                 apiToken = settings.apiToken,
                 translationProvider = settings.translationProvider,
-                geminiApiKey = settings.geminiApiKey,
-                openAiApiKey = settings.openAiApiKey,
-                grokApiKey = settings.grokApiKey,
+                providerApiKeyDraft = "",
                 modelName = settings.translationModel,
                 availableModels = (
                     settings.translationProvider.builtInModels + settings.translationModel
@@ -390,8 +412,8 @@ class NovelViewModel(
     }
 
     fun saveSettings() {
-        apiKeyModelRefreshJob?.cancel()
         modelCatalogJob?.cancel()
+        credentialStatusJob?.cancel()
         val draft = _uiState.value
         val previousSettings = currentSettings
         _uiState.update {
@@ -399,20 +421,39 @@ class NovelViewModel(
         }
         viewModelScope.launch {
             runCatching {
-                settingsRepository.save(
+                val normalized = settingsRepository.normalize(
                     AppSettings(
                         serverBaseUrl = draft.serverBaseUrl,
                         apiToken = draft.apiToken,
                         translationProvider = draft.translationProvider,
-                        geminiApiKey = draft.geminiApiKey,
-                        openAiApiKey = draft.openAiApiKey,
-                        grokApiKey = draft.grokApiKey,
                         translationModel = draft.modelName,
                         sourceLanguage = draft.sourceLanguage,
                         targetLanguage = draft.targetLanguage,
                         displayMode = draft.displayMode.toPreference(),
                     ),
                 )
+                if (normalized.translationProvider.usesCloudProvider) {
+                    val apiKey = draft.providerApiKeyDraft.trim()
+                    if (apiKey.isNotEmpty()) {
+                        translationEngine.saveProviderCredential(
+                            provider = normalized.translationProvider,
+                            baseUrl = normalized.serverBaseUrl,
+                            apiToken = normalized.apiToken,
+                            apiKey = apiKey,
+                        )
+                    } else {
+                        require(
+                            translationEngine.isProviderCredentialConfigured(
+                                provider = normalized.translationProvider,
+                                baseUrl = normalized.serverBaseUrl,
+                                apiToken = normalized.apiToken,
+                            ),
+                        ) {
+                            "請輸入 ${normalized.translationProvider.wireName} API 金鑰"
+                        }
+                    }
+                }
+                settingsRepository.save(normalized)
             }.onSuccess { saved ->
                 val translationIdentityChanged =
                     previousSettings.translationProvider != saved.translationProvider ||
@@ -427,9 +468,7 @@ class NovelViewModel(
                         serverBaseUrl = saved.serverBaseUrl,
                         apiToken = saved.apiToken,
                         translationProvider = saved.translationProvider,
-                        geminiApiKey = saved.geminiApiKey,
-                        openAiApiKey = saved.openAiApiKey,
-                        grokApiKey = saved.grokApiKey,
+                        providerApiKeyDraft = "",
                         modelName = saved.translationModel,
                         availableModels = (
                             saved.translationProvider.builtInModels + saved.translationModel
@@ -456,6 +495,10 @@ class NovelViewModel(
                         pageGateway.clearTranslations()
                         pageGateway.applyDisplayMode(_uiState.value.displayMode)
                     }
+                }
+                if (saved.translationProvider.usesCloudProvider) {
+                    loadProviderCredentialStatuses()
+                    loadModelCatalog(saved.translationProvider)
                 }
             }.onFailure { error ->
                 _uiState.update {
@@ -897,6 +940,7 @@ class NovelViewModel(
                     val result = translationEngine.restoreCached(
                         snapshot = snapshot,
                         baseUrl = settings.serverBaseUrl,
+                        apiToken = settings.apiToken,
                         options = options,
                     ) { translations ->
                         renderForCurrentPage(request, snapshot, translations)
@@ -932,7 +976,7 @@ class NovelViewModel(
                     val result = translationEngine.translateViewport(
                         snapshot = snapshot,
                         baseUrl = settings.serverBaseUrl,
-                        apiToken = settings.apiCredential(),
+                        apiToken = settings.apiToken,
                         options = options,
                         render = { translations ->
                             renderForCurrentPage(request, snapshot, translations)

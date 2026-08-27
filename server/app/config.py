@@ -37,6 +37,9 @@ class Settings(BaseSettings):
 
     sqlite_path: Path = Path("data/translations.db")
     api_bearer_token: str | None = None
+    credential_encryption_key: str | None = None
+    cloud_api_timeout_seconds: float = Field(default=180.0, gt=0, le=600)
+    cloud_models_timeout_seconds: float = Field(default=15.0, gt=0, le=60)
 
     max_batch_items: int = Field(default=50, ge=1, le=200)
     max_item_chars: int = Field(default=12_000, ge=1, le=1_000_000)
@@ -72,3 +75,8 @@ class Settings(BaseSettings):
     def configured_lm_studio_api_key(self) -> str | None:
         token = (self.lm_studio_api_key or "").strip()
         return token or None
+
+    @property
+    def configured_credential_encryption_key(self) -> str | None:
+        key = (self.credential_encryption_key or "").strip()
+        return key or None

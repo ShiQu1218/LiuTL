@@ -110,7 +110,6 @@ import tw.luitl.noveltranslator.ui.NovelTranslatorTheme
 import tw.luitl.noveltranslator.ui.NovelUiState
 import tw.luitl.noveltranslator.ui.NovelViewModel
 import tw.luitl.noveltranslator.ui.TranslationDisplayMode
-import tw.luitl.noveltranslator.ui.apiKeyFor
 import tw.luitl.noveltranslator.translation.TranslationProvider
 import tw.luitl.noveltranslator.web.SecureNovelWebView
 import tw.luitl.noveltranslator.web.PrivateBrowsingProfile
@@ -384,7 +383,7 @@ private fun BrowserScreen(
             onDisplayModeChanged = viewModel::onDisplayModeChanged,
             onServerUrlChanged = viewModel::onServerBaseUrlChanged,
             onTokenChanged = viewModel::onApiTokenChanged,
-            onDirectApiKeyChanged = viewModel::onDirectApiKeyChanged,
+            onProviderApiKeyChanged = viewModel::onProviderApiKeyChanged,
             onSave = {
                 viewModel.saveSettings()
             },
@@ -1544,12 +1543,16 @@ private fun TranslationSettingsSheet(
     onDisplayModeChanged: (TranslationDisplayMode) -> Unit,
     onServerUrlChanged: (String) -> Unit,
     onTokenChanged: (String) -> Unit,
-    onDirectApiKeyChanged: (String) -> Unit,
+    onProviderApiKeyChanged: (String) -> Unit,
     onSave: () -> Unit,
     onRequestClearCache: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var connectionExpanded by remember { mutableStateOf(state.serverBaseUrl.isBlank()) }
+    var connectionExpanded by remember {
+        mutableStateOf(
+            state.serverBaseUrl.isBlank() || state.translationProvider.usesCloudProvider,
+        )
+    }
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
@@ -1586,15 +1589,21 @@ private fun TranslationSettingsSheet(
                     },
                 )
             }
-            if (state.translationProvider.usesDirectApi) {
+            if (state.translationProvider.usesCloudProvider) {
                 item {
                     OutlinedTextField(
-                        value = state.apiKeyFor(),
-                        onValueChange = onDirectApiKeyChanged,
+                        value = state.providerApiKeyDraft,
+                        onValueChange = onProviderApiKeyChanged,
                         modifier = Modifier.fillMaxWidth(),
-                        label = { Text("${providerLabel(state.translationProvider)} 金鑰") },
+                        label = { Text("${providerLabel(state.translationProvider)} API 金鑰") },
                         supportingText = {
-                            Text("金鑰不會寫入小說網頁；API 用量可能依服務方案計費。")
+                            Text(
+                                if (state.translationProvider in state.configuredCloudProviders) {
+                                    "伺服器已有加密保存的金鑰；留空可保留原值，輸入可更新。"
+                                } else {
+                                    "輸入後會傳給翻譯伺服器加密保存，不會存進手機或小說網頁。"
+                                },
+                            )
                         },
                         singleLine = true,
                         visualTransformation = PasswordVisualTransformation(),
@@ -1654,40 +1663,45 @@ private fun TranslationSettingsSheet(
             item { HorizontalDivider() }
             item {
                 TextButton(onClick = { connectionExpanded = !connectionExpanded }) {
-                    val label = if (state.translationProvider == TranslationProvider.LOCAL_SERVER) {
-                        "伺服器連線與快取"
-                    } else {
-                        "翻譯快取"
-                    }
+                    val label = "伺服器連線與快取"
                     Text(if (connectionExpanded) "收合$label" else label)
                 }
             }
             if (connectionExpanded) {
-                if (state.translationProvider == TranslationProvider.LOCAL_SERVER) {
-                    item {
-                        OutlinedTextField(
-                            value = state.serverBaseUrl,
-                            onValueChange = onServerUrlChanged,
-                            modifier = Modifier.fillMaxWidth(),
-                            label = { Text("翻譯伺服器 URL") },
-                            placeholder = { Text("http://電腦的 VPN IP:8787/") },
-                            supportingText = {
-                                Text("請填執行翻譯伺服器那台電腦的 VPN IP，不是 PiVPN 閘道器。")
-                            },
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-                        )
-                    }
-                    item {
-                        OutlinedTextField(
-                            value = state.apiToken,
-                            onValueChange = onTokenChanged,
-                            modifier = Modifier.fillMaxWidth(),
-                            label = { Text("翻譯伺服器 Token") },
-                            singleLine = true,
-                            visualTransformation = PasswordVisualTransformation(),
-                        )
-                    }
+                item {
+                    OutlinedTextField(
+                        value = state.serverBaseUrl,
+                        onValueChange = onServerUrlChanged,
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text("翻譯伺服器 URL") },
+                        placeholder = { Text("http://電腦的 VPN IP:8787/") },
+                        supportingText = {
+                            Text(
+                                if (state.translationProvider.usesCloudProvider) {
+                                    "雲端 API 會由這台伺服器代理；公開主機請使用 HTTPS。"
+                                } else {
+                                    "請填執行翻譯伺服器那台電腦的 VPN IP，不是 PiVPN 閘道器。"
+                                },
+                            )
+                        },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                    )
+                }
+                item {
+                    OutlinedTextField(
+                        value = state.apiToken,
+                        onValueChange = onTokenChanged,
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text("翻譯伺服器 Token") },
+                        supportingText = {
+                            if (state.translationProvider.usesCloudProvider) {
+                                Text("雲端 API 必填；此 Token 與服務商 API 金鑰分開。")
+                            }
+                        },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                    )
                 }
                 item {
                     OutlinedButton(

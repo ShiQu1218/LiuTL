@@ -56,8 +56,11 @@ enum class TranslationProvider(
     ),
     ;
 
-    val usesDirectApi: Boolean
+    val usesCloudProvider: Boolean
         get() = this != LOCAL_SERVER
+
+    val wireName: String
+        get() = name.lowercase()
 
     companion object {
         fun fromStored(value: String?): TranslationProvider = entries
@@ -101,8 +104,3 @@ internal fun TranslationProvider.acceptsDiscoveredModel(modelId: String): Boolea
         ).none(id::contains)
     }
 }
-
-internal const val DIRECT_TRANSLATION_PROMPT_VERSION = "direct-api-v1"
-
-internal fun directCacheNamespace(provider: TranslationProvider, model: String): String =
-    "sha256:${sha256("$DIRECT_TRANSLATION_PROMPT_VERSION\u0000${provider.name}\u0000${model.trim()}")}"

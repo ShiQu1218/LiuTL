@@ -11,8 +11,6 @@ import org.junit.Before
 import org.junit.Test
 import tw.luitl.noveltranslator.cache.CachedTranslationEntity
 import tw.luitl.noveltranslator.cache.TranslationCache
-import tw.luitl.noveltranslator.network.DirectApiEndpoints
-import tw.luitl.noveltranslator.network.DirectTranslationApiClient
 import tw.luitl.noveltranslator.network.TranslationApiClient
 
 class TranslationEngineTest {
@@ -513,30 +511,21 @@ class TranslationEngineTest {
     }
 
     @Test
-    fun `direct API translation uses provider scope and restores without server health`() = runTest {
+    fun `cloud API translation stays behind the translation server and restores`() = runTest {
+        val namespace = "sha256:${"a".repeat(64)}"
         server.enqueue(
             MockResponse().setBody(
-                """{
-                    "output":[{
-                        "content":[{
-                            "type":"output_text",
-                            "text":"{\"translations\":[{\"id\":\"p1\",\"text\":\"雲端譯文\"}]}"
-                        }]
-                    }]
-                }""".trimIndent(),
+                """{"defaultModel":"gpt-5.6-luna","models":[{"id":"gpt-5.6-luna","cacheNamespace":"$namespace"}]}""",
+            ),
+        )
+        server.enqueue(
+            MockResponse().setBody(
+                """{"translations":[{"id":"p1","text":"雲端譯文","cached":false}],"model":"gpt-5.6-luna","cacheNamespace":"$namespace"}""",
             ),
         )
         val cache = MemoryTranslationCache()
         val engine = TranslationEngine(
             apiClient = TranslationApiClient(OkHttpClient()),
-            directApiClient = DirectTranslationApiClient(
-                client = OkHttpClient(),
-                endpoints = DirectApiEndpoints(
-                    gemini = server.url("/v1beta/"),
-                    openAi = server.url("/v1/"),
-                    grok = server.url("/v1/"),
-                ),
-            ),
             cache = cache,
         )
         val snapshot = PageSnapshot(
@@ -552,15 +541,16 @@ class TranslationEngineTest {
 
         val translated = engine.translateViewport(
             snapshot = snapshot,
-            baseUrl = "unused-for-direct-api",
-            apiToken = "openai-key",
+            baseUrl = server.url("/").toString(),
+            apiToken = "gateway-token",
             options = options,
             render = { true },
         )
         val restoredItems = mutableListOf<RenderedTranslation>()
         val restored = engine.restoreCached(
             snapshot = snapshot.copy(generation = 2),
-            baseUrl = "another-unused-value",
+            baseUrl = server.url("/").toString(),
+            apiToken = "gateway-token",
             options = options,
         ) { items ->
             restoredItems += items
@@ -570,13 +560,16 @@ class TranslationEngineTest {
         assertEquals(1, translated.translatedCount)
         assertEquals(1, restored.restoredCount)
         assertEquals("雲端譯文", restoredItems.single().translatedText)
-        assertEquals("provider:openai", cache.entries.single().serverBaseKey)
-        assertEquals(
-            directCacheNamespace(TranslationProvider.OPENAI, "gpt-5.6-luna"),
-            cache.entries.single().serverNamespace,
-        )
-        assertEquals("/v1/responses", server.takeRequest().path)
-        assertEquals(1, server.requestCount)
+        assertEquals(serverBaseKeyFor(server.url("/").toString()), cache.entries.single().serverBaseKey)
+        assertEquals(namespace, cache.entries.single().serverNamespace)
+        val modelRequest = server.takeRequest()
+        assertEquals("/v1/models?provider=openai", modelRequest.path)
+        assertEquals("Bearer gateway-token", modelRequest.getHeader("Authorization"))
+        val translationRequest = server.takeRequest()
+        assertEquals("/v1/translate", translationRequest.path)
+        assertEquals("Bearer gateway-token", translationRequest.getHeader("Authorization"))
+        assertTrue(translationRequest.body.readUtf8().contains("\"provider\":\"openai\""))
+        assertEquals(2, server.requestCount)
     }
 }
 

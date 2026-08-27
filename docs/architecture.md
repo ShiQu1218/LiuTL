@@ -5,10 +5,10 @@
 1. 「宇城翻譯」冷啟動時顯示原生起始頁，而不是空白 WebView；使用者可在同一欄位搜尋或輸入 HTTP(S) 網址。
 2. App 提供上一頁／下一頁、Cookie 登入、分頁與書籤。開放瀏覽的分頁 URL／標題、目前分頁與書籤會持久保存；上一頁／下一頁的 WebView 歷史只屬於當次執行狀態。
 3. 分頁總覽底部左側是隱密瀏覽、右側是開放瀏覽。隱密分頁只存於記憶體，共用當次隱密工作階段的獨立 AndroidX WebKit Profile；它與預設 Profile 的 Cookie、DOM storage、快取及 Service Worker 分離，關閉最後一個隱密分頁或冷啟動後刪除。
-4. 使用者進入章節後，點按網址列旁的「文/A」才開始送出內容；長按則開啟翻譯服務、本機連線或雲端 API 金鑰、模型、來源語言、目標語言及原文／雙語／譯文設定。隱密瀏覽停用書籤與翻譯，避免寫入 DataStore、Room、本機伺服器或雲端 API。
+4. 使用者進入章節後，點按網址列旁的「文/A」才開始送出內容；長按則開啟翻譯服務、伺服器連線、雲端 API 金鑰、模型、來源語言、目標語言及原文／雙語／譯文設定。雲端金鑰只在 App 畫面暫存到伺服器確認加密保存。隱密瀏覽停用書籤與翻譯，避免寫入 DataStore、Room、本機伺服器或雲端 API。
 5. 翻譯先提交可視範圍段落，結果依批次以純文字插入；捲動時重新偵測 viewport，優先處理可視段落並預取其後有限段落。
 6. 使用者可在長按「文/A」的翻譯設定中切換原文、雙語、譯文三種模式；選擇時立即預覽，儲存後精確持久化。主畫面不放常駐模式列。譯文模式只隱藏已取得譯文的原文段落，尚未翻譯的內容仍顯示。
-7. 本機模式依選定模型由 `/health` 或 `/v1/models` 取得不透明 `cacheNamespace`；Gemini、OpenAI 與 xAI 直接 API 模式則由 App 依服務、模型與直接 API 提示版本建立 namespace。服務、模型、提示版本、來源語言或目標語言改變後，不會命中其他設定的譯文。
+7. 本機模式依選定模型由 `/health` 或 `/v1/models` 取得不透明 `cacheNamespace`；Gemini、OpenAI 與 xAI 模式也由翻譯伺服器依 provider 與模型回傳 namespace。服務、模型、提示版本、來源語言或目標語言改變後，不會命中其他設定的譯文。
 
 ## 元件與責任
 
@@ -16,13 +16,13 @@
 | --- | --- | --- |
 | Compose 瀏覽器 UI | 起始頁、搜尋／網址列、文/A、分頁、書籤，以及翻譯設定內的顯示模式 | 網站 DOM、LM Studio 位址 |
 | Android WebView | 顯示網站、Cookie／登入、頁面歷史、擷取可翻譯文字與段落順序；預設 Profile 與隱密 Profile 隔離 | API token／金鑰、任意原生功能 |
-| Android 原生層 | 正規化網址／搜尋、導覽協調、翻譯排程、呼叫本機或雲端 API、把譯文以文字寫回頁面 | 將 token／金鑰放入 JavaScript／DOM |
-| Android DataStore | 翻譯服務、本機 Token、各雲端 API 金鑰與翻譯偏好、分頁目前 URL／標題、目前分頁、書籤 | 完整章節譯文、WebView 歷史堆疊 |
+| Android 原生層 | 正規化網址／搜尋、導覽協調、翻譯排程、呼叫翻譯 API、把譯文以文字寫回頁面 | 將 token／金鑰放入 JavaScript／DOM |
+| Android DataStore | 翻譯服務、伺服器 Token 與翻譯偏好、分頁目前 URL／標題、目前分頁、書籤 | 雲端 API 金鑰、完整章節譯文、WebView 歷史堆疊 |
 | Android Room | 逐段譯文、模型 namespace metadata | 網站帳密、API token |
 | WireGuard / PiVPN | 驗證 peer、加密手機到家用網路的流量、路由私有網段 | 對外公開翻譯 API |
-| 翻譯 API | 驗證請求、列出模型、切批、快取、限制資源、呼叫 LLM | 瀏覽器控制權、可執行工具的 LLM agent |
+| 翻譯 API | 驗證請求、加密保存雲端金鑰、列出模型、切批、快取、限制資源、呼叫 LLM／服務商 API | 瀏覽器控制權、可執行工具的 LLM agent |
 | LM Studio | 公告可用模型並產生翻譯，預設使用 `qwen3.5-9b` | 公網 listener 或路由器 port forwarding |
-| Gemini／OpenAI／xAI API | 在使用者選擇直接 API 模式時列出帳號可用模型並產生結構化翻譯 | 網站 Cookie、WebView 或其他服務的 API 金鑰 |
+| Gemini／OpenAI／xAI API | 由翻譯伺服器列出帳號可用模型並產生結構化翻譯 | 網站 Cookie、WebView 或其他服務的 API 金鑰 |
 
 ## 瀏覽與翻譯資料流
 
@@ -78,9 +78,9 @@ sequenceDiagram
     A->>V: 預取後續有限批次
 ```
 
-`GET /v1/models` 與健康檢查相同，在 VPN 邊界內免 API token；`POST /v1/translate` 則依伺服器設定使用 Bearer token。App 不把此 token 傳給 WebView。
+`GET /v1/models` 與健康檢查相同，在 VPN 邊界內免 API token；雲端 provider 的 `GET /v1/models?provider=...`、`GET /v1/providers`、上傳憑證及雲端翻譯一律使用 Bearer token。App 不把此 token 傳給 WebView。
 
-直接 API 模式不經過 WireGuard、本機翻譯 API 或伺服器 SQLite。App 以原生 OkHttp 經 HTTPS 直接呼叫 Gemini `generateContent`、OpenAI Responses API 或 xAI Chat Completions；只把所選服務的金鑰加入該服務 request。模型清單由內建文字模型與帳號模型 API 的過濾結果合併，翻譯回應必須符合結構化 schema 並通過段落 ID／非空白文字驗證才會寫入 Room。
+雲端 API 模式經過 WireGuard／HTTPS 到翻譯 API。App 只將所選服務金鑰上傳一次至受 token 保護的 credential endpoint；伺服器以 `CREDENTIAL_ENCRYPTION_KEY` 加密保存，並經官方 HTTPS 呼叫 Gemini `generateContent`、OpenAI Responses API 或 xAI Chat Completions。模型清單由伺服器合併內建文字模型與帳號模型 API 的過濾結果；翻譯回應必須符合結構化 schema 並通過段落 ID／非空白文字驗證才會寫入 Room 與伺服器 SQLite。
 
 ## 瀏覽工作階段與 WebView
 
@@ -121,7 +121,7 @@ serverBaseKey
 + languageCacheKey(sourceLanguage, targetLanguage)
 ```
 
-本機模式的 `serverBaseKey` 是正規化 API Base URL 的雜湊；直接 API 模式則是固定的 provider key。每個 `(serverBaseKey, model)` 另有 namespace metadata key。本機 `serverNamespace` 由伺服器回傳；直接 API namespace 由服務、模型與 App 直接 API 提示版本雜湊。為相容舊資料，來源語言為 `auto` 時 `languageCacheKey` 只保存目標語言；明確指定來源語言時則同時編入來源與目標語言，因此兩者任一改變都會隔離快取。
+所有模式的 `serverBaseKey` 都是正規化 API Base URL 的雜湊；雲端模式會再將 provider 編入 namespace metadata key。本機與雲端 `serverNamespace` 都由伺服器回傳，伺服器 cache identity 也以 provider 前綴隔離。為相容舊資料，來源語言為 `auto` 時 `languageCacheKey` 只保存目標語言；明確指定來源語言時則同時編入來源與目標語言，因此兩者任一改變都會隔離快取。
 
 伺服器持久快取另以 canonical JSON 的 SHA-256 作 key，內容等同：
 
@@ -165,7 +165,7 @@ flowchart TB
     N --> WV
     WV -->|"最小化文字擷取介面"| AN
     AN -->|"WireGuard 加密"| API
-    AN -->|"直接 API 模式：HTTPS"| CP
+    API -->|"服務商 HTTPS API"| CP
     API --> DB
     API --> LM
     D -.->|"只定位 VPN peer"| AN
@@ -176,7 +176,7 @@ flowchart TB
 - 小說網站與搜尋引擎可照常看到 WebView 發出的網站請求；WireGuard 不會替代網站本身的 HTTPS。
 - WebView Cookie 可能包含網站登入狀態；分頁 URL、標題與書籤也構成瀏覽紀錄。
 - 本機模式下，被翻譯的章節文字、來源 URL／識別資訊、模型與語言選擇及譯文會經過手機、VPN 與本地伺服器，並可能保存在手機 Room 與伺服器 SQLite。
-- 直接 API 模式下，送出的段落文字、語言設定與模型會交給所選 Gemini、OpenAI 或 xAI 服務處理；譯文保存在手機 Room，不寫入本專案的伺服器 SQLite。
+- 雲端 API 模式下，送出的段落文字、語言設定與模型先經翻譯伺服器，再交給所選 Gemini、OpenAI 或 xAI 服務處理；譯文與快取 metadata 會保存在手機 Room 與伺服器 SQLite，服務商 API 金鑰只以加密形式保存於伺服器 SQLite。
 - LM Studio 在本機執行時，翻譯本文不需送往雲端模型；模型下載、DuckDNS 與網站 DNS 仍各自可能產生一般連線中繼資料。
 - 備份檔等同可讀的閱讀紀錄，應放在加密磁碟並限制帳號權限。
 
@@ -188,7 +188,7 @@ flowchart TB
 | TCP `8000/8787` 或 `1234` 暴露公網 | 路由器僅轉送 UDP `51820`；主機防火牆限制來源 | 由外部網路探測這些 TCP port 皆關閉／逾時 |
 | 免 token 的模型清單洩露模型 ID | `/v1/models` 只配置在 WireGuard／私有網路邊界 | VPN 外無法取得模型清單 |
 | 惡意網站讀取 token 或呼叫本機 API | token 僅在原生 DataStore；原生 HTTP client 發送；不提供 JavaScript bridge | 檢查 DOM、DevTools、網站 request 不含 token |
-| 惡意網站讀取雲端 API 金鑰或跨服務誤送 | 各服務金鑰分開保存；只由原生 client 加入固定官方 HTTPS endpoint；不提供 JavaScript bridge | 檢查小說 request／DOM 不含金鑰，MockWebServer 驗證各 provider header |
+| 惡意網站讀取雲端 API 金鑰或跨服務誤送 | 金鑰只在 App 畫面暫存，受 server bearer 保護後以 Fernet 加密保存；只有伺服器加入固定服務商 HTTPS endpoint；不提供 JavaScript bridge | 檢查小說 request／DOM／DataStore 不含金鑰，API 測試驗證 SQLite 為密文與 provider header |
 | 惡意網站濫用視窗或非 Web URL | 只接受使用者手勢的新視窗，僅把首個 HTTP(S) URL 導回目前 WebView；其他 scheme 主頁導覽被阻擋 | 測試自動 popup、`file:`、`intent:` 與 `javascript:` 連結 |
 | 設錯公開 cleartext API | 設定層只允許 localhost、`.local`、私有／CGNAT／link-local IP 使用 HTTP；公開 host 強制 HTTPS | 儲存 `http://<PUBLIC_HOST>/` 應被拒絕 |
 | 譯文帶入 HTML／script | 模型輸出只以純文字節點插入 | 用 `<img onerror=...>` 測試字串驗證不執行 |
@@ -202,5 +202,5 @@ flowchart TB
 - 翻譯 API 不依賴 Windows registry、固定磁碟代號或 shell；路徑、port、預設模型與 LM Studio URL 全部由環境變數控制。
 - 持久資料放在明確掛載的資料目錄，搬機時只需搬快取／設定，不搬容器層。
 - Compose 使用 Docker Desktop 在 Windows 與 macOS 皆可解析的 `host.docker.internal`；若 API 直接在 host 執行則改用 `127.0.0.1`。Docker 是選用部署方式。
-- App 可依賴本機 HTTP API 契約與 `/v1/models` 公告，也可直接使用 Gemini、OpenAI 或 xAI 官方 API；不依賴單一伺服器作業系統、實體位置或固定模型。
+- App 依賴單一翻譯 HTTP API 契約與 `/v1/models` 公告；伺服器可代理 Gemini、OpenAI 或 xAI，不依賴單一伺服器作業系統、實體位置或固定模型。
 - Android 系統備份已停用，避免 DataStore token、網站／瀏覽狀態與 Room 章節快取自動進入雲端備份；跨手機不搬本機快取時，仍可由 VPN 後方的伺服器快取重用譯文。

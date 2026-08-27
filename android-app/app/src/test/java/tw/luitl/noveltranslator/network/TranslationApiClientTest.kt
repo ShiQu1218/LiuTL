@@ -70,6 +70,7 @@ class TranslationApiClientTest {
         assertTrue(body.contains("\"targetLanguage\":\"zh-Hant-TW\""))
         assertTrue(body.contains("\"chapterKey\":\"sha256:chapter\""))
         assertTrue(body.contains("\"model\":\"qwen3.5-9b\""))
+        assertTrue(body.contains("\"provider\":\"local_server\""))
         assertEquals("繁中譯文", response.translations.single().text)
         assertTrue(response.translations.single().cached)
         assertEquals("qwen3.5-9b", response.model)
@@ -91,6 +92,47 @@ class TranslationApiClientTest {
         assertEquals("/v1/models", server.takeRequest().path)
         assertEquals("qwen3.5-9b", catalog.defaultModel)
         assertEquals(listOf("qwen3.5-9b", "gemma-local"), catalog.models.map { it.id })
+    }
+
+    @Test
+    fun `loads cloud model catalog from the translation server with its token`() = runTest {
+        val namespace = "sha256:${"a".repeat(64)}"
+        server.enqueue(
+            MockResponse().setBody(
+                """{"defaultModel":"gpt-5.6-luna","models":[{"id":"gpt-5.6-luna","cacheNamespace":"$namespace"}]}""",
+            ),
+        )
+
+        val catalog = TranslationApiClient(OkHttpClient()).fetchModelCatalog(
+            baseUrl = server.url("/").toString(),
+            apiToken = "gateway-token",
+            provider = tw.luitl.noveltranslator.translation.TranslationProvider.OPENAI,
+        )
+
+        val request = server.takeRequest()
+        assertEquals("/v1/models?provider=openai", request.path)
+        assertEquals("Bearer gateway-token", request.getHeader("Authorization"))
+        assertEquals("gpt-5.6-luna", catalog.defaultModel)
+    }
+
+    @Test
+    fun `sends a cloud credential only to the translation server`() = runTest {
+        server.enqueue(
+            MockResponse().setBody("""{"provider":"gemini","configured":true}"""),
+        )
+
+        TranslationApiClient(OkHttpClient()).saveProviderCredential(
+            baseUrl = server.url("/").toString(),
+            apiToken = "gateway-token",
+            provider = tw.luitl.noveltranslator.translation.TranslationProvider.GEMINI,
+            apiKey = "gemini-key",
+        )
+
+        val request = server.takeRequest()
+        assertEquals("/v1/providers/gemini/credential", request.path)
+        assertEquals("PUT", request.method)
+        assertEquals("Bearer gateway-token", request.getHeader("Authorization"))
+        assertEquals("{\"apiKey\":\"gemini-key\"}", request.body.readUtf8())
     }
 
     @Test(expected = TranslationApiException::class)

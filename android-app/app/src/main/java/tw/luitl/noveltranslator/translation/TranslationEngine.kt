@@ -3,7 +3,6 @@ package tw.luitl.noveltranslator.translation
 import kotlinx.coroutines.CancellationException
 import tw.luitl.noveltranslator.cache.CachedTranslationEntity
 import tw.luitl.noveltranslator.cache.TranslationCache
-import tw.luitl.noveltranslator.network.DirectTranslationApiClient
 import tw.luitl.noveltranslator.network.TranslationApiClient
 import tw.luitl.noveltranslator.network.TranslationApiException
 import tw.luitl.noveltranslator.network.TranslationModelCatalog
@@ -13,7 +12,6 @@ import tw.luitl.noveltranslator.network.TranslationRequestItem
 class TranslationEngine(
     private val apiClient: TranslationApiClient,
     private val cache: TranslationCache,
-    private val directApiClient: DirectTranslationApiClient = DirectTranslationApiClient(),
     private val batchSize: Int = 8,
     private val maxBatchChars: Int = 28_000,
     private val prefetchCount: Int = 14,
@@ -24,10 +22,11 @@ class TranslationEngine(
     suspend fun restoreCached(
         snapshot: PageSnapshot,
         baseUrl: String,
+        apiToken: String = "",
         options: TranslationOptions = TranslationOptions(),
         render: suspend (List<RenderedTranslation>) -> Boolean,
     ): TranslationRunResult {
-        val cached = matchingCache(snapshot, baseUrl, options)
+        val cached = matchingCache(snapshot, baseUrl, apiToken, options)
         val rendered = snapshot.paragraphs.mapNotNull { paragraph ->
             cached[sha256(paragraph.text)]?.let { entry ->
                 RenderedTranslation(paragraph.id, entry.translatedText)
@@ -81,7 +80,7 @@ class TranslationEngine(
         options: TranslationOptions,
         onProgress: (completed: Int, total: Int) -> Unit,
     ): TranslationRunResult {
-        val scope = resolveCacheScope(baseUrl, options)
+        val scope = resolveCacheScope(baseUrl, apiToken, options)
         val cacheByKey = matchingCache(snapshot, scope).toMutableMap()
         val restored = snapshot.paragraphs.mapNotNull { paragraph ->
             cacheByKey[sha256(paragraph.text)]?.let { entry ->
@@ -116,20 +115,13 @@ class TranslationEngine(
                 targetLanguage = options.targetLanguage,
                 items = batch.map { TranslationRequestItem(it.id, it.text) },
                 model = options.model,
+                provider = options.provider.wireName,
             )
-            val response = if (options.provider == TranslationProvider.LOCAL_SERVER) {
-                apiClient.translate(
-                    baseUrl = baseUrl,
-                    apiToken = apiToken,
-                    payload = payload,
-                )
-            } else {
-                directApiClient.translate(
-                    provider = options.provider,
-                    apiKey = apiToken,
-                    payload = payload,
-                )
-            }
+            val response = apiClient.translate(
+                baseUrl = baseUrl,
+                apiToken = apiToken,
+                payload = payload,
+            )
             if (expectedNamespace != null && response.cacheNamespace != expectedNamespace) {
                 // A POST response is authoritative even when /health failed and the scope came
                 // from offline Room data. Remember it so the retry cannot mix old and new scopes.
@@ -189,26 +181,33 @@ class TranslationEngine(
         cache.clear()
     }
 
-    suspend fun fetchModelCatalog(baseUrl: String): TranslationModelCatalog =
-        apiClient.fetchModelCatalog(baseUrl)
-
     suspend fun fetchModelCatalog(
+        baseUrl: String,
+        apiToken: String = "",
+        provider: TranslationProvider = TranslationProvider.LOCAL_SERVER,
+    ): TranslationModelCatalog = apiClient.fetchModelCatalog(baseUrl, apiToken, provider)
+
+    suspend fun isProviderCredentialConfigured(
         provider: TranslationProvider,
         baseUrl: String,
+        apiToken: String,
+    ): Boolean = apiClient.isProviderCredentialConfigured(baseUrl, apiToken, provider)
+
+    suspend fun saveProviderCredential(
+        provider: TranslationProvider,
+        baseUrl: String,
+        apiToken: String,
         apiKey: String,
-    ): TranslationModelCatalog = if (provider == TranslationProvider.LOCAL_SERVER) {
-        apiClient.fetchModelCatalog(baseUrl)
-    } else {
-        directApiClient.fetchModelCatalog(provider, apiKey)
-    }
+    ) = apiClient.saveProviderCredential(baseUrl, apiToken, provider, apiKey)
 
     private suspend fun matchingCache(
         snapshot: PageSnapshot,
         baseUrl: String,
+        apiToken: String,
         options: TranslationOptions,
     ): Map<String, CachedTranslationEntity> = matchingCache(
         snapshot,
-        resolveCacheScope(baseUrl, options),
+        resolveCacheScope(baseUrl, apiToken, options),
     )
 
     private suspend fun matchingCache(
@@ -231,27 +230,20 @@ class TranslationEngine(
 
     private suspend fun resolveCacheScope(
         baseUrl: String,
+        apiToken: String,
         options: TranslationOptions,
     ): CacheScope {
-        val serverBaseKey = if (options.provider == TranslationProvider.LOCAL_SERVER) {
-            serverBaseKeyFor(baseUrl)
-        } else {
-            directProviderBaseKeyFor(options.provider)
-        }
-        val namespaceStateKey = namespaceStateKeyFor(serverBaseKey, options.model)
+        val serverBaseKey = serverBaseKeyFor(baseUrl)
+        val namespaceStateKey = namespaceStateKeyFor(
+            serverBaseKey,
+            options.provider,
+            options.model,
+        )
         val languageCacheKey = languageCacheKeyFor(
             options.sourceLanguage,
             options.targetLanguage,
         )
         val now = clock()
-        if (options.provider != TranslationProvider.LOCAL_SERVER) {
-            return CacheScope(
-                serverBaseKey = serverBaseKey,
-                namespaceStateKey = namespaceStateKey,
-                languageCacheKey = languageCacheKey,
-                namespace = directCacheNamespace(options.provider, options.model),
-            )
-        }
         confirmedNamespaces[namespaceStateKey]
             ?.takeIf { it.expiresAtEpochMillis > now }
             ?.let {
@@ -263,14 +255,17 @@ class TranslationEngine(
                 )
             }
 
-        val remoteNamespace = if (options.model == DEFAULT_TRANSLATION_MODEL) {
+        val remoteNamespace = if (
+            options.provider == TranslationProvider.LOCAL_SERVER &&
+            options.model == DEFAULT_TRANSLATION_MODEL
+        ) {
             val health = runCatching { apiClient.fetchHealth(baseUrl) }.getOrNull()
             when {
                 health == null -> null
                 health.model == options.model -> health.cacheNamespace
                 else -> {
                     val catalog = runCatching {
-                        apiClient.fetchModelCatalog(baseUrl)
+                        apiClient.fetchModelCatalog(baseUrl, apiToken, options.provider)
                     }.getOrNull()
                     catalog?.models
                         ?.firstOrNull { it.id == options.model }
@@ -278,7 +273,9 @@ class TranslationEngine(
                 }
             }
         } else {
-            runCatching { apiClient.fetchModelCatalog(baseUrl) }
+            runCatching {
+                apiClient.fetchModelCatalog(baseUrl, apiToken, options.provider)
+            }
                 .getOrNull()
                 ?.models
                 ?.firstOrNull { it.id == options.model }
@@ -359,11 +356,18 @@ private class CacheNamespaceChangedException : Exception()
 internal fun serverBaseKeyFor(baseUrl: String): String =
     "server:${sha256(baseUrl.trim().trimEnd('/') + '/')}"
 
-internal fun directProviderBaseKeyFor(provider: TranslationProvider): String =
-    "provider:${provider.name.lowercase()}"
-
 internal fun namespaceStateKeyFor(serverBaseKey: String, model: String): String =
     "scope:${sha256("$serverBaseKey\u0000${model.trim()}")}"
+
+internal fun namespaceStateKeyFor(
+    serverBaseKey: String,
+    provider: TranslationProvider,
+    model: String,
+): String = if (provider == TranslationProvider.LOCAL_SERVER) {
+    namespaceStateKeyFor(serverBaseKey, model)
+} else {
+    "scope:${sha256("$serverBaseKey\u0000${provider.wireName}\u0000${model.trim()}")}"
+}
 
 internal fun languageCacheKeyFor(sourceLanguage: String, targetLanguage: String): String =
     if (sourceLanguage == SOURCE_LANGUAGE) {

@@ -107,7 +107,8 @@ PiVPN 目前的 client、QR code、split tunnel 與 endpoint 更新命令可交�
 if (!(Test-Path .env)) { Copy-Item .env.example .env }
 if (!(Test-Path server\.env)) { Copy-Item server\.env.example server\.env }
 # 編輯 .env：API_PUBLISH_ADDRESS=<TRANSLATION_SERVER_PRIVATE_IP>
-# 編輯 server\.env：設定長隨機 API_BEARER_TOKEN
+# 編輯 server\.env：設定長隨機 API_BEARER_TOKEN；使用 Gemini／OpenAI／xAI
+# 時，另產生並設定 CREDENTIAL_ENCRYPTION_KEY
 docker compose config --quiet
 docker compose up -d --build
 docker compose ps
@@ -124,7 +125,8 @@ py -3.12 -m venv .venv
 python -m pip install -e .
 if (!(Test-Path .env)) { Copy-Item .env.example .env }
 # 編輯 server/.env：LM_STUDIO_BASE_URL 保持 127.0.0.1、APP_HOST 設為
-# <TRANSLATION_SERVER_PRIVATE_IP>、確認 APP_PORT=8787，並設定 token
+# <TRANSLATION_SERVER_PRIVATE_IP>、確認 APP_PORT=8787，並設定 token；使用
+# 雲端 API 時另設定 CREDENTIAL_ENCRYPTION_KEY
 python -m app
 ```
 
@@ -171,7 +173,8 @@ New-NetFirewallRule `
    [ -f .env ] || cp .env.example .env
    [ -f server/.env ] || cp server/.env.example server/.env
    # 編輯 .env：API_PUBLISH_ADDRESS=<TRANSLATION_SERVER_PRIVATE_IP>
-   # 編輯 server/.env：設定長隨機 API_BEARER_TOKEN
+   # 編輯 server/.env：設定長隨機 API_BEARER_TOKEN；使用 Gemini／OpenAI／xAI
+   # 時，另產生並設定 CREDENTIAL_ENCRYPTION_KEY
    docker compose config --quiet
    docker compose up -d --build
    docker compose ps
@@ -188,7 +191,8 @@ New-NetFirewallRule `
    python -m pip install -e .
    [ -f .env ] || cp .env.example .env
    # 編輯 server/.env：LM_STUDIO_BASE_URL 保持 127.0.0.1、APP_HOST 設為
-   # <TRANSLATION_SERVER_PRIVATE_IP>、確認 APP_PORT=8787，並設定 token
+   # <TRANSLATION_SERVER_PRIVATE_IP>、確認 APP_PORT=8787，並設定 token；使用
+   # 雲端 API 時另設定 CREDENTIAL_ENCRYPTION_KEY
    python -m app
    ```
 
@@ -215,7 +219,7 @@ cd android-app
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
-也可直接用 Android Studio（使用 JDK 17）開啟 `android-app/` 後執行。安裝完成後先匯入 PiVPN peer 並建立 WireGuard handshake，再設定翻譯 API 私有 URL 與 `API_BEARER_TOKEN`；不要把 `LM_STUDIO_API_KEY` 填到 App。
+也可直接用 Android Studio（使用 JDK 17）開啟 `android-app/` 後執行。安裝完成後先匯入 PiVPN peer 並建立 WireGuard handshake，再設定翻譯 API 私有 URL 與 `API_BEARER_TOKEN`；雲端服務商金鑰從 App 翻譯設定上傳至伺服器，不要把 `LM_STUDIO_API_KEY` 或 `CREDENTIAL_ENCRYPTION_KEY` 填到 App。
 
 ## 6. Compose 設計重點
 
@@ -226,7 +230,7 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 - 更新翻譯提示時遞增 `PROMPT_VERSION`，避免舊提示的快取誤命中。
 - API 預設只對 host loopback 發佈 `8787/TCP`，並轉送到容器內 `8000/TCP`。VPN 手機要連線時，必須在根目錄 `.env` 明確設定 `API_PUBLISH_ADDRESS=<TRANSLATION_SERVER_PRIVATE_IP>`；同時設定 API token、host firewall，且不得建立 WAN port forwarding。
 - 快取掛載到 host 的 `server/data/`，SQLite 是 `server/data/translations.db`，容器重建不會遺失。
-- `.env` 不進 Git；只提交不含 token 的 `.env.example`。
+- `.env` 不進 Git；只提交不含 token、Fernet key 或服務商金鑰的 `.env.example`。
 
 根目錄 `.env.example` 的安全預設是 `API_PUBLISH_ADDRESS=127.0.0.1`。完成 token 與防火牆設定後，再改成翻譯主機的特定私有位址；host port 可用 `API_PUBLISH_PORT` 調整。App URL、防火牆與驗收命令需同步採用相同 port。
 

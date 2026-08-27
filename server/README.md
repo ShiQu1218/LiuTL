@@ -1,6 +1,6 @@
 # 本地小說翻譯伺服器
 
-Python 3.11+ / FastAPI 服務，透過 LM Studio 的 OpenAI-compatible API 翻譯段落，並以 SQLite 持久化逐段快取。相同章節、模型、來源語言、目標語言及原文再次送入時，不會重跑模型。
+Python 3.11+ / FastAPI 服務，透過 LM Studio 的 OpenAI-compatible API 或代理 Gemini、OpenAI、xAI 翻譯段落，並以 SQLite 持久化逐段快取。相同章節、provider、模型、來源語言、目標語言及原文再次送入時，不會重跑模型。
 
 ## 本機啟動
 
@@ -12,8 +12,9 @@ python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 python -m pip install -e ".[test]"
 Copy-Item .env.example .env
-# 遠端手機要連線時，先設定 API_BEARER_TOKEN 與防火牆，再把 APP_HOST
-# 改成翻譯主機的私有 LAN／WireGuard 位址。
+# 遠端手機要連線或使用雲端 API 時，先設定 API_BEARER_TOKEN、
+# CREDENTIAL_ENCRYPTION_KEY 與防火牆，再把 APP_HOST 改成翻譯主機的
+# 私有 LAN／WireGuard 位址。
 python -m app
 ```
 
@@ -23,7 +24,7 @@ macOS / Linux 僅需將啟用虛擬環境的指令換成：
 source .venv/bin/activate
 ```
 
-直接執行時 API 預設只監聽 `127.0.0.1:8787`。遠端手機要連線時，先設定 `API_BEARER_TOKEN` 與主機防火牆，再把 `APP_HOST` 改成翻譯主機的私有 LAN／WireGuard 位址。啟動時會列出 bind 與應填入 App 的 URL；若設定的私有 IP 目前未指派給主機（例如 VPN 已斷線），程序會在啟動前顯示明確錯誤。Docker 映像內部使用 `8000`，由 Compose 對外映射為 `8787`。OpenAPI 文件位於 `/docs`。
+直接執行時 API 預設只監聽 `127.0.0.1:8787`。遠端手機要連線時，先設定 `API_BEARER_TOKEN` 與主機防火牆，再把 `APP_HOST` 改成翻譯主機的私有 LAN／WireGuard 位址。使用雲端 API 時還需設定 `CREDENTIAL_ENCRYPTION_KEY`。啟動時會列出 bind 與應填入 App 的 URL；若設定的私有 IP 目前未指派給主機（例如 VPN 已斷線），程序會在啟動前顯示明確錯誤。Docker 映像內部使用 `8000`，由 Compose 對外映射為 `8787`。OpenAPI 文件位於 `/docs`。
 
 Windows 也可從專案根目錄執行 `快速啟動伺服器.bat`。它與 `python -m app` 使用相同的 `server/.env`，並依有效設定輸出例如：
 
@@ -40,7 +41,8 @@ App API URL: http://10.119.214.6:8787/
 
 - `GET /health`：僅確認 API 程序運作，適合容器健康檢查；保持免 token，並回傳 configured default 的 `model` 與不透明 `cacheNamespace`。
 - `GET /ready`：確認 SQLite 可讀取、LM Studio `/v1/models` 可連線，且設定的模型 ID 與 LM Studio 公告的 identifier 完全一致；異常時回傳結構化 `503`。此端點在 VPN 邊界內保持免 token，會顯示模型 ID 與 `cacheNamespace`。
-- `GET /v1/models`：合併 configured default 與 LM Studio 公告模型、依 ID 去重，並為每個模型回傳獨立的 `cacheNamespace`。configured default 即使暫時未被 LM Studio 公告也會列出；實際可用性由 `/ready` 驗證。為了讓 App 在登入翻譯 API 前載入模型選單，此端點與健康檢查相同，在 VPN 邊界內保持免 token。
+- `GET /v1/models`：未指定 provider 時，合併 configured default 與 LM Studio 公告模型、依 ID 去重，並為每個模型回傳獨立的 `cacheNamespace`。configured default 即使暫時未被 LM Studio 公告也會列出；實際可用性由 `/ready` 驗證。此本機模式清單與健康檢查相同，在 VPN 邊界內保持免 token。
+- `GET /v1/models?provider=gemini|openai|grok`：回傳該雲端服務的內建文字模型，並在伺服器已有加密憑證時合併帳號可用模型；需要 `API_BEARER_TOKEN`。
 
 健康檢查格式：
 
@@ -69,6 +71,25 @@ App API URL: http://10.119.214.6:8787/
 
 `cacheNamespace` 是由模型、`PROMPT_VERSION` 與快取 schema 版本雜湊而成，不包含提示詞原文。App 應將它納入本機快取 key；值改變時不要沿用舊譯文。
 
+### 雲端 API 憑證
+
+App 將服務商 API 金鑰傳給這兩個受 token 保護的端點；伺服器只回傳「是否已設定」，不會回傳金鑰：
+
+- `GET /v1/providers`
+- `PUT /v1/providers/{gemini|openai|grok}/credential`
+
+上傳範例：
+
+```http
+PUT /v1/providers/openai/credential
+Authorization: Bearer <gateway-token>
+Content-Type: application/json
+
+{"apiKey":"<OPENAI_API_KEY>"}
+```
+
+伺服器以 `CREDENTIAL_ENCRYPTION_KEY` 的 Fernet key 加密後存入同一個 SQLite 檔。設定或輪替此值前請備份資料；變更為不同 key 後，舊憑證不再可解密，需在 App 重新輸入。雲端 provider 一律要求已設定 `API_BEARER_TOKEN`，避免未驗證的裝置上傳或使用服務商憑證。
+
 ### 翻譯
 
 `POST /v1/translate`
@@ -76,6 +97,7 @@ App API URL: http://10.119.214.6:8787/
 ```json
 {
   "chapterKey": "https://example.test/book/1/chapter/2",
+  "provider": "local_server",
   "sourceLanguage": "ja",
   "targetLanguage": "zh-Hant-TW",
   "model": "qwen3.5-9b",
@@ -86,7 +108,7 @@ App API URL: http://10.119.214.6:8787/
 }
 ```
 
-`model` 可省略；省略時使用 `TRANSLATION_MODEL`。模型 ID 會去除前後空白，且必須為 1–256 個字元。選用不同模型會使用不同的伺服器與 App 快取 namespace。
+`provider` 可為 `local_server`、`gemini`、`openai` 或 `grok`；省略時為 `local_server`。`model` 可省略；本機模式省略時使用 `TRANSLATION_MODEL`，雲端模式省略時使用該 provider 的預設文字模型。模型 ID 會去除前後空白，且必須為 1–256 個字元。不同 provider 或模型會使用不同的伺服器與 App 快取 namespace。
 
 回應順序與輸入一致：
 
@@ -107,6 +129,8 @@ App API URL: http://10.119.214.6:8787/
 Authorization: Bearer <token>
 ```
 
+雲端 provider 需要此 token 且會由伺服器讀取已加密保存的服務商憑證，再透過官方 HTTPS API 請求翻譯。服務商金鑰不會出現在 App 翻譯 response、模型清單或 API log。
+
 ## 設定
 
 | 環境變數 | 預設值 | 說明 |
@@ -123,14 +147,25 @@ Authorization: Bearer <token>
 | `LM_STUDIO_MAX_TOKENS` | `8192` | 每批最大輸出 token |
 | `SQLITE_PATH` | `./data/translations.db` | SQLite 檔案位置 |
 | `API_BEARER_TOKEN` | 空 | 本服務翻譯 API 的選用 bearer token |
+| `CREDENTIAL_ENCRYPTION_KEY` | 空 | 雲端 provider 憑證的 Fernet 加密 key；啟用雲端 API 時必填 |
+| `CLOUD_API_TIMEOUT_SECONDS` | `180` | 雲端翻譯請求逾時秒數 |
+| `CLOUD_MODELS_TIMEOUT_SECONDS` | `15` | 雲端模型清單請求逾時秒數 |
 | `MAX_BATCH_ITEMS` | `50` | 單次最多段落數 |
 | `MAX_ITEM_CHARS` | `12000` | 單段最多字元數 |
 | `MAX_BATCH_CHARS` | `30000` | 單次合計最多字元數 |
 | `MAX_REQUEST_BYTES` | `512000` | JSON 解析前套用的完整 request body 位元組上限 |
 
+首次啟用雲端 provider 時，在伺服器主機產生並保存一組 Fernet key：
+
+```powershell
+python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+```
+
+將輸出填入 `CREDENTIAL_ENCRYPTION_KEY`；不要把此值、`API_BEARER_TOKEN` 或服務商 API 金鑰提交到 Git。
+
 ## Docker
 
-容器要連到宿主機 LM Studio 前，先開啟 **Serve on Local Network** 與 **Require Authentication**，並用主機防火牆將 `1234/TCP` 限制為 Docker Desktop 實際來源。以下兩個 `<...TOKEN>` 應使用不同的長隨機值：
+容器要連到宿主機 LM Studio 前，先開啟 **Serve on Local Network** 與 **Require Authentication**，並用主機防火牆將 `1234/TCP` 限制為 Docker Desktop 實際來源。以下三個 `<...TOKEN>`／key 應使用不同的長隨機值：
 
 ```bash
 docker build -t local-novel-translator ./server
@@ -138,6 +173,7 @@ docker run --rm -p <TRANSLATION_SERVER_PRIVATE_IP>:8787:8000 \
   -e LM_STUDIO_BASE_URL=http://host.docker.internal:1234/v1 \
   -e LM_STUDIO_API_KEY=<LM_STUDIO_TOKEN> \
   -e API_BEARER_TOKEN=<LONG_RANDOM_TOKEN> \
+  -e CREDENTIAL_ENCRYPTION_KEY=<FERNET_KEY> \
   -v novel-translation-data:/data \
   local-novel-translator
 ```

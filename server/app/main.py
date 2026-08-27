@@ -7,7 +7,9 @@ from contextlib import asynccontextmanager
 from typing import AsyncIterator
 
 import httpx
-from fastapi import Depends, FastAPI, Request
+from fastapi import Depends, FastAPI, Query, Request
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
@@ -19,16 +21,27 @@ from .cache import (
     TranslationCache,
     build_cache_namespace,
 )
+from .cloud_providers import (
+    CloudProviderClient,
+    CloudProviderError,
+    accepts_cloud_model,
+    cloud_default_model,
+)
 from .config import Settings
+from .credentials import CredentialStoreError, ProviderCredentialStore
 from .lm_studio import LMStudioClient, LMStudioError, SourceSegment
 from .models import (
     HealthResponse,
     ModelsResponse,
+    ProviderCredentialCatalog,
+    ProviderCredentialRequest,
+    ProviderCredentialStatus,
     ReadyResponse,
     TranslateRequest,
     TranslateResponse,
     TranslationItem,
     TranslationModel,
+    TranslationProvider,
 )
 
 
@@ -41,7 +54,7 @@ class APIError(Exception):
 
 
 class TranslateRequestGuard:
-    """Authenticate and cap translation requests before FastAPI parses JSON."""
+    """Authenticate protected gateway paths before FastAPI parses JSON."""
 
     def __init__(self, app: ASGIApp, settings: Settings) -> None:
         self.app = app
@@ -51,8 +64,9 @@ class TranslateRequestGuard:
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if not (
             scope["type"] == "http"
-            and scope.get("method") == "POST"
-            and scope.get("path") == "/v1/translate"
+            and _requires_gateway_guard(
+                str(scope.get("method", "")), str(scope.get("path", ""))
+            )
         ):
             await self.app(scope, receive, send)
             return
@@ -121,6 +135,12 @@ class TranslateRequestGuard:
         )
 
 
+def _requires_gateway_guard(method: str, path: str) -> bool:
+    return (method == "POST" and path == "/v1/translate") or path.startswith(
+        "/v1/providers/"
+    )
+
+
 def _has_valid_bearer_token(
     headers: list[tuple[bytes, bytes]], expected_token: str
 ) -> bool:
@@ -178,10 +198,32 @@ async def require_api_token(
         raise APIError(401, "unauthorized", "A valid bearer token is required")
 
 
+async def require_cloud_gateway_token(
+    request: Request,
+    credentials: HTTPAuthorizationCredentials | None,
+) -> None:
+    """Cloud credentials are only usable behind an explicitly configured token."""
+
+    expected = request.app.state.settings.configured_api_token
+    if expected is None:
+        raise APIError(
+            503,
+            "cloud_gateway_token_not_configured",
+            "API_BEARER_TOKEN must be configured before cloud providers can be used",
+        )
+    if (
+        credentials is None
+        or credentials.scheme.lower() != "bearer"
+        or not hmac.compare_digest(credentials.credentials, expected)
+    ):
+        raise APIError(401, "unauthorized", "A valid bearer token is required")
+
+
 def create_app(
     settings: Settings | None = None,
     *,
     lm_transport: httpx.AsyncBaseTransport | None = None,
+    cloud_transport: httpx.AsyncBaseTransport | None = None,
 ) -> FastAPI:
     runtime_settings = settings or Settings()
     cache_namespace = build_cache_namespace(
@@ -190,16 +232,29 @@ def create_app(
     )
     cache = TranslationCache(runtime_settings.sqlite_path)
     lm_studio = LMStudioClient(runtime_settings, transport=lm_transport)
+    credentials = ProviderCredentialStore(
+        runtime_settings.sqlite_path,
+        runtime_settings.configured_credential_encryption_key,
+    )
+    cloud_providers = CloudProviderClient(
+        runtime_settings,
+        credentials,
+        transport=cloud_transport,
+    )
 
     @asynccontextmanager
     async def lifespan(application: FastAPI) -> AsyncIterator[None]:
         await cache.initialize()
+        await credentials.initialize()
         application.state.settings = runtime_settings
         application.state.cache = cache
         application.state.lm_studio = lm_studio
+        application.state.credentials = credentials
+        application.state.cloud_providers = cloud_providers
         try:
             yield
         finally:
+            await cloud_providers.close()
             await lm_studio.close()
 
     application = FastAPI(
@@ -218,9 +273,43 @@ def create_app(
             content={"error": {"code": error.code, "message": error.message}},
         )
 
+    @application.exception_handler(RequestValidationError)
+    async def hide_credential_validation_input(
+        request: Request, error: RequestValidationError
+    ) -> JSONResponse:
+        if request.url.path.startswith("/v1/providers/"):
+            return JSONResponse(
+                status_code=422,
+                content={
+                    "error": {
+                        "code": "invalid_provider_credential",
+                        "message": "The provider credential request is invalid",
+                    }
+                },
+            )
+        return await request_validation_exception_handler(request, error)
+
     @application.exception_handler(LMStudioError)
     async def handle_lm_studio_error(
         _: Request, error: LMStudioError
+    ) -> JSONResponse:
+        return JSONResponse(
+            status_code=error.status_code,
+            content={"error": {"code": error.code, "message": error.message}},
+        )
+
+    @application.exception_handler(CloudProviderError)
+    async def handle_cloud_provider_error(
+        _: Request, error: CloudProviderError
+    ) -> JSONResponse:
+        return JSONResponse(
+            status_code=error.status_code,
+            content={"error": {"code": error.code, "message": error.message}},
+        )
+
+    @application.exception_handler(CredentialStoreError)
+    async def handle_credential_store_error(
+        _: Request, error: CredentialStoreError
     ) -> JSONResponse:
         return JSONResponse(
             status_code=error.status_code,
@@ -272,44 +361,116 @@ def create_app(
         )
 
     @application.get("/v1/models", response_model=ModelsResponse)
-    async def list_models(request: Request) -> ModelsResponse:
-        advertised_models = await request.app.state.lm_studio.advertised_models()
-        selectable_models = list(
-            dict.fromkeys(
-                [runtime_settings.translation_model, *advertised_models]
+    async def list_models(
+        request: Request,
+        provider: TranslationProvider = Query(
+            default=TranslationProvider.LOCAL_SERVER,
+        ),
+        credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
+    ) -> ModelsResponse:
+        if provider is TranslationProvider.LOCAL_SERVER:
+            advertised_models = await request.app.state.lm_studio.advertised_models()
+            selectable_models = list(
+                dict.fromkeys(
+                    [runtime_settings.translation_model, *advertised_models]
+                )
             )
-        )
+            default_model = runtime_settings.translation_model
+            cache_models = selectable_models
+        else:
+            await require_cloud_gateway_token(request, credentials)
+            selectable_models = await request.app.state.cloud_providers.list_models(
+                provider
+            )
+            default_model = cloud_default_model(provider)
+            cache_models = [f"{provider.value}:{model}" for model in selectable_models]
+
         return ModelsResponse(
-            defaultModel=runtime_settings.translation_model,
+            defaultModel=default_model,
             models=[
                 TranslationModel(
                     id=model,
                     cacheNamespace=build_cache_namespace(
-                        model,
+                        cache_model,
                         runtime_settings.prompt_version,
                     ),
                 )
-                for model in selectable_models
+                for model, cache_model in zip(selectable_models, cache_models, strict=True)
             ],
         )
+
+    @application.get(
+        "/v1/providers",
+        response_model=ProviderCredentialCatalog,
+    )
+    async def list_provider_credentials(
+        request: Request,
+        credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
+    ) -> ProviderCredentialCatalog:
+        await require_cloud_gateway_token(request, credentials)
+        providers = [
+            ProviderCredentialStatus(
+                provider=provider,
+                configured=await request.app.state.credentials.is_configured(provider),
+            )
+            for provider in TranslationProvider
+            if provider.is_cloud
+        ]
+        return ProviderCredentialCatalog(providers=providers)
+
+    @application.put(
+        "/v1/providers/{provider}/credential",
+        response_model=ProviderCredentialStatus,
+    )
+    async def save_provider_credential(
+        provider: TranslationProvider,
+        payload: ProviderCredentialRequest,
+        request: Request,
+        credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
+    ) -> ProviderCredentialStatus:
+        await require_cloud_gateway_token(request, credentials)
+        await request.app.state.credentials.save(provider, payload.api_key)
+        return ProviderCredentialStatus(provider=provider, configured=True)
 
     @application.post(
         "/v1/translate",
         response_model=TranslateResponse,
         dependencies=[Depends(require_api_token)],
     )
-    async def translate(payload: TranslateRequest, request: Request) -> TranslateResponse:
+    async def translate(
+        payload: TranslateRequest,
+        request: Request,
+        credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
+    ) -> TranslateResponse:
         _validate_runtime_limits(payload, runtime_settings)
-        selected_model = payload.model or runtime_settings.translation_model
+        provider = payload.provider
+        if provider.is_cloud:
+            await require_cloud_gateway_token(request, credentials)
+        selected_model = payload.model or (
+            runtime_settings.translation_model
+            if provider is TranslationProvider.LOCAL_SERVER
+            else cloud_default_model(provider)
+        )
+        if provider.is_cloud and not accepts_cloud_model(provider, selected_model):
+            raise APIError(
+                422,
+                "cloud_model_unsupported",
+                "The selected model is not suitable for text translation",
+            )
+        cache_model = (
+            selected_model
+            if provider is TranslationProvider.LOCAL_SERVER
+            else f"{provider.value}:{selected_model}"
+        )
         selected_cache_namespace = build_cache_namespace(
-            selected_model,
+            cache_model,
             runtime_settings.prompt_version,
         )
 
         identities = [
             CacheIdentity(
                 chapter_key=payload.chapter_key,
-                model=selected_model,
+                model=cache_model,
                 prompt_version=runtime_settings.prompt_version,
                 source_language=payload.source_language,
                 target_language=payload.target_language,
@@ -340,15 +501,25 @@ def create_app(
 
         translated_writes: list[CacheWrite] = []
         if translatable:
-            translated_by_id = await request.app.state.lm_studio.translate(
-                [
-                    SourceSegment(id=segment_id, text=identity.source_text)
-                    for segment_id, identity in translatable
-                ],
-                source_language=payload.source_language,
-                target_language=payload.target_language,
-                model=selected_model,
-            )
+            source_segments = [
+                SourceSegment(id=segment_id, text=identity.source_text)
+                for segment_id, identity in translatable
+            ]
+            if provider is TranslationProvider.LOCAL_SERVER:
+                translated_by_id = await request.app.state.lm_studio.translate(
+                    source_segments,
+                    source_language=payload.source_language,
+                    target_language=payload.target_language,
+                    model=selected_model,
+                )
+            else:
+                translated_by_id = await request.app.state.cloud_providers.translate(
+                    provider,
+                    source_segments,
+                    source_language=payload.source_language,
+                    target_language=payload.target_language,
+                    model=selected_model,
+                )
             for segment_id, identity in translatable:
                 translated_text = translated_by_id[segment_id]
                 fresh_values[identity.key] = translated_text

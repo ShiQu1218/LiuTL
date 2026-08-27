@@ -1,10 +1,26 @@
 from __future__ import annotations
 
+from enum import Enum
+
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
 LANGUAGE_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9._-]*$"
 MODEL_ID_MAX_LENGTH = 256
+API_KEY_MAX_LENGTH = 4096
+
+
+class TranslationProvider(str, Enum):
+    """Translation provider selected by the Android client."""
+
+    LOCAL_SERVER = "local_server"
+    GEMINI = "gemini"
+    OPENAI = "openai"
+    GROK = "grok"
+
+    @property
+    def is_cloud(self) -> bool:
+        return self is not TranslationProvider.LOCAL_SERVER
 
 
 class TranslateItem(BaseModel):
@@ -39,6 +55,7 @@ class TranslateRequest(BaseModel):
         max_length=64,
         pattern=LANGUAGE_PATTERN,
     )
+    provider: TranslationProvider = TranslationProvider.LOCAL_SERVER
     model: str | None = Field(
         default=None,
         min_length=1,
@@ -96,6 +113,35 @@ class ModelsResponse(BaseModel):
     models: list[TranslationModel]
 
     model_config = ConfigDict(populate_by_name=True)
+
+
+class ProviderCredentialRequest(BaseModel):
+    """An API key received once, encrypted, and never returned by the API."""
+
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
+
+    api_key: str = Field(
+        alias="apiKey",
+        min_length=1,
+        max_length=API_KEY_MAX_LENGTH,
+    )
+
+    @field_validator("api_key")
+    @classmethod
+    def reject_blank_api_key(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("apiKey must not be blank")
+        return value
+
+
+class ProviderCredentialStatus(BaseModel):
+    provider: TranslationProvider
+    configured: bool
+
+
+class ProviderCredentialCatalog(BaseModel):
+    providers: list[ProviderCredentialStatus]
 
 
 class HealthResponse(BaseModel):

@@ -140,31 +140,27 @@ class SettingsRepositoryTest {
     }
 
     @Test
-    fun `direct API provider model and separate keys survive repository recreation`() = runTest {
+    fun `cloud provider model and gateway token survive repository recreation`() = runTest {
         val store = MemorySettingsStore()
         val firstRepository = SettingsRepository(store)
 
         firstRepository.save(
             AppSettings(
+                serverBaseUrl = "https://translate.example.com/",
+                apiToken = " gateway-token ",
                 translationProvider = TranslationProvider.GEMINI,
                 translationModel = "gemini-3.7-flash",
-                geminiApiKey = " gemini-secret ",
-                openAiApiKey = " openai-secret ",
-                grokApiKey = " grok-secret ",
             ),
         )
 
         val reloaded = SettingsRepository(store).settings.first()
         assertEquals(TranslationProvider.GEMINI, reloaded.translationProvider)
         assertEquals("gemini-3.7-flash", reloaded.translationModel)
-        assertEquals("gemini-secret", reloaded.geminiApiKey)
-        assertEquals("openai-secret", reloaded.openAiApiKey)
-        assertEquals("grok-secret", reloaded.grokApiKey)
-        assertEquals("gemini-secret", reloaded.apiCredential())
+        assertEquals("gateway-token", reloaded.apiToken)
     }
 
     @Test
-    fun `selected direct API provider requires its own key`() = runTest {
+    fun `selected cloud API provider requires a gateway token`() = runTest {
         val repository = SettingsRepository(MemorySettingsStore())
 
         val error = runCatching {
@@ -177,40 +173,40 @@ class SettingsRepositoryTest {
         }.exceptionOrNull()
 
         assertTrue(error is IllegalArgumentException)
-        assertTrue(error?.message.orEmpty().contains("API 金鑰"))
+        assertTrue(error?.message.orEmpty().contains("伺服器 Token"))
     }
 
     @Test
-    fun `direct API save does not depend on a hidden local server URL`() = runTest {
+    fun `cloud API save requires an explicit valid server URL`() = runTest {
         val repository = SettingsRepository(MemorySettingsStore())
 
-        val saved = repository.save(
+        val error = runCatching {
+            repository.save(
             AppSettings(
                 serverBaseUrl = "",
+                apiToken = "gateway-token",
                 translationProvider = TranslationProvider.OPENAI,
                 translationModel = "gpt-5.6-luna",
-                openAiApiKey = "openai-secret",
             ),
-        )
+            )
+        }.exceptionOrNull()
 
-        assertEquals(DEFAULT_SERVER_BASE_URL, saved.serverBaseUrl)
-        assertEquals(TranslationProvider.OPENAI, saved.translationProvider)
+        assertTrue(error is IllegalArgumentException)
+        assertTrue(error?.message.orEmpty().contains("翻譯主機"))
     }
 
     @Test
-    fun `invalid stored direct model falls back to provider default without losing key`() = runTest {
+    fun `invalid stored cloud model falls back to provider default`() = runTest {
         val store = MemorySettingsStore(
             AppSettings(
                 translationProvider = TranslationProvider.GROK,
                 translationModel = "qwen-local",
-                grokApiKey = "grok-secret",
             ),
         )
 
         val settings = SettingsRepository(store).settings.first()
 
         assertEquals("grok-4.6", settings.translationModel)
-        assertEquals("grok-secret", settings.grokApiKey)
     }
 
     @Test

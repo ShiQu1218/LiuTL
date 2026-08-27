@@ -1,6 +1,6 @@
 # 宇城翻譯 Android App
 
-原生 Kotlin／Jetpack Compose 小說瀏覽器，內嵌受限 WebView，可使用 VPN 後方的本地翻譯伺服器，或由 App 直接呼叫 Gemini、OpenAI GPT、xAI Grok API。畫面採 Safari 風格的內容優先配置：山景起始頁、底部圓角網址列、網址列旁「文/A」翻譯鍵，以及上一頁、下一頁、書籤與全螢幕分頁總覽。主畫面不放常駐顯示模式列；原文／雙語／譯文位於長按「文/A」開啟的翻譯設定。
+原生 Kotlin／Jetpack Compose 小說瀏覽器，內嵌受限 WebView，可使用 VPN 後方的本地翻譯伺服器；Gemini、OpenAI GPT、xAI Grok 也由該伺服器代理。畫面採 Safari 風格的內容優先配置：山景起始頁、底部圓角網址列、網址列旁「文/A」翻譯鍵，以及上一頁、下一頁、書籤與全螢幕分頁總覽。主畫面不放常駐顯示模式列；原文／雙語／譯文位於長按「文/A」開啟的翻譯設定。
 
 ## 環境
 
@@ -20,7 +20,7 @@ Debug APK 位於 `app/build/outputs/apk/debug/app-debug.apk`。
 
 ## 使用方式
 
-1. 使用本機翻譯伺服器時，先在 Android 系統完成 WireGuard 連線；PiVPN 端點是 `luis1218.duckdns.org:51820`。直接使用雲端 API 時只需可連上網際網路。
+1. 使用任何翻譯方式前，先在 Android 系統完成翻譯伺服器可達的 WireGuard／HTTPS 連線；PiVPN 端點是 `luis1218.duckdns.org:51820`。
 2. 開啟「宇城翻譯」。在底部網址列輸入完整網址、網域或搜尋文字，再按鍵盤的前往動作：
    - `https://...` 或 `http://...` 會直接開啟；
    - 看似網域的輸入會自動補上 `https://`；
@@ -37,10 +37,8 @@ Debug APK 位於 `app/build/outputs/apk/debug/app-debug.apk`。
    - **譯文**：隱藏已有譯文的原文段落，尚未翻譯的內容仍保留，避免頁面在漸進翻譯時出現空白。
 8. 同一設定頁可選擇翻譯方式、模型、來源語言與目標語言：
    - **本機翻譯伺服器**：輸入 Base URL／Token，模型選單來自 `GET <baseUrl>/v1/models`；
-   - **Gemini API**：輸入 Gemini API 金鑰，可選文字生成模型，並在已有金鑰時合併該帳號的模型清單；
-   - **OpenAI GPT API**：輸入 OpenAI API 金鑰，可選目前 GPT 文字模型，並合併該帳號的模型清單；
-   - **xAI Grok API**：輸入 xAI API 金鑰，可選 Grok 文字模型，並合併該帳號的模型清單。
-   選擇顯示模式時會先套用到目前頁面；按「儲存」後，設定會持久保存並在重啟後恢復，關閉設定但未儲存則還原先前值。各服務的金鑰分開保存，切換服務不會覆蓋其他金鑰。
+   - **Gemini API**、**OpenAI GPT API**、**xAI Grok API**：輸入翻譯伺服器 URL／Token 與服務商 API 金鑰。App 會把金鑰送至伺服器的 credential endpoint；伺服器加密保存後，提供內建及帳號可用的文字模型。
+   選擇顯示模式時會先套用到目前頁面；按「儲存」後，翻譯服務、伺服器連線、模型與顯示模式會持久保存並在重啟後恢復，關閉設定但未儲存則還原先前值。服務商 API 金鑰只在畫面暫存到伺服器確認，不寫入 App DataStore。
 9. 再次開啟相同內容時，App 會依原文雜湊套用 Room 本機快取；設定內可清除全部譯文快取。
 
 本環境 HTTP API Base URL 預設為已驗證的翻譯主機 WireGuard 位址 `http://10.119.214.6:8787/`。舊版未標記、誤用 PiVPN gateway 的 `http://10.6.0.1:8787/` 會在升級時遷移到新預設；之後使用者明確儲存的位址都會保留。遷移到 Mac 或更換 VPN 位址時，請在設定改填實際翻譯主機的 `http://<TRANSLATION_SERVER_PRIVATE_IP>:8787/`，不要把 WireGuard 公開 endpoint 當作 API URL。只有 localhost、`.local`、私有／VPN／CGNAT IP 可使用 HTTP，公開主機必須使用 HTTPS。App 設定、瀏覽工作階段與快取不納入 Android 系統備份。
@@ -51,15 +49,15 @@ Debug APK 位於 `app/build/outputs/apk/debug/app-debug.apk`。
 
 ## API 契約
 
-### 直接雲端 API
+### 雲端 API Gateway
 
-直接 API 模式使用各服務的官方 HTTPS endpoint：Gemini `generateContent`、OpenAI Responses API，以及 xAI Chat Completions。App 以結構化 JSON schema 要求每個段落 ID 恰好回傳一次，並在寫入 Room 快取前驗證 ID、模型與非空白譯文。API 金鑰只加入原生 OkHttp request，不會交給 WebView、小說頁面或 DOM。
+Gemini、OpenAI 與 xAI 請求一律先到翻譯伺服器。App 以 bearer token 對伺服器上傳一次服務商金鑰；伺服器使用 `CREDENTIAL_ENCRYPTION_KEY` 加密保存，並代為呼叫 Gemini `generateContent`、OpenAI Responses API 或 xAI Chat Completions。App 以結構化 JSON schema 要求每個段落 ID 恰好回傳一次，並在寫入 Room 快取前驗證 ID、模型與非空白譯文；API 金鑰不會交給 WebView、小說頁面、DOM 或 DataStore。
 
-內建模型清單提供目前可用的文字模型；有已儲存的金鑰時，設定頁會再讀取服務的模型清單並過濾語音、影像、嵌入與其他不適用於文字翻譯的模型。直接 API 快取以服務、模型、提示版本、章節、原文雜湊及語言組合隔離，不與本機伺服器快取混用。
+模型清單由伺服器合併內建文字模型與帳號可用模型，並過濾語音、影像、嵌入與其他不適用於文字翻譯的模型。Room 快取以伺服器 Base URL、provider、模型 namespace、章節、原文雜湊及語言組合隔離。
 
 ### 模型清單
 
-`GET <baseUrl>/v1/models` 不需 API token，回傳伺服器設定的預設模型與 LM Studio 公告模型的聯集，並為每個模型提供獨立快取命名空間。設定的預設模型即使暫時未被 LM Studio 公告，也會保留在清單中；可用性另由 `/ready` 驗證。
+`GET <baseUrl>/v1/models` 預設回傳伺服器設定的本機模型與 LM Studio 公告模型。雲端模式使用 `GET <baseUrl>/v1/models?provider=gemini|openai|grok`，必須帶 bearer token，並回傳伺服器保存之帳號可用的文字模型與各自獨立快取命名空間。
 
 ```json
 {
@@ -82,6 +80,7 @@ Debug APK 位於 `app/build/outputs/apk/debug/app-debug.apk`。
   "chapterKey": "sha256:<canonical chapter URL hash>",
   "sourceLanguage": "auto",
   "targetLanguage": "zh-Hant-TW",
+  "provider": "local_server",
   "model": "qwen3.5-9b",
   "items": [
     { "id": "nt-p-0123456789abcdef0123456789abcdef", "text": "..." }
@@ -99,7 +98,7 @@ Debug APK 位於 `app/build/outputs/apk/debug/app-debug.apk`。
 }
 ```
 
-若伺服器設定 `API_BEARER_TOKEN`，App 只在 `POST /v1/translate` 的原生 HTTP request 加入 `Authorization: Bearer <token>`。Token 不會交給 WebView。
+本機翻譯在伺服器設定 `API_BEARER_TOKEN` 時帶入 `Authorization: Bearer <token>`；雲端模式一律需要此 token，並只在 App 與翻譯伺服器間的原生 HTTP request 使用。Token 不會交給 WebView。
 
 App 對預設模型可由免 Token 的 `GET <baseUrl>/health` 取得明確的 `model` 與 `cacheNamespace`；其他已選模型則由 `GET <baseUrl>/v1/models` 取得對應 namespace。有效的 Room 快取身分包含：正規化 Base URL 雜湊、模型對應 namespace、章節、原文雜湊，以及來源／目標語言組合。伺服器、模型、提示版本或任一語言改變時不會誤套舊譯文。服務暫時離線時，App 可使用該伺服器與模型最近一次成功保存的 namespace，讓已看過內容仍可顯示。
 
@@ -110,13 +109,13 @@ App 對預設模型可由免 Token 的 `GET <baseUrl>/health` 取得明確的 `m
 - `browser/`：DataStore 瀏覽工作階段，保存分頁與書籤；資料修復會保證至少保留一個分頁並移除重複書籤。
 - `web/`：WebView 安全設定、Cookie／登入、HTTP(S) 導覽與使用者手勢新視窗轉送、靜態段落擷取、Base64 JSON 譯文渲染、顯示模式，以及頁面 generation／URL 驗證。未向網頁暴露 `addJavascriptInterface`。
 - `translation/`：畫面優先／後續預取、批次控制、模型 namespace 與語言快取隔離、流程編排。
-- `network/`：OkHttp 本機伺服器契約、Gemini／OpenAI／xAI 直接 API、模型清單、憑證標頭、錯誤及 response ID／model／namespace 驗證。
+- `network/`：OkHttp 翻譯伺服器契約、模型清單、雲端憑證上傳、錯誤及 response ID／model／namespace 驗證。
 - `cache/`：Room 譯文快取，以章節與原文 SHA-256 重用；不依賴易變動的 DOM id。
-- `settings/`：DataStore 持久化翻譯方式、API Base URL、本機 Token、各雲端服務金鑰、模型、來源語言、目標語言與原文／雙語／譯文精確模式；舊版 `show_original` 會遷移成對應模式。
+- `settings/`：DataStore 持久化翻譯方式、API Base URL、伺服器 Token、模型、來源語言、目標語言與原文／雙語／譯文精確模式；舊版 App 內的雲端金鑰會刪除，`show_original` 會遷移成對應模式。
 - `ui/`：Compose 瀏覽器畫面、分頁／書籤面板、含顯示模式的翻譯設定與 actor/debounce 狀態管理；換頁或切換分頁會取消或忽略過期工作。
 
 WebView 只允許 HTTP(S) 主頁導覽，停用檔案／content 存取與混合內容。使用者手勢觸發的新視窗由暫時 WebView 解析，首個 HTTP(S) URL 轉入目前分頁後立即銷毀，不提供額外原生橋接。所有譯文先序列化成 JSON 再 Base64 編碼，不把網站或 LLM 字串拼入 JavaScript 原始碼；每次套用前都比對目前 URL 與頁面 generation。
 
 ## 可攜性
 
-App 只依賴標準 AndroidX、Room、DataStore 與 OkHttp；可直接使用 Gemini、OpenAI 或 xAI，也可讓本機伺服器位於 Windows、macOS 或其他主機，只需維持 API 契約並修改 Base URL。本機預設 `qwen3.5-9b` 仍可由伺服器公告的其他模型取代。
+App 只依賴標準 AndroidX、Room、DataStore 與 OkHttp；伺服器可代理 Gemini、OpenAI 或 xAI，也可位於 Windows、macOS 或其他主機，只需維持 API 契約並修改 Base URL。本機預設 `qwen3.5-9b` 仍可由伺服器公告的其他模型取代。

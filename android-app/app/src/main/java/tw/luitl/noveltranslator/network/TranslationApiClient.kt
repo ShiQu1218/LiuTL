@@ -23,6 +23,7 @@ import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import tw.luitl.noveltranslator.translation.DEFAULT_TRANSLATION_MODEL
+import tw.luitl.noveltranslator.translation.TranslationProvider
 
 @Serializable
 data class TranslationRequest(
@@ -31,6 +32,7 @@ data class TranslationRequest(
     val targetLanguage: String,
     val items: List<TranslationRequestItem>,
     val model: String = DEFAULT_TRANSLATION_MODEL,
+    val provider: String = TranslationProvider.LOCAL_SERVER.wireName,
 )
 
 @Serializable
@@ -77,6 +79,22 @@ data class TranslationModelInfo(
     val cacheNamespace: String,
 )
 
+@Serializable
+data class ProviderCredentialCatalog(
+    val providers: List<ProviderCredentialStatus>,
+)
+
+@Serializable
+data class ProviderCredentialStatus(
+    val provider: String,
+    val configured: Boolean,
+)
+
+@Serializable
+private data class ProviderCredentialRequest(
+    val apiKey: String,
+)
+
 class TranslationApiException(message: String, cause: Throwable? = null) : Exception(message, cause)
 
 class TranslationApiClient(
@@ -87,16 +105,26 @@ class TranslationApiClient(
         encodeDefaults = true
     },
 ) {
-    suspend fun fetchModelCatalog(baseUrl: String): TranslationModelCatalog = withContext(Dispatchers.IO) {
-        val endpoint = resolveEndpoint(baseUrl, "v1/models")
-        val call = client.newCall(
-            Request.Builder()
-                .url(endpoint)
-                .get()
-                .header("Accept", "application/json")
-                .build(),
+    suspend fun fetchModelCatalog(
+        baseUrl: String,
+        apiToken: String = "",
+        provider: TranslationProvider = TranslationProvider.LOCAL_SERVER,
+    ): TranslationModelCatalog = withContext(Dispatchers.IO) {
+        val endpointBuilder = resolveEndpoint(baseUrl, "v1/models").newBuilder()
+        if (provider.usesCloudProvider) {
+            endpointBuilder.addQueryParameter("provider", provider.wireName)
+        }
+        val endpoint = endpointBuilder.build()
+        val requestBuilder = Request.Builder()
+            .url(endpoint)
+            .get()
+            .header("Accept", "application/json")
+        addBearerToken(requestBuilder, apiToken)
+        val call = client.newCall(requestBuilder.build())
+        call.timeout().timeout(
+            if (provider.usesCloudProvider) 20 else 4,
+            TimeUnit.SECONDS,
         )
-        call.timeout().timeout(4, TimeUnit.SECONDS)
         call.awaitForServer(endpoint).use { response ->
             val body = response.body?.string().orEmpty()
             if (!response.isSuccessful) {
@@ -109,6 +137,84 @@ class TranslationApiClient(
             }
             validateModelCatalog(catalog)
             catalog
+        }
+    }
+
+    suspend fun fetchProviderCredentialCatalog(
+        baseUrl: String,
+        apiToken: String,
+    ): ProviderCredentialCatalog = withContext(Dispatchers.IO) {
+        val endpoint = resolveEndpoint(baseUrl, "v1/providers")
+        val requestBuilder = Request.Builder()
+            .url(endpoint)
+            .get()
+            .header("Accept", "application/json")
+        addBearerToken(requestBuilder, apiToken)
+        client.newCall(requestBuilder.build()).awaitForServer(endpoint).use { response ->
+            val body = response.body?.string().orEmpty()
+            if (!response.isSuccessful) {
+                throw serverRequestError("讀取雲端 API 金鑰狀態失敗", response.code, body)
+            }
+            val catalog = runCatching {
+                json.decodeFromString(ProviderCredentialCatalog.serializer(), body)
+            }.getOrElse {
+                throw TranslationApiException("翻譯伺服器回傳的雲端金鑰狀態格式不正確")
+            }
+            if (catalog.providers.any { status ->
+                    TranslationProvider.entries.none { provider ->
+                        provider.wireName == status.provider
+                    }
+                }
+            ) {
+                throw TranslationApiException("翻譯伺服器回傳未知的雲端服務")
+            }
+            catalog
+        }
+    }
+
+    suspend fun isProviderCredentialConfigured(
+        baseUrl: String,
+        apiToken: String,
+        provider: TranslationProvider,
+    ): Boolean = fetchProviderCredentialCatalog(baseUrl, apiToken)
+        .providers
+        .firstOrNull { status -> status.provider == provider.wireName }
+        ?.configured
+        ?: false
+
+    suspend fun saveProviderCredential(
+        baseUrl: String,
+        apiToken: String,
+        provider: TranslationProvider,
+        apiKey: String,
+    ): ProviderCredentialStatus = withContext(Dispatchers.IO) {
+        require(provider.usesCloudProvider) { "本機翻譯伺服器不需要雲端 API 金鑰" }
+        require(apiKey.trim().isNotEmpty()) { "請輸入 ${provider.wireName} API 金鑰" }
+        val endpoint = resolveEndpoint(baseUrl, "v1/providers/${provider.wireName}/credential")
+        val requestBuilder = Request.Builder()
+            .url(endpoint)
+            .put(
+                json.encodeToString(
+                    ProviderCredentialRequest.serializer(),
+                    ProviderCredentialRequest(apiKey.trim()),
+                ).toRequestBody(JSON_MEDIA_TYPE),
+            )
+            .header("Accept", "application/json")
+        addBearerToken(requestBuilder, apiToken)
+        client.newCall(requestBuilder.build()).awaitForServer(endpoint).use { response ->
+            val body = response.body?.string().orEmpty()
+            if (!response.isSuccessful) {
+                throw serverRequestError("儲存雲端 API 金鑰失敗", response.code, body)
+            }
+            val status = runCatching {
+                json.decodeFromString(ProviderCredentialStatus.serializer(), body)
+            }.getOrElse {
+                throw TranslationApiException("翻譯伺服器回傳的雲端金鑰狀態格式不正確")
+            }
+            if (status.provider != provider.wireName || !status.configured) {
+                throw TranslationApiException("翻譯伺服器未確認雲端 API 金鑰")
+            }
+            status
         }
     }
 
@@ -169,9 +275,7 @@ class TranslationApiClient(
             )
             .header("Accept", "application/json")
 
-        apiToken.trim().takeIf(String::isNotEmpty)?.let { token ->
-            requestBuilder.header("Authorization", "Bearer $token")
-        }
+        addBearerToken(requestBuilder, apiToken)
 
         client.newCall(requestBuilder.build()).awaitForServer(endpoint).use { response ->
             val body = response.body?.string().orEmpty()
@@ -203,6 +307,23 @@ class TranslationApiClient(
             validateResponse(payload, decoded)
             decoded
         }
+    }
+
+    private fun serverRequestError(
+        operation: String,
+        responseCode: Int,
+        body: String,
+    ): TranslationApiException {
+        val apiError = runCatching {
+            json.decodeFromString(ApiErrorEnvelope.serializer(), body).error
+        }.getOrNull()
+        val errorCode = apiError?.code?.takeIf(String::isNotBlank)
+        val detail = apiError?.message?.takeIf(String::isNotBlank)
+        return TranslationApiException(
+            "$operation（HTTP $responseCode" +
+                (errorCode?.let { "/$it" } ?: "") + ")" +
+                (detail?.let { "：${it.take(240)}" } ?: ""),
+        )
     }
 
     companion object {
@@ -255,6 +376,12 @@ class TranslationApiClient(
                 throw TranslationApiException("翻譯伺服器回傳的快取命名空間格式不正確")
             }
         }
+    }
+}
+
+private fun addBearerToken(requestBuilder: Request.Builder, apiToken: String) {
+    apiToken.trim().takeIf(String::isNotEmpty)?.let { token ->
+        requestBuilder.header("Authorization", "Bearer $token")
     }
 }
 

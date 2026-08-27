@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onEach
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.io.IOException
 import tw.luitl.noveltranslator.translation.TranslationProvider
@@ -38,17 +39,7 @@ data class AppSettings(
     val targetLanguage: String = DEFAULT_TARGET_LANGUAGE,
     val displayMode: TranslationDisplayPreference = TranslationDisplayPreference.BILINGUAL,
     val translationProvider: TranslationProvider = TranslationProvider.LOCAL_SERVER,
-    val geminiApiKey: String = "",
-    val openAiApiKey: String = "",
-    val grokApiKey: String = "",
 )
-
-fun AppSettings.apiCredential(): String = when (translationProvider) {
-    TranslationProvider.LOCAL_SERVER -> apiToken
-    TranslationProvider.GEMINI -> geminiApiKey
-    TranslationProvider.OPENAI -> openAiApiKey
-    TranslationProvider.GROK -> grokApiKey
-}
 
 private val Context.dataStore by preferencesDataStore(name = "app_settings")
 
@@ -68,9 +59,11 @@ private class DataStoreSettingsStore(context: Context) : SettingsStore {
         val displayMode = stringPreferencesKey("display_mode")
         val showOriginal = booleanPreferencesKey("show_original")
         val translationProvider = stringPreferencesKey("translation_provider")
-        val geminiApiKey = stringPreferencesKey("gemini_api_key")
-        val openAiApiKey = stringPreferencesKey("openai_api_key")
-        val grokApiKey = stringPreferencesKey("grok_api_key")
+        // Version 0.2.4 stored cloud API keys in the app. Remove these legacy keys as
+        // soon as settings are opened; cloud credentials now live only on the server.
+        val legacyGeminiApiKey = stringPreferencesKey("gemini_api_key")
+        val legacyOpenAiApiKey = stringPreferencesKey("openai_api_key")
+        val legacyGrokApiKey = stringPreferencesKey("grok_api_key")
     }
 
     private val dataStore = context.dataStore
@@ -78,6 +71,19 @@ private class DataStoreSettingsStore(context: Context) : SettingsStore {
     override val settings: Flow<AppSettings> = dataStore.data
         .catch { error ->
             if (error is IOException) emit(emptyPreferences()) else throw error
+        }
+        .onEach { preferences ->
+            if (
+                preferences[Keys.legacyGeminiApiKey] != null ||
+                preferences[Keys.legacyOpenAiApiKey] != null ||
+                preferences[Keys.legacyGrokApiKey] != null
+            ) {
+                dataStore.edit { mutablePreferences ->
+                    mutablePreferences.remove(Keys.legacyGeminiApiKey)
+                    mutablePreferences.remove(Keys.legacyOpenAiApiKey)
+                    mutablePreferences.remove(Keys.legacyGrokApiKey)
+                }
+            }
         }
         .map { preferences ->
             val displayMode = migrateDisplayMode(
@@ -105,15 +111,6 @@ private class DataStoreSettingsStore(context: Context) : SettingsStore {
                 translationProvider = TranslationProvider.fromStored(
                     runCatching { preferences[Keys.translationProvider] }.getOrNull(),
                 ),
-                geminiApiKey = runCatching { preferences[Keys.geminiApiKey] }
-                    .getOrNull()
-                    .orEmpty(),
-                openAiApiKey = runCatching { preferences[Keys.openAiApiKey] }
-                    .getOrNull()
-                    .orEmpty(),
-                grokApiKey = runCatching { preferences[Keys.grokApiKey] }
-                    .getOrNull()
-                    .orEmpty(),
             )
         }
 
@@ -127,9 +124,9 @@ private class DataStoreSettingsStore(context: Context) : SettingsStore {
             preferences[Keys.targetLanguage] = settings.targetLanguage
             preferences[Keys.displayMode] = settings.displayMode.name
             preferences[Keys.translationProvider] = settings.translationProvider.name
-            preferences[Keys.geminiApiKey] = settings.geminiApiKey
-            preferences[Keys.openAiApiKey] = settings.openAiApiKey
-            preferences[Keys.grokApiKey] = settings.grokApiKey
+            preferences.remove(Keys.legacyGeminiApiKey)
+            preferences.remove(Keys.legacyOpenAiApiKey)
+            preferences.remove(Keys.legacyGrokApiKey)
             // Keep the old key coherent for downgrade compatibility.
             preferences[Keys.showOriginal] =
                 settings.displayMode != TranslationDisplayPreference.TRANSLATION
@@ -192,10 +189,12 @@ class SettingsRepository private constructor(
     }
 
     suspend fun save(settings: AppSettings): AppSettings {
-        val normalized = validateSettings(settings)
+        val normalized = normalize(settings)
         store.write(normalized)
         return normalized
     }
+
+    fun normalize(settings: AppSettings): AppSettings = validateSettings(settings)
 
     suspend fun saveTranslationSettings(
         translationModel: String,
@@ -220,9 +219,6 @@ private fun validateSettings(settings: AppSettings): AppSettings {
     val model = settings.translationModel.trim()
     val sourceLanguage = settings.sourceLanguage.trim()
     val targetLanguage = settings.targetLanguage.trim()
-    val geminiApiKey = settings.geminiApiKey.trim()
-    val openAiApiKey = settings.openAiApiKey.trim()
-    val grokApiKey = settings.grokApiKey.trim()
     require(model.isNotEmpty()) { "請選擇翻譯模型" }
     require(
         settings.translationProvider == TranslationProvider.LOCAL_SERVER ||
@@ -230,30 +226,17 @@ private fun validateSettings(settings: AppSettings): AppSettings {
     ) { "所選模型不適用於目前的翻譯服務" }
     require(sourceLanguage.isNotEmpty()) { "請選擇來源語言" }
     require(targetLanguage.isNotEmpty()) { "請選擇目標語言" }
-    val selectedApiKey = when (settings.translationProvider) {
-        TranslationProvider.LOCAL_SERVER -> null
-        TranslationProvider.GEMINI -> geminiApiKey
-        TranslationProvider.OPENAI -> openAiApiKey
-        TranslationProvider.GROK -> grokApiKey
-    }
-    require(selectedApiKey == null || selectedApiKey.isNotEmpty()) {
-        "請輸入所選翻譯服務的 API 金鑰"
-    }
-    val serverBaseUrl = if (settings.translationProvider == TranslationProvider.LOCAL_SERVER) {
-        normalizeBaseUrl(settings.serverBaseUrl)
-    } else {
-        runCatching { normalizeBaseUrl(settings.serverBaseUrl) }
-            .getOrDefault(DEFAULT_SERVER_BASE_URL)
+    val serverBaseUrl = normalizeBaseUrl(settings.serverBaseUrl)
+    val apiToken = settings.apiToken.trim()
+    require(!settings.translationProvider.usesCloudProvider || apiToken.isNotEmpty()) {
+        "使用雲端 API 前，請輸入翻譯伺服器 Token"
     }
     return settings.copy(
         serverBaseUrl = serverBaseUrl,
-        apiToken = settings.apiToken.trim(),
+        apiToken = apiToken,
         translationModel = model,
         sourceLanguage = sourceLanguage,
         targetLanguage = targetLanguage,
-        geminiApiKey = geminiApiKey,
-        openAiApiKey = openAiApiKey,
-        grokApiKey = grokApiKey,
     )
 }
 
@@ -274,9 +257,6 @@ internal fun sanitizeStoredSettings(settings: AppSettings): AppSettings {
             .ifEmpty { DEFAULT_SOURCE_LANGUAGE },
         targetLanguage = settings.targetLanguage.trim()
             .ifEmpty { DEFAULT_TARGET_LANGUAGE },
-        geminiApiKey = settings.geminiApiKey.trim(),
-        openAiApiKey = settings.openAiApiKey.trim(),
-        grokApiKey = settings.grokApiKey.trim(),
     )
 }
 

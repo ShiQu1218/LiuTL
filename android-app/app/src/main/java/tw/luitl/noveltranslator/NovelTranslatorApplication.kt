@@ -6,7 +6,6 @@ import okhttp3.OkHttpClient
 import tw.luitl.noveltranslator.browser.BrowserRepository
 import tw.luitl.noveltranslator.cache.AppDatabase
 import tw.luitl.noveltranslator.cache.RoomTranslationCache
-import tw.luitl.noveltranslator.network.DirectTranslationApiClient
 import tw.luitl.noveltranslator.network.TranslationApiClient
 import tw.luitl.noveltranslator.settings.SettingsRepository
 import tw.luitl.noveltranslator.translation.TranslationEngine
@@ -40,7 +39,6 @@ class NovelTranslatorApplication : Application() {
         TranslationEngine(
             apiClient = TranslationApiClient(httpClient),
             cache = RoomTranslationCache(database.translationDao()),
-            directApiClient = DirectTranslationApiClient(httpClient),
         )
     }
 }
