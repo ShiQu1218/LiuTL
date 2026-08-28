@@ -731,7 +731,7 @@ private fun AddressBar(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            if (!isCompact) {
+            if (!isCompact && currentUrl.isBlank()) {
                 Surface(
                     modifier = Modifier.size(48.dp),
                     shape = CircleShape,
@@ -740,17 +740,14 @@ private fun AddressBar(
                     shadowElevation = 4.dp,
                 ) {
                     IconButton(
-                        onClick = if (currentUrl.isBlank()) onBack else onCookies,
-                        enabled = if (currentUrl.isBlank()) canGoBack else true,
+                        onClick = onBack,
+                        enabled = canGoBack,
                     ) {
                         Icon(
-                            painter = painterResource(
-                                if (currentUrl.isBlank()) R.drawable.ic_arrow_back_24
-                                else R.drawable.ic_cookie_24,
-                            ),
-                            contentDescription = if (currentUrl.isBlank()) "上一頁" else "Cookie 與網站資料",
+                            painter = painterResource(R.drawable.ic_arrow_back_24),
+                            contentDescription = "上一頁",
                             tint = Color.White.copy(
-                                alpha = if (currentUrl.isBlank() && !canGoBack) 0.42f else 1f,
+                                alpha = if (!canGoBack) 0.42f else 1f,
                             ),
                         )
                     }
@@ -810,25 +807,34 @@ private fun AddressBar(
                                 .padding(horizontal = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Icon(
-                                painter = painterResource(
-                                    if (!isEditing && !isCompact && currentUrl.startsWith("https://")) {
-                                        R.drawable.ic_lock_24
+                            if (!isEditing && currentUrl.isNotBlank()) {
+                                IconButton(
+                                    onClick = onCookies,
+                                    modifier = Modifier.size(40.dp),
+                                ) {
+                                    Icon(
+                                        painter = painterResource(R.drawable.ic_cookie_24),
+                                        contentDescription = "Cookie 與網站資料",
+                                        modifier = Modifier.size(22.dp),
+                                        tint = if (privateBrowsing) Color.White.copy(alpha = 0.82f)
+                                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            } else {
+                                Icon(
+                                    painter = painterResource(R.drawable.ic_search_24),
+                                    contentDescription = null,
+                                    modifier = Modifier
+                                        .padding(start = 8.dp)
+                                        .size(17.dp),
+                                    tint = if (isEditing) {
+                                        if (privateBrowsing) Color.White else MaterialTheme.colorScheme.primary
                                     } else {
-                                        R.drawable.ic_search_24
+                                        if (privateBrowsing) Color.White.copy(alpha = 0.68f)
+                                        else MaterialTheme.colorScheme.onSurfaceVariant
                                     },
-                                ),
-                                contentDescription = null,
-                                modifier = Modifier
-                                    .padding(start = 8.dp)
-                                    .size(17.dp),
-                                tint = if (isEditing) {
-                                    if (privateBrowsing) Color.White else MaterialTheme.colorScheme.primary
-                                } else {
-                                    if (privateBrowsing) Color.White.copy(alpha = 0.68f)
-                                    else MaterialTheme.colorScheme.onSurfaceVariant
-                                },
-                            )
+                                )
+                            }
                             Box(
                                 modifier = Modifier
                                     .weight(1f)
