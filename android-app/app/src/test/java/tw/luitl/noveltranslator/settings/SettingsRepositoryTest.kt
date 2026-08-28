@@ -118,6 +118,7 @@ class SettingsRepositoryTest {
         assertEquals(DEFAULT_SOURCE_LANGUAGE, legacy.sourceLanguage)
         assertEquals(DEFAULT_TARGET_LANGUAGE, legacy.targetLanguage)
         assertEquals(TranslationDisplayPreference.BILINGUAL, legacy.displayMode)
+        assertTrue(legacy.novelTerminologyMemoryEnabled)
     }
 
     @Test
@@ -137,6 +138,19 @@ class SettingsRepositoryTest {
         assertEquals("ja", reloaded.sourceLanguage)
         assertEquals("zh-Hant-TW", reloaded.targetLanguage)
         assertEquals(TranslationDisplayPreference.ORIGINAL, reloaded.displayMode)
+    }
+
+    @Test
+    fun `novel terminology memory setting survives repository recreation`() = runTest {
+        val store = MemorySettingsStore()
+        SettingsRepository(store).save(
+            AppSettings(
+                serverBaseUrl = "https://translate.example.com/",
+                novelTerminologyMemoryEnabled = false,
+            ),
+        )
+
+        assertEquals(false, SettingsRepository(store).settings.first().novelTerminologyMemoryEnabled)
     }
 
     @Test

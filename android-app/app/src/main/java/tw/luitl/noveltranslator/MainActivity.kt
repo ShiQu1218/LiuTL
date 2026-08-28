@@ -426,6 +426,8 @@ private fun BrowserScreen(
             onModelChanged = viewModel::onModelNameChanged,
             onSourceLanguageChanged = viewModel::onSourceLanguageChanged,
             onTargetLanguageChanged = viewModel::onTargetLanguageChanged,
+            onNovelTerminologyMemoryEnabledChanged =
+                viewModel::onNovelTerminologyMemoryEnabledChanged,
             onDisplayModeChanged = viewModel::onDisplayModeChanged,
             onServerUrlChanged = viewModel::onServerBaseUrlChanged,
             onTokenChanged = viewModel::onApiTokenChanged,
@@ -1930,6 +1932,7 @@ private fun TranslationSettingsSheet(
     onModelChanged: (String) -> Unit,
     onSourceLanguageChanged: (String) -> Unit,
     onTargetLanguageChanged: (String) -> Unit,
+    onNovelTerminologyMemoryEnabledChanged: (Boolean) -> Unit,
     onDisplayModeChanged: (TranslationDisplayMode) -> Unit,
     onServerUrlChanged: (String) -> Unit,
     onTokenChanged: (String) -> Unit,
@@ -2034,6 +2037,31 @@ private fun TranslationSettingsSheet(
                     optionLabel = { code -> languageLabel(code, TARGET_LANGUAGES) },
                     onSelected = onTargetLanguageChanged,
                 )
+            }
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("小說名詞記憶", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            text = if (state.novelTerminologyMemoryEnabled) {
+                                "跨章節套用並累積小說的人名與專有名詞。"
+                            } else {
+                                "停止跨章節套用與累積小說名詞；既有名詞不會刪除。"
+                            },
+                            modifier = Modifier.padding(top = 3.dp),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                    Switch(
+                        checked = state.novelTerminologyMemoryEnabled,
+                        onCheckedChange = onNovelTerminologyMemoryEnabledChanged,
+                        enabled = !state.isTranslationSettingsSaving,
+                    )
+                }
             }
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {

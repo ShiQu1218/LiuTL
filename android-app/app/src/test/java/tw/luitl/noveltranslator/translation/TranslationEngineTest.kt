@@ -130,7 +130,41 @@ class TranslationEngineTest {
     }
 
     @Test
-    fun `persistent non novel context is isolated and sends bounded private metadata`() = runTest {
+    fun `disabled novel terminology memory preserves automatic novel detection with session retention`() = runTest {
+        val namespace = "sha256:${"f".repeat(64)}"
+        server.enqueue(
+            MockResponse().setBody(
+                """{"translations":[{"id":"p1","text":"譯文","cached":false}],"model":"qwen3.5-9b","cacheNamespace":"$namespace"}""",
+            ),
+        )
+        val result = TranslationEngine(
+            apiClient = TranslationApiClient(OkHttpClient()),
+            cache = MemoryTranslationCache(),
+        ).translateViewport(
+            snapshot = PageSnapshot(
+                generation = 1,
+                pageUrl = "https://novel.example/books/skyline/chapter/1",
+                title = "Skyline — Chapter 1",
+                paragraphs = listOf(PageParagraph("p1", "source", 0, isVisible = true)),
+            ),
+            baseUrl = server.url("/").toString(),
+            apiToken = "",
+            options = TranslationOptions(
+                contentType = "auto",
+                retention = "scope",
+                novelTerminologyMemoryEnabled = false,
+            ),
+            render = { true },
+        )
+
+        assertEquals(1, result.translatedCount)
+        val body = server.takeRequest().body.readUtf8()
+        assertTrue(body.contains("\"contentType\":\"auto\""))
+        assertTrue(body.contains("\"retention\":\"session\""))
+    }
+
+    @Test
+    fun `disabled novel terminology memory leaves non novel retention unchanged`() = runTest {
         val namespace = "sha256:${"e".repeat(64)}"
         server.enqueue(
             MockResponse().setBody(
@@ -156,6 +190,7 @@ class TranslationEngineTest {
                 contentType = "technical",
                 scopeId = "docs-v1",
                 retention = "scope",
+                novelTerminologyMemoryEnabled = false,
                 author = "A".repeat(300),
             ),
             render = { true },

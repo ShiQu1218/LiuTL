@@ -357,14 +357,24 @@ class TranslationEngine(
     private fun translationRequestContextFor(
         snapshot: PageSnapshot,
         options: TranslationOptions,
-    ): TranslationRequestContext = TranslationRequestContext(
-        contentType = contextContentTypeFor(options.contentType),
-        scopeId = contextScopeIdFor(options.scopeId),
-        sourceUrl = contextSourceUrlFor(snapshot.pageUrl),
-        title = contextTitleFor(snapshot.title),
-        author = contextAuthorFor(options.author),
-        retention = contextRetentionFor(options.retention),
-    )
+    ): TranslationRequestContext {
+        val contentType = contextContentTypeFor(options.contentType)
+        val retention = if (
+            !options.novelTerminologyMemoryEnabled && contentType in setOf("auto", "novel")
+        ) {
+            "session"
+        } else {
+            contextRetentionFor(options.retention)
+        }
+        return TranslationRequestContext(
+            contentType = contentType,
+            scopeId = contextScopeIdFor(options.scopeId),
+            sourceUrl = contextSourceUrlFor(snapshot.pageUrl),
+            title = contextTitleFor(snapshot.title),
+            author = contextAuthorFor(options.author),
+            retention = retention,
+        )
+    }
 
     private fun contextStateKeyFor(
         snapshot: PageSnapshot,

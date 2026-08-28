@@ -39,6 +39,8 @@ data class AppSettings(
     val targetLanguage: String = DEFAULT_TARGET_LANGUAGE,
     val displayMode: TranslationDisplayPreference = TranslationDisplayPreference.BILINGUAL,
     val translationProvider: TranslationProvider = TranslationProvider.LOCAL_SERVER,
+    /** Enables scoped novel terminology lookup and candidate retention. */
+    val novelTerminologyMemoryEnabled: Boolean = true,
 )
 
 private val Context.dataStore by preferencesDataStore(name = "app_settings")
@@ -59,6 +61,7 @@ private class DataStoreSettingsStore(context: Context) : SettingsStore {
         val displayMode = stringPreferencesKey("display_mode")
         val showOriginal = booleanPreferencesKey("show_original")
         val translationProvider = stringPreferencesKey("translation_provider")
+        val novelTerminologyMemoryEnabled = booleanPreferencesKey("novel_terminology_memory_enabled")
         // Version 0.2.4 stored cloud API keys in the app. Remove these legacy keys as
         // soon as settings are opened; cloud credentials now live only on the server.
         val legacyGeminiApiKey = stringPreferencesKey("gemini_api_key")
@@ -111,6 +114,9 @@ private class DataStoreSettingsStore(context: Context) : SettingsStore {
                 translationProvider = TranslationProvider.fromStored(
                     runCatching { preferences[Keys.translationProvider] }.getOrNull(),
                 ),
+                novelTerminologyMemoryEnabled = runCatching {
+                    preferences[Keys.novelTerminologyMemoryEnabled]
+                }.getOrNull() ?: true,
             )
         }
 
@@ -124,6 +130,7 @@ private class DataStoreSettingsStore(context: Context) : SettingsStore {
             preferences[Keys.targetLanguage] = settings.targetLanguage
             preferences[Keys.displayMode] = settings.displayMode.name
             preferences[Keys.translationProvider] = settings.translationProvider.name
+            preferences[Keys.novelTerminologyMemoryEnabled] = settings.novelTerminologyMemoryEnabled
             preferences.remove(Keys.legacyGeminiApiKey)
             preferences.remove(Keys.legacyOpenAiApiKey)
             preferences.remove(Keys.legacyGrokApiKey)

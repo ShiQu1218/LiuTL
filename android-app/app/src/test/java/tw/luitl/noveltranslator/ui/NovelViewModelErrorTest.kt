@@ -2,6 +2,7 @@ package tw.luitl.noveltranslator.ui
 
 import org.junit.Assert.assertEquals
 import org.junit.Test
+import tw.luitl.noveltranslator.settings.AppSettings
 
 class NovelViewModelErrorTest {
     @Test
@@ -18,5 +19,14 @@ class NovelViewModelErrorTest {
             "本機翻譯快取寫入失敗",
             userFacingErrorMessage(IllegalStateException("  本機翻譯快取寫入失敗  ")),
         )
+    }
+
+    @Test
+    fun `translation options inherit novel terminology memory setting`() {
+        val options = translationOptionsFor(
+            AppSettings(novelTerminologyMemoryEnabled = false),
+        )
+
+        assertEquals(false, options.novelTerminologyMemoryEnabled)
     }
 }

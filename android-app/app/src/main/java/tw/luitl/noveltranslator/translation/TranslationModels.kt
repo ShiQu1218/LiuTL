@@ -58,6 +58,8 @@ data class TranslationOptions(
     val scopeId: String? = null,
     /** Requested glossary retention policy. */
     val retention: String = "auto",
+    /** Whether novel terminology may be retained and reused across chapters. */
+    val novelTerminologyMemoryEnabled: Boolean = true,
     /** Optional work or document author used to disambiguate a persistent scope. */
     val author: String? = null,
 )

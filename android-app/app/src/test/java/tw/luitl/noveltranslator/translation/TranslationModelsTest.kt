@@ -13,6 +13,11 @@ class TranslationModelsTest {
     }
 
     @Test
+    fun `novel terminology memory is enabled by default`() {
+        assertEquals(true, TranslationOptions().novelTerminologyMemoryEnabled)
+    }
+
+    @Test
     fun `chapter key ignores fragments but preserves chapter query`() {
         val first = chapterKeyFor("HTTPS://Example.COM/book/../chapter/7?part=1#top")
         val same = chapterKeyFor("https://example.com/chapter/7?part=1#reader-position")

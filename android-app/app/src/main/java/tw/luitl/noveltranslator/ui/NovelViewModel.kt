@@ -39,6 +39,14 @@ import java.util.UUID
 typealias TranslationDisplayMode =
     tw.luitl.noveltranslator.translation.TranslationDisplayMode
 
+internal fun translationOptionsFor(settings: AppSettings): TranslationOptions = TranslationOptions(
+    provider = settings.translationProvider,
+    model = settings.translationModel,
+    sourceLanguage = settings.sourceLanguage,
+    targetLanguage = settings.targetLanguage,
+    novelTerminologyMemoryEnabled = settings.novelTerminologyMemoryEnabled,
+)
+
 data class BrowserNavigationRequest(
     val id: Long,
     val tabId: String,
@@ -75,6 +83,7 @@ data class NovelUiState(
     val modelName: String = AppSettings().translationModel,
     val sourceLanguage: String = AppSettings().sourceLanguage,
     val targetLanguage: String = AppSettings().targetLanguage,
+    val novelTerminologyMemoryEnabled: Boolean = AppSettings().novelTerminologyMemoryEnabled,
     val availableModels: List<String> = TranslationProvider.LOCAL_SERVER.builtInModels,
     val isModelListLoading: Boolean = false,
     val translationSettingsError: String? = null,
@@ -144,6 +153,7 @@ class NovelViewModel(
                         modelName = settings.translationModel,
                         sourceLanguage = settings.sourceLanguage,
                         targetLanguage = settings.targetLanguage,
+                        novelTerminologyMemoryEnabled = settings.novelTerminologyMemoryEnabled,
                         availableModels = (
                             settings.translationProvider.builtInModels + settings.translationModel
                             ).distinct(),
@@ -280,6 +290,15 @@ class NovelViewModel(
         viewModelScope.launch { pageGateway.applyDisplayMode(mode) }
     }
 
+    fun onNovelTerminologyMemoryEnabledChanged(enabled: Boolean) {
+        _uiState.update {
+            it.copy(
+                novelTerminologyMemoryEnabled = enabled,
+                translationSettingsError = null,
+            )
+        }
+    }
+
     fun onTranslationSettingsOpened() {
         loadProviderCredentialStatuses()
         loadModelCatalog(_uiState.value.translationProvider)
@@ -398,6 +417,7 @@ class NovelViewModel(
                     ).distinct(),
                 sourceLanguage = settings.sourceLanguage,
                 targetLanguage = settings.targetLanguage,
+                novelTerminologyMemoryEnabled = settings.novelTerminologyMemoryEnabled,
                 displayMode = mode,
                 isModelListLoading = false,
                 translationSettingsError = null,
@@ -429,6 +449,7 @@ class NovelViewModel(
                         sourceLanguage = draft.sourceLanguage,
                         targetLanguage = draft.targetLanguage,
                         displayMode = draft.displayMode.toPreference(),
+                        novelTerminologyMemoryEnabled = draft.novelTerminologyMemoryEnabled,
                     ),
                 )
                 if (normalized.translationProvider.usesCloudProvider) {
@@ -459,7 +480,9 @@ class NovelViewModel(
                         previousSettings.serverBaseUrl != saved.serverBaseUrl ||
                         previousSettings.translationModel != saved.translationModel ||
                         previousSettings.sourceLanguage != saved.sourceLanguage ||
-                        previousSettings.targetLanguage != saved.targetLanguage
+                        previousSettings.targetLanguage != saved.targetLanguage ||
+                        previousSettings.novelTerminologyMemoryEnabled !=
+                            saved.novelTerminologyMemoryEnabled
                 currentSettings = saved
                 if (translationIdentityChanged) cancelPageWork()
                 _uiState.update {
@@ -474,6 +497,7 @@ class NovelViewModel(
                             ).distinct(),
                         sourceLanguage = saved.sourceLanguage,
                         targetLanguage = saved.targetLanguage,
+                        novelTerminologyMemoryEnabled = saved.novelTerminologyMemoryEnabled,
                         displayMode = saved.displayMode.toDisplayMode(),
                         isModelListLoading = false,
                         settingsExpanded = false,
@@ -930,12 +954,7 @@ class NovelViewModel(
         }
 
         val settings = currentSettings
-        val options = TranslationOptions(
-            provider = settings.translationProvider,
-            model = settings.translationModel,
-            sourceLanguage = settings.sourceLanguage,
-            targetLanguage = settings.targetLanguage,
-        )
+        val options = translationOptionsFor(settings)
         try {
             when (request.mode) {
                 WorkMode.RESTORE_CACHE -> {
