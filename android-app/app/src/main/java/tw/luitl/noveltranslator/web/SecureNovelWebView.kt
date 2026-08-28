@@ -5,6 +5,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Message
+import android.os.SystemClock
 import android.view.View
 import android.webkit.CookieManager
 import android.webkit.RenderProcessGoneDetail
@@ -55,6 +56,7 @@ data class WebViewCallbacks(
     val onNavigationStateChanged: (canGoBack: Boolean, canGoForward: Boolean) -> Unit,
     val onProgress: (Int) -> Unit,
     val onScroll: (scrollY: Int, oldScrollY: Int) -> Unit,
+    val onScrollIdle: () -> Unit,
     val onError: (String) -> Unit,
     val onRendererGone: () -> Unit,
 )
@@ -85,6 +87,30 @@ class SecureNovelWebView(
         cookiePreferences.getBoolean(OPEN_THIRD_PARTY_COOKIES_KEY, true)
     }
     private var disposed = false
+    private var pendingScrollY = 0
+    private var pendingOldScrollY = 0
+    private var scrollFrameCallbackScheduled = false
+    private var scrollIdleDeadlineMillis = 0L
+    private var scrollIdleCheckScheduled = false
+    private val delayedCallbacks = mutableSetOf<Runnable>()
+    private val popupTimeouts = mutableMapOf<WebView, Runnable>()
+    private val scrollFrameCallback = Runnable {
+        scrollFrameCallbackScheduled = false
+        if (!disposed) callbacks.onScroll(pendingScrollY, pendingOldScrollY)
+    }
+    private val scrollIdleCheck = object : Runnable {
+        override fun run() {
+            scrollIdleCheckScheduled = false
+            if (disposed) return
+            val remainingMillis = scrollIdleDeadlineMillis - SystemClock.uptimeMillis()
+            if (remainingMillis > 0) {
+                scrollIdleCheckScheduled = true
+                this@SecureNovelWebView.postDelayed(this, remainingMillis)
+            } else {
+                callbacks.onScrollIdle()
+            }
+        }
+    }
 
     init {
         if (profileName != null) {
@@ -97,6 +123,7 @@ class SecureNovelWebView(
         profileCookieManager = profile?.cookieManager ?: CookieManager.getInstance()
         profileWebStorage = profile?.webStorage ?: WebStorage.getInstance()
         configureWebSettings(settings)
+        setRendererPriorityPolicy(RENDERER_PRIORITY_IMPORTANT, true)
         if (isPrivateBrowsing) {
             importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
         }
@@ -138,8 +165,7 @@ class SecureNovelWebView(
                     if (scheme != "http" && scheme != "https") return false
                     forwarded = true
                     this@SecureNovelWebView.loadUrl(url)
-                    popup.stopLoading()
-                    popup.destroy()
+                    disposePopup(popup)
                     return true
                 }
                 popup.webViewClient = object : WebViewClient() {
@@ -162,10 +188,9 @@ class SecureNovelWebView(
                         forward(url)
                     }
                 }
-                popup.postDelayed(
-                    { if (!forwarded) popup.destroy() },
-                    POPUP_TIMEOUT_MILLIS,
-                )
+                val popupTimeout = Runnable { if (!forwarded) disposePopup(popup) }
+                popupTimeouts[popup] = popupTimeout
+                popup.postDelayed(popupTimeout, POPUP_TIMEOUT_MILLIS)
                 transport.webView = popup
                 resultMsg.sendToTarget()
                 return true
@@ -192,6 +217,7 @@ class SecureNovelWebView(
             }
 
             override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
+                cancelPendingScrollCallbacks()
                 gateway.beginMainFrameNavigation(view, url)
                 callbacks.onPageStarted(url)
                 notifyNavigationState()
@@ -242,7 +268,13 @@ class SecureNovelWebView(
         }
 
         setOnScrollChangeListener { _, _, scrollY, _, oldScrollY ->
-            callbacks.onScroll(scrollY, oldScrollY)
+            pendingScrollY = scrollY
+            if (!scrollFrameCallbackScheduled) {
+                pendingOldScrollY = oldScrollY
+                scrollFrameCallbackScheduled = true
+                postOnAnimation(scrollFrameCallback)
+            }
+            scheduleScrollIdle()
         }
         gateway.attach(this)
     }
@@ -396,17 +428,24 @@ class SecureNovelWebView(
     }
 
     fun dispose() {
+        if (disposed) return
         disposed = true
+        cancelPendingScrollCallbacks()
+        delayedCallbacks.toList().forEach(::removeCallbacks)
+        delayedCallbacks.clear()
+        popupTimeouts.keys.toList().forEach(::disposePopup)
         gateway.detach(this)
         if (isPrivateBrowsing) {
-            clearHistory()
             clearFormData()
             clearCache(true)
         } else {
             profileCookieManager.flush()
         }
         stopLoading()
+        setOnScrollChangeListener(null)
         webChromeClient = null
+        webViewClient = WebViewClient()
+        clearHistory()
         removeAllViews()
         destroy()
     }
@@ -433,6 +472,7 @@ class SecureNovelWebView(
             saveFormData = !isPrivateBrowsing
             safeBrowsingEnabled = true
             mediaPlaybackRequiresUserGesture = true
+            offscreenPreRaster = false
         }
     }
 
@@ -449,12 +489,49 @@ class SecureNovelWebView(
     private fun revealCookieConsentWhenReady(expectedUrl: String) {
         if (!usesCookieConsentViewportWorkaround(expectedUrl)) return
         CONSENT_REVEAL_DELAYS_MILLIS.forEach { delayMillis ->
-            postDelayed({
+            postTrackedDelayed(delayMillis) {
                 if (!disposed && url == expectedUrl) {
                     evaluateJavascript(WebScripts.revealCookieConsent, null)
                 }
-            }, delayMillis)
+            }
         }
+    }
+
+    private fun scheduleScrollIdle() {
+        scrollIdleDeadlineMillis = SystemClock.uptimeMillis() + SCROLL_IDLE_DELAY_MILLIS
+        if (scrollIdleCheckScheduled) return
+        scrollIdleCheckScheduled = true
+        postDelayed(scrollIdleCheck, SCROLL_IDLE_DELAY_MILLIS)
+    }
+
+    private fun cancelPendingScrollIdle() {
+        removeCallbacks(scrollIdleCheck)
+        scrollIdleCheckScheduled = false
+    }
+
+    private fun cancelPendingScrollCallbacks() {
+        removeCallbacks(scrollFrameCallback)
+        scrollFrameCallbackScheduled = false
+        cancelPendingScrollIdle()
+    }
+
+    private fun postTrackedDelayed(delayMillis: Long, block: () -> Unit) {
+        lateinit var callback: Runnable
+        callback = Runnable {
+            delayedCallbacks.remove(callback)
+            if (!disposed) block()
+        }
+        delayedCallbacks += callback
+        postDelayed(callback, delayMillis)
+    }
+
+    private fun disposePopup(popup: WebView) {
+        popupTimeouts.remove(popup)?.let(popup::removeCallbacks)
+        popup.stopLoading()
+        popup.webChromeClient = null
+        popup.webViewClient = WebViewClient()
+        popup.removeAllViews()
+        popup.destroy()
     }
 
     private fun usesCookieConsentViewportWorkaround(url: String): Boolean {
@@ -594,6 +671,7 @@ class SecureNovelWebView(
 
     private companion object {
         const val POPUP_TIMEOUT_MILLIS = 15_000L
+        const val SCROLL_IDLE_DELAY_MILLIS = 320L
         const val MAX_COOKIE_NAMES_IN_SUMMARY = 32
         const val COOKIE_PREFERENCES_NAME = "browser_cookie_preferences"
         const val OPEN_FIRST_PARTY_COOKIES_KEY = "open_first_party_cookies_enabled"

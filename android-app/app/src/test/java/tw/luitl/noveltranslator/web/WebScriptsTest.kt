@@ -25,4 +25,13 @@ class WebScriptsTest {
         assertFalse(script.contains("::before"))
         assertFalse(script.contains("content: '譯'"))
     }
+
+    @Test
+    fun `translation rendering indexes paragraph nodes only once`() {
+        val script = WebScripts.renderTranslations("W10=")
+
+        assertTrue(script.contains("const sourcesById = new Map()"))
+        assertTrue(script.contains("const source = sourcesById.get(item.id)"))
+        assertFalse(script.contains("Array.from(document.querySelectorAll('[data-nt-paragraph-id]'))"))
+    }
 }

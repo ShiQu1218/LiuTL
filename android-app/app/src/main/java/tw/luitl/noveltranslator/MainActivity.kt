@@ -1,5 +1,6 @@
 package tw.luitl.noveltranslator
 
+import android.content.ComponentCallbacks2
 import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -123,6 +124,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import tw.luitl.noveltranslator.browser.BrowsingMode
 import tw.luitl.noveltranslator.ui.BookmarkUi
+import tw.luitl.noveltranslator.ui.BrowserChromeScrollTracker
 import tw.luitl.noveltranslator.ui.BrowserTabUi
 import tw.luitl.noveltranslator.ui.NovelTranslatorTheme
 import tw.luitl.noveltranslator.ui.NovelUiState
@@ -161,6 +163,26 @@ class MainActivity : ComponentActivity() {
         }
         super.onSaveInstanceState(outState)
     }
+
+    override fun onResume() {
+        super.onResume()
+        activeBrowserBinding?.view?.onResume()
+    }
+
+    override fun onPause() {
+        activeBrowserBinding?.view?.onPause()
+        super.onPause()
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        val underMemoryPressure =
+            level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
+                level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
+                level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND
+        if (underMemoryPressure) viewModel.releaseRetainedBrowserStates()
+    }
 }
 
 @Composable
@@ -180,17 +202,13 @@ private fun BrowserScreen(
     var showTabs by remember { mutableStateOf(false) }
     var showBookmarks by remember { mutableStateOf(false) }
     var chromeCollapsed by remember { mutableStateOf(false) }
-    var scrollDeltaAccumulator by remember { mutableStateOf(0) }
+    val chromeScrollTracker = remember { BrowserChromeScrollTracker() }
     val privateBrowsingSupported = remember { PrivateBrowsingProfile.isSupported() }
-    val webContentBottomInset by animateDpAsState(
-        targetValue = when {
-            state.currentUrl.isBlank() -> 0.dp
-            chromeCollapsed -> 58.dp
-            else -> 112.dp
-        },
-        animationSpec = tween(180, easing = FastOutSlowInEasing),
-        label = "web-content-bottom-inset",
-    )
+    val webContentBottomInset = when {
+        state.currentUrl.isBlank() -> 0.dp
+        chromeCollapsed -> 58.dp
+        else -> 112.dp
+    }
 
     fun submitAddress() {
         focusManager.clearFocus()
@@ -225,32 +243,10 @@ private fun BrowserScreen(
     }
 
     fun updateBrowserChrome(scrollY: Int, oldScrollY: Int) {
-        if (state.currentUrl.isBlank()) return
-        if (scrollY <= 8) {
-            chromeCollapsed = false
-            scrollDeltaAccumulator = 0
-            return
-        }
-        val delta = (scrollY - oldScrollY).coerceIn(-48, 48)
-        if (delta == 0) return
-        val changedDirection =
-            (scrollDeltaAccumulator > 0 && delta < 0) ||
-                (scrollDeltaAccumulator < 0 && delta > 0)
-        scrollDeltaAccumulator = if (changedDirection) {
-            delta
-        } else {
-            (scrollDeltaAccumulator + delta).coerceIn(-96, 96)
-        }
-        when {
-            scrollDeltaAccumulator >= 28 -> {
-                chromeCollapsed = true
-                scrollDeltaAccumulator = 0
-            }
-
-            scrollDeltaAccumulator <= -20 -> {
-                chromeCollapsed = false
-                scrollDeltaAccumulator = 0
-            }
+        when (chromeScrollTracker.onScroll(scrollY, oldScrollY)) {
+            true -> chromeCollapsed = true
+            false -> chromeCollapsed = false
+            null -> Unit
         }
     }
 
@@ -264,7 +260,7 @@ private fun BrowserScreen(
 
     LaunchedEffect(state.activeTabId, state.currentUrl) {
         chromeCollapsed = false
-        scrollDeltaAccumulator = 0
+        chromeScrollTracker.reset()
     }
 
     LaunchedEffect(state.navigationRequest?.id, browserBinding) {
@@ -1147,11 +1143,13 @@ private fun BrowserWorkspace(
                                 )
                             },
                             onScroll = { scrollY, oldScrollY ->
-                                viewModel.onWebViewScrolled(
+                                onPageScroll(scrollY, oldScrollY)
+                            },
+                            onScrollIdle = {
+                                viewModel.onWebViewScrollIdle(
                                     originatingTabId,
                                     originatingInstance,
                                 )
-                                onPageScroll(scrollY, oldScrollY)
                             },
                             onError = { message ->
                                 viewModel.onWebError(

@@ -175,11 +175,15 @@ internal object WebScripts {
             }
 
             let applied = 0;
+            const sourcesById = new Map();
+            document.querySelectorAll('[data-nt-paragraph-id]').forEach(source => {
+              const id = source.getAttribute('data-nt-paragraph-id');
+              if (id && !sourcesById.has(id)) sourcesById.set(id, source);
+            });
             for (const item of items) {
-              // IDs are allocated by extractParagraphs. Equality lookup avoids depending on
-              // CSS.escape support in older Android System WebView versions.
-              const source = Array.from(document.querySelectorAll('[data-nt-paragraph-id]'))
-                .find(node => node.getAttribute('data-nt-paragraph-id') === item.id);
+              // IDs are allocated by extractParagraphs. A single map avoids rescanning the DOM
+              // for every cached paragraph and does not depend on CSS.escape support.
+              const source = sourcesById.get(item.id);
               if (!source) continue;
               source.classList.add('nt-source-translated');
               let translated = source.nextElementSibling;

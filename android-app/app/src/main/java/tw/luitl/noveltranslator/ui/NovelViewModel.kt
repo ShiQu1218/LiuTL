@@ -116,7 +116,6 @@ class NovelViewModel(
     val uiState: StateFlow<NovelUiState> = _uiState.asStateFlow()
 
     private val workCoordinator = WorkCoordinator(viewModelScope, ::process)
-    private var scrollDebounce: Job? = null
     private var pageReadyWork: Job? = null
     private var modelCatalogJob: Job? = null
     private var credentialStatusJob: Job? = null
@@ -129,7 +128,7 @@ class NovelViewModel(
     private var privateProfileClearSequence = 0L
     private var settingsLoaded = false
     private val browserViewStates = linkedMapOf<String, Bundle>()
-    private val discardedBrowserTabs = mutableSetOf<String>()
+    private val discardedBrowserTabs = linkedSetOf<String>()
 
     init {
         viewModelScope.launch {
@@ -580,13 +579,12 @@ class NovelViewModel(
     }
 
     fun restoreBrowserState(tabId: String): Bundle? =
-        if (tabId in discardedBrowserTabs) null
-        else browserViewStates[tabId]?.let { state -> Bundle(state) }
+        if (tabId in discardedBrowserTabs) null else browserViewStates.remove(tabId)
 
     fun saveBrowserState(tabId: String, state: Bundle) {
         if (tabId in discardedBrowserTabs) return
         browserViewStates.remove(tabId)
-        browserViewStates[tabId] = Bundle(state)
+        browserViewStates[tabId] = state
         while (browserViewStates.size > MAX_RETAINED_BROWSER_STATES) {
             browserViewStates.remove(browserViewStates.keys.first())
         }
@@ -595,6 +593,13 @@ class NovelViewModel(
     fun discardBrowserState(tabId: String) {
         discardedBrowserTabs += tabId
         browserViewStates.remove(tabId)
+        while (discardedBrowserTabs.size > MAX_DISCARDED_BROWSER_MARKERS) {
+            discardedBrowserTabs.remove(discardedBrowserTabs.first())
+        }
+    }
+
+    fun releaseRetainedBrowserStates() {
+        browserViewStates.clear()
     }
 
     fun onBookmarkToggle() {
@@ -762,6 +767,7 @@ class NovelViewModel(
     }
 
     fun onWebViewReleased(tabId: String, instance: Int) {
+        discardedBrowserTabs.remove(tabId)
         if (!isActiveBrowser(tabId, instance)) return
         cancelPageWork()
         _uiState.update { it.copy(isTranslating = false) }
@@ -850,27 +856,23 @@ class NovelViewModel(
         workCoordinator.submit(WorkRequest(pageEpoch, WorkMode.TRANSLATE_VIEWPORT))
     }
 
-    fun onWebViewScrolled(tabId: String, instance: Int) {
+    fun onWebViewScrollIdle(tabId: String, instance: Int) {
         if (!isActiveBrowser(tabId, instance) ||
             _uiState.value.isClearingCache ||
             _uiState.value.browsingMode == BrowsingMode.PRIVATE
         ) {
             return
         }
-        scrollDebounce?.cancel()
         val epoch = pageEpoch
-        scrollDebounce = viewModelScope.launch {
-            delay(320)
-            val mode = if (_uiState.value.translationEnabled) {
-                WorkMode.TRANSLATE_VIEWPORT
-            } else {
-                WorkMode.RESTORE_CACHE
-            }
-            workCoordinator.submit(
-                WorkRequest(epoch, mode),
-                preemptActive = true,
-            )
+        val mode = if (_uiState.value.translationEnabled) {
+            WorkMode.TRANSLATE_VIEWPORT
+        } else {
+            WorkMode.RESTORE_CACHE
         }
+        workCoordinator.submit(
+            WorkRequest(epoch, mode),
+            preemptActive = true,
+        )
     }
 
     fun onWebError(tabId: String, instance: Int, message: String) {
@@ -1218,7 +1220,6 @@ class NovelViewModel(
     private fun cancelPageWork() {
         pageEpoch += 1
         workCoordinator.cancelActiveAndClear()
-        scrollDebounce?.cancel()
         pageReadyWork?.cancel()
     }
 
@@ -1245,6 +1246,7 @@ class NovelViewModel(
     companion object {
         private const val LOG_TAG = "YuchengTranslate"
         private const val MAX_RETAINED_BROWSER_STATES = 8
+        private const val MAX_DISCARDED_BROWSER_MARKERS = 16
 
         fun factory(application: NovelTranslatorApplication): ViewModelProvider.Factory =
             object : ViewModelProvider.Factory {
