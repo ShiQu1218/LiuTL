@@ -99,6 +99,122 @@ class TranslationEngineTest {
     }
 
     @Test
+    fun `novel context accepts the authoritative post namespace without a health retry`() = runTest {
+        val namespace = "sha256:${"c".repeat(64)}"
+        server.enqueue(
+            MockResponse().setBody(
+                """{"translations":[{"id":"p1","text":"譯文","cached":false}],"model":"qwen3.5-9b","cacheNamespace":"$namespace"}""",
+            ),
+        )
+        val engine = TranslationEngine(
+            apiClient = TranslationApiClient(OkHttpClient()),
+            cache = MemoryTranslationCache(),
+        )
+        val snapshot = PageSnapshot(
+            generation = 1,
+            pageUrl = "https://novel.example/books/skyline/chapter/1",
+            title = "Skyline — Chapter 1",
+            paragraphs = listOf(PageParagraph("p1", "source", 0, isVisible = true)),
+        )
+
+        val result = engine.translateViewport(
+            snapshot,
+            server.url("/").toString(),
+            "",
+            { true },
+        )
+
+        assertEquals(1, result.translatedCount)
+        assertEquals("/v1/translate", server.takeRequest().path)
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test
+    fun `persistent non novel context is isolated and sends bounded private metadata`() = runTest {
+        val namespace = "sha256:${"e".repeat(64)}"
+        server.enqueue(
+            MockResponse().setBody(
+                """{"translations":[{"id":"p1","text":"譯文","cached":false}],"model":"qwen3.5-9b","cacheNamespace":"$namespace"}""",
+            ),
+        )
+        val engine = TranslationEngine(
+            apiClient = TranslationApiClient(OkHttpClient()),
+            cache = MemoryTranslationCache(),
+        )
+        val snapshot = PageSnapshot(
+            generation = 1,
+            pageUrl = "https://reader:secret@docs.example/reference/install?access_token=private#part-2",
+            title = "T".repeat(700),
+            paragraphs = listOf(PageParagraph("p1", "source", 0, isVisible = true)),
+        )
+
+        val result = engine.translateViewport(
+            snapshot = snapshot,
+            baseUrl = server.url("/").toString(),
+            apiToken = "",
+            options = TranslationOptions(
+                contentType = "technical",
+                scopeId = "docs-v1",
+                retention = "scope",
+                author = "A".repeat(300),
+            ),
+            render = { true },
+        )
+
+        assertEquals(1, result.translatedCount)
+        assertEquals(1, server.requestCount)
+        val body = server.takeRequest().body.readUtf8()
+        assertTrue(body.contains("\"contentType\":\"technical\""))
+        assertTrue(body.contains("\"scopeId\":\"docs-v1\""))
+        assertTrue(body.contains("\"retention\":\"scope\""))
+        assertTrue(body.contains("\"sourceUrl\":\"https://docs.example/reference/install\""))
+        assertTrue(!body.contains("\"title\""))
+        assertTrue(!body.contains("\"author\""))
+        assertTrue(!body.contains("reader:secret"))
+        assertTrue(!body.contains("access_token"))
+    }
+
+    @Test
+    fun `falls back when an older server rejects the optional context field`() = runTest {
+        val namespace = "sha256:${"d".repeat(64)}"
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(422)
+                .setBody(
+                    """{"detail":[{"type":"extra_forbidden","loc":["body","context"],"msg":"Extra inputs are not permitted"}]}""",
+                ),
+        )
+        server.enqueue(
+            MockResponse().setBody(
+                """{"translations":[{"id":"p1","text":"舊伺服器譯文","cached":false}],"model":"qwen3.5-9b","cacheNamespace":"$namespace"}""",
+            ),
+        )
+        val engine = TranslationEngine(
+            apiClient = TranslationApiClient(OkHttpClient()),
+            cache = MemoryTranslationCache(),
+        )
+        val snapshot = PageSnapshot(
+            generation = 1,
+            pageUrl = "https://novel.example/books/skyline/chapter/1",
+            title = "Skyline — Chapter 1",
+            paragraphs = listOf(PageParagraph("p1", "source", 0, isVisible = true)),
+        )
+
+        val result = engine.translateViewport(
+            snapshot,
+            server.url("/").toString(),
+            "",
+            { true },
+        )
+
+        assertEquals(1, result.translatedCount)
+        val firstRequest = server.takeRequest().body.readUtf8()
+        val secondRequest = server.takeRequest().body.readUtf8()
+        assertTrue(firstRequest.contains("\"context\""))
+        assertTrue(!secondRequest.contains("\"context\""))
+    }
+
+    @Test
     fun `namespace mismatch is discarded and retried automatically`() = runTest {
         val namespaceA = "sha256:${"a".repeat(64)}"
         val namespaceB = "sha256:${"b".repeat(64)}"

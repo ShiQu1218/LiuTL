@@ -29,9 +29,16 @@ from .cloud_providers import (
 )
 from .config import Settings
 from .credentials import CredentialStoreError, ProviderCredentialStore
+from .glossary import GlossaryStore, GlossaryStoreError
 from .lm_studio import LMStudioClient, LMStudioError, SourceSegment
 from .models import (
+    ContextResolutionResponse,
+    ContextResolveRequest,
+    GlossaryTermRequest,
+    GlossaryTermResponse,
+    GlossaryTermsResponse,
     HealthResponse,
+    LANGUAGE_PATTERN,
     ModelsResponse,
     ProviderCredentialCatalog,
     ProviderCredentialRequest,
@@ -138,7 +145,7 @@ class TranslateRequestGuard:
 def _requires_gateway_guard(method: str, path: str) -> bool:
     return (method == "POST" and path == "/v1/translate") or path.startswith(
         "/v1/providers/"
-    )
+    ) or path.startswith("/v1/contexts/")
 
 
 def _has_valid_bearer_token(
@@ -231,6 +238,7 @@ def create_app(
         runtime_settings.prompt_version,
     )
     cache = TranslationCache(runtime_settings.sqlite_path)
+    glossary = GlossaryStore(runtime_settings.sqlite_path)
     lm_studio = LMStudioClient(runtime_settings, transport=lm_transport)
     credentials = ProviderCredentialStore(
         runtime_settings.sqlite_path,
@@ -245,9 +253,11 @@ def create_app(
     @asynccontextmanager
     async def lifespan(application: FastAPI) -> AsyncIterator[None]:
         await cache.initialize()
+        await glossary.initialize()
         await credentials.initialize()
         application.state.settings = runtime_settings
         application.state.cache = cache
+        application.state.glossary = glossary
         application.state.lm_studio = lm_studio
         application.state.credentials = credentials
         application.state.cloud_providers = cloud_providers
@@ -310,6 +320,15 @@ def create_app(
     @application.exception_handler(CredentialStoreError)
     async def handle_credential_store_error(
         _: Request, error: CredentialStoreError
+    ) -> JSONResponse:
+        return JSONResponse(
+            status_code=error.status_code,
+            content={"error": {"code": error.code, "message": error.message}},
+        )
+
+    @application.exception_handler(GlossaryStoreError)
+    async def handle_glossary_error(
+        _: Request, error: GlossaryStoreError
     ) -> JSONResponse:
         return JSONResponse(
             status_code=error.status_code,
@@ -433,6 +452,95 @@ def create_app(
         return ProviderCredentialStatus(provider=provider, configured=True)
 
     @application.post(
+        "/v1/contexts/resolve",
+        response_model=ContextResolutionResponse,
+        dependencies=[Depends(require_api_token)],
+    )
+    async def resolve_translation_context(
+        payload: ContextResolveRequest,
+        request: Request,
+    ) -> ContextResolutionResponse:
+        resolved = await request.app.state.glossary.resolve_context(payload.context)
+        return ContextResolutionResponse(
+            scopeId=resolved.scope_id,
+            contentType=resolved.content_type,
+            retention=resolved.retention,
+            confidence=resolved.confidence,
+            glossaryVersion=resolved.glossary_version,
+        )
+
+    @application.get(
+        "/v1/contexts/{scope_id}/glossary",
+        response_model=GlossaryTermsResponse,
+        dependencies=[Depends(require_api_token)],
+    )
+    async def list_glossary_terms(
+        scope_id: str,
+        request: Request,
+        target_language: str | None = Query(
+            default=None,
+            alias="targetLanguage",
+            min_length=1,
+            max_length=64,
+            pattern=LANGUAGE_PATTERN,
+        ),
+    ) -> GlossaryTermsResponse:
+        version, terms = await request.app.state.glossary.list_terms(
+            scope_id,
+            target_language,
+        )
+        return GlossaryTermsResponse(
+            scopeId=scope_id,
+            glossaryVersion=version,
+            terms=[
+                GlossaryTermResponse(
+                    id=term.id,
+                    sourceTerm=term.source_term,
+                    targetTerm=term.target_term,
+                    targetLanguage=term.target_language,
+                    termType=term.term_type,
+                    status=term.status,
+                    confidence=term.confidence,
+                    occurrenceCount=term.occurrence_count,
+                )
+                for term in terms
+            ],
+        )
+
+    @application.put(
+        "/v1/contexts/{scope_id}/glossary/terms",
+        response_model=GlossaryTermsResponse,
+        dependencies=[Depends(require_api_token)],
+    )
+    async def save_glossary_term(
+        scope_id: str,
+        payload: GlossaryTermRequest,
+        request: Request,
+    ) -> GlossaryTermsResponse:
+        await request.app.state.glossary.upsert_term(scope_id, payload)
+        version, terms = await request.app.state.glossary.list_terms(
+            scope_id,
+            payload.target_language,
+        )
+        return GlossaryTermsResponse(
+            scopeId=scope_id,
+            glossaryVersion=version,
+            terms=[
+                GlossaryTermResponse(
+                    id=term.id,
+                    sourceTerm=term.source_term,
+                    targetTerm=term.target_term,
+                    targetLanguage=term.target_language,
+                    termType=term.term_type,
+                    status=term.status,
+                    confidence=term.confidence,
+                    occurrenceCount=term.occurrence_count,
+                )
+                for term in terms
+            ],
+        )
+
+    @application.post(
         "/v1/translate",
         response_model=TranslateResponse,
         dependencies=[Depends(require_api_token)],
@@ -462,9 +570,18 @@ def create_app(
             if provider is TranslationProvider.LOCAL_SERVER
             else f"{provider.value}:{selected_model}"
         )
+        resolved_context, matched_terms = (
+            await request.app.state.glossary.resolve_context_and_matching_terms(
+                payload.context,
+                payload.target_language,
+                [item.text for item in payload.items],
+            )
+        )
         selected_cache_namespace = build_cache_namespace(
             cache_model,
             runtime_settings.prompt_version,
+            translation_context_key=resolved_context.cache_context_key,
+            glossary_version=resolved_context.glossary_version,
         )
 
         identities = [
@@ -475,6 +592,8 @@ def create_app(
                 source_language=payload.source_language,
                 target_language=payload.target_language,
                 source_text=item.text,
+                translation_context_key=resolved_context.cache_context_key,
+                glossary_version=resolved_context.glossary_version,
             )
             for item in payload.items
         ]
@@ -500,34 +619,73 @@ def create_app(
                 translatable.append((f"segment-{index}", identity))
 
         translated_writes: list[CacheWrite] = []
+        term_candidates = []
+        candidate_analysis_succeeded = False
         if translatable:
+            collect_term_candidates = (
+                await request.app.state.glossary.should_collect_candidate_analysis(
+                    resolved_context,
+                    payload.chapter_key,
+                    payload.target_language,
+                    [identity.source_text for _, identity in translatable],
+                )
+            )
             source_segments = [
                 SourceSegment(id=segment_id, text=identity.source_text)
                 for segment_id, identity in translatable
             ]
             if provider is TranslationProvider.LOCAL_SERVER:
-                translated_by_id = await request.app.state.lm_studio.translate(
+                translation_result = await request.app.state.lm_studio.translate(
                     source_segments,
                     source_language=payload.source_language,
                     target_language=payload.target_language,
                     model=selected_model,
+                    glossary_terms=matched_terms,
+                    content_type=resolved_context.content_type,
+                    collect_term_candidates=collect_term_candidates,
                 )
             else:
-                translated_by_id = await request.app.state.cloud_providers.translate(
+                translation_result = await request.app.state.cloud_providers.translate(
                     provider,
                     source_segments,
                     source_language=payload.source_language,
                     target_language=payload.target_language,
                     model=selected_model,
+                    glossary_terms=matched_terms,
+                    content_type=resolved_context.content_type,
+                    collect_term_candidates=collect_term_candidates,
                 )
+            translated_by_id = translation_result.translations
+            term_candidates = list(translation_result.term_candidates)
             for segment_id, identity in translatable:
                 translated_text = translated_by_id[segment_id]
                 fresh_values[identity.key] = translated_text
                 translated_writes.append(
                     CacheWrite(identity=identity, translated_text=translated_text)
                 )
+            if collect_term_candidates:
+                candidate_analysis_succeeded = (
+                    await request.app.state.glossary.record_successful_candidate_analysis(
+                        resolved_context,
+                        payload.chapter_key,
+                        payload.target_language,
+                        [identity.source_text for _, identity in translatable],
+                    )
+                )
 
         await request.app.state.cache.put_many([*blank_writes, *translated_writes])
+        if candidate_analysis_succeeded and term_candidates:
+            await request.app.state.glossary.record_candidates(
+                resolved_context,
+                payload.target_language,
+                term_candidates,
+                [identity.source_text for _, identity in translatable],
+                [
+                    translation_result.translations[segment_id]
+                    for segment_id, _ in translatable
+                ],
+                payload.chapter_key,
+            )
 
         translations = []
         for item, identity in zip(payload.items, identities, strict=True):

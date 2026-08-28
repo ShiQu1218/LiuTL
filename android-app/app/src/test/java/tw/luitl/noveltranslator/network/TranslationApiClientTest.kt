@@ -77,6 +77,37 @@ class TranslationApiClientTest {
     }
 
     @Test
+    fun `posts page metadata as an optional translation context`() = runTest {
+        server.enqueue(
+            MockResponse()
+                .setHeader("Content-Type", "application/json")
+                .setBody(
+                    """{"translations":[{"id":"p1","text":"譯文","cached":false}],"model":"qwen3.5-9b","cacheNamespace":"sha256:${"b".repeat(64)}"}""",
+                ),
+        )
+
+        TranslationApiClient(OkHttpClient()).translate(
+            baseUrl = server.url("/").toString(),
+            apiToken = "",
+            payload = TranslationRequest(
+                chapterKey = "sha256:chapter",
+                sourceLanguage = "ja",
+                targetLanguage = "zh-Hant-TW",
+                items = listOf(TranslationRequestItem("p1", "source text")),
+                context = TranslationRequestContext(
+                    sourceUrl = "https://novel.example/book/1/chapter/2",
+                    title = "作品名稱 - 第 2 章",
+                ),
+            ),
+        )
+
+        val body = server.takeRequest().body.readUtf8()
+        assertTrue(body.contains("\"context\":{\"contentType\":\"auto\""))
+        assertTrue(body.contains("\"sourceUrl\":\"https://novel.example/book/1/chapter/2\""))
+        assertTrue(body.contains("\"title\":\"作品名稱 - 第 2 章\""))
+    }
+
+    @Test
     fun `loads and validates selectable model catalog`() = runTest {
         val namespaceA = "sha256:${"a".repeat(64)}"
         val namespaceB = "sha256:${"b".repeat(64)}"

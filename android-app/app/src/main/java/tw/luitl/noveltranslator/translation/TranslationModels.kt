@@ -2,10 +2,41 @@ package tw.luitl.noveltranslator.translation
 
 import java.net.URI
 import java.security.MessageDigest
+import java.text.Normalizer
+import java.util.Locale
 
 const val TARGET_LANGUAGE = "zh-Hant-TW"
 const val SOURCE_LANGUAGE = "auto"
 const val DEFAULT_TRANSLATION_MODEL = "qwen3.5-9b"
+
+private const val CONTEXT_SCOPE_ID_MAX_LENGTH = 256
+private const val CONTEXT_SOURCE_URL_MAX_LENGTH = 2_048
+private const val CONTEXT_TITLE_MAX_LENGTH = 512
+private const val CONTEXT_AUTHOR_MAX_LENGTH = 256
+
+private val contextScopeIdPattern = Regex("^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$")
+private val contextContentTypes = setOf(
+    "auto",
+    "novel",
+    "technical",
+    "localization",
+    "formal_document",
+    "generic",
+)
+private val contextRetentionPolicies = setOf("auto", "session", "scope")
+
+private val chapterTitleSuffix = Regex(
+    """(?:\s*[-|｜—–:：]\s*)?(?:chapter\s*\d+[\w.-]*|chap\.?\s*\d+[\w.-]*|episode\s*\d+[\w.-]*|volume\s*\d+[\w.-]*|第\s*[0-9０-９零〇一二三四五六七八九十百千萬]+\s*[章話回節])(?:\s*[-|｜—–:：].*)?$""",
+    RegexOption.IGNORE_CASE,
+)
+private val chapterTitleMarker = Regex(
+    """(?:\bchapter\b|\bchap\.?(?:\s|$)|\bepisode\b|\bvolume\b|第\s*[0-9０-９零〇一二三四五六七八九十百千萬]+\s*[章話回節])""",
+    RegexOption.IGNORE_CASE,
+)
+private val chapterPathSegment = Regex(
+    """^(?:(?:chapter|chap\.?|episode|volume)(?:[-_.]?\d+[\w.-]*)?|第\s*[0-9０-９零〇一二三四五六七八九十百千萬]+\s*[章話回節])$""",
+    RegexOption.IGNORE_CASE,
+)
 
 enum class TranslationDisplayMode {
     ORIGINAL,
@@ -21,6 +52,14 @@ data class TranslationOptions(
     val model: String = DEFAULT_TRANSLATION_MODEL,
     val sourceLanguage: String = SOURCE_LANGUAGE,
     val targetLanguage: String = TARGET_LANGUAGE,
+    /** Optional server profile; defaults preserve legacy auto-detection behaviour. */
+    val contentType: String = "auto",
+    /** Stable identifier for a glossary shared across pages or documents. */
+    val scopeId: String? = null,
+    /** Requested glossary retention policy. */
+    val retention: String = "auto",
+    /** Optional work or document author used to disambiguate a persistent scope. */
+    val author: String? = null,
 )
 
 data class PageParagraph(
@@ -83,6 +122,160 @@ fun canonicalPageUrl(pageUrl: String): String {
         uri.query,
         null,
     ).normalize().toASCIIString()
+}
+
+/**
+ * URL metadata sent to the translation server.
+ *
+ * Page identity keeps its query string in [canonicalPageUrl], but glossary
+ * metadata deliberately excludes credentials, query parameters and fragments.
+ * An overlong URL is omitted instead of being cut into a different document.
+ */
+internal fun contextSourceUrlFor(pageUrl: String): String? = runCatching {
+    val canonical = URI(canonicalPageUrl(pageUrl))
+    URI(
+        canonical.scheme.lowercase(Locale.ROOT),
+        null,
+        canonical.host?.lowercase(Locale.ROOT),
+        canonical.port,
+        canonical.path.orEmpty().ifEmpty { "/" },
+        null,
+        null,
+    )
+        .normalize()
+        .toASCIIString()
+        .takeIf { it.length <= CONTEXT_SOURCE_URL_MAX_LENGTH }
+}.getOrNull()
+
+internal fun contextContentTypeFor(value: String): String = value
+    .trim()
+    .lowercase(Locale.ROOT)
+    .takeIf { it in contextContentTypes }
+    ?: "auto"
+
+internal fun contextRetentionFor(value: String): String = value
+    .trim()
+    .lowercase(Locale.ROOT)
+    .takeIf { it in contextRetentionPolicies }
+    ?: "auto"
+
+internal fun contextScopeIdFor(value: String?): String? = value
+    ?.let { Normalizer.normalize(it, Normalizer.Form.NFKC).trim() }
+    ?.takeIf { it.length <= CONTEXT_SCOPE_ID_MAX_LENGTH && contextScopeIdPattern.matches(it) }
+
+internal fun contextTitleFor(value: String): String? {
+    val normalized = Normalizer.normalize(value, Normalizer.Form.NFKC).trim()
+    return normalized.takeIf {
+        it.isNotEmpty() && it.length <= CONTEXT_TITLE_MAX_LENGTH
+    }
+}
+
+internal fun contextAuthorFor(value: String?): String? {
+    val normalized = value
+        ?.let { Normalizer.normalize(it, Normalizer.Form.NFKC).trim() }
+        ?: return null
+    return normalized.takeIf {
+        it.isNotEmpty() && it.length <= CONTEXT_AUTHOR_MAX_LENGTH
+    }
+}
+
+/**
+ * Local namespace state key for persistent glossary contexts.
+ *
+ * It deliberately is not the server scope ID. It only avoids treating unrelated
+ * glossary scopes as one model namespace before the server returns its
+ * authoritative cache namespace.
+ */
+fun glossaryContextStateKeyFor(
+    pageUrl: String,
+    title: String,
+    contentType: String = "auto",
+    scopeId: String? = null,
+    retention: String = "auto",
+    author: String? = null,
+): String {
+    val normalizedTitle = contextTitleFor(title).orEmpty()
+        .split(Regex("\\s+"))
+        .filter(String::isNotEmpty)
+        .joinToString(" ")
+    val baseTitle = chapterTitleSuffix
+        .replace(normalizedTitle, "")
+        .trim(' ', '-', '|', '｜', '—', '–', ':', '：')
+    val normalizedContentType = contextContentTypeFor(contentType)
+    val normalizedRetention = contextRetentionFor(retention)
+    val normalizedScopeId = contextScopeIdFor(scopeId)
+    val normalizedAuthor = contextAuthorFor(author).orEmpty().lowercase(Locale.ROOT)
+    val titleLooksLikeNovel = chapterTitleMarker.containsMatchIn(normalizedTitle) && baseTitle.isNotBlank()
+    val effectiveContentType = when {
+        normalizedContentType != "auto" -> normalizedContentType
+        titleLooksLikeNovel -> "novel"
+        else -> "generic"
+    }
+    val sessionProfileStateKey = if (effectiveContentType == "generic") {
+        ""
+    } else {
+        "profile:$effectiveContentType"
+    }
+    val persists = when (normalizedRetention) {
+        "scope" -> true
+        "session" -> false
+        else -> normalizedScopeId != null || effectiveContentType in setOf(
+            "novel",
+            "technical",
+            "localization",
+            "formal_document",
+        )
+    }
+    if (!persists) {
+        // Session-only profiles still use a distinct server prompt/cache
+        // namespace, even though they never retain glossary candidates.
+        return sessionProfileStateKey
+    }
+
+    if (normalizedScopeId != null) {
+        return "context:${sha256("explicit:$normalizedScopeId")}"
+    }
+
+    val sourceUrl = contextSourceUrlFor(pageUrl)
+    if (effectiveContentType == "novel") {
+        val workIdentity = novelSourceIdentityFor(sourceUrl)
+        if (baseTitle.isBlank() || workIdentity.isBlank()) return sessionProfileStateKey
+        return "novel:${sha256("$effectiveContentType\u0000$workIdentity\u0000${baseTitle.lowercase(Locale.ROOT)}\u0000$normalizedAuthor")}"
+    }
+
+    // Non-novel profiles are document-scoped unless callers deliberately
+    // supply scopeId. Keep the pre-response namespace state equally narrow.
+    val documentIdentity = sourceUrl ?: return sessionProfileStateKey
+    return "context:${sha256("$effectiveContentType\u0000document\u0000$documentIdentity")}"
+}
+
+private fun contextOriginFor(sourceUrl: String): String? = runCatching {
+    val uri = URI(sourceUrl)
+    val defaultPort = if (uri.scheme.equals("https", ignoreCase = true)) 443 else 80
+    val port = uri.port.takeIf { it != -1 && it != defaultPort }
+    val host = requireNotNull(uri.host) { "來源網址缺少主機名稱" }
+        .lowercase(Locale.ROOT)
+    buildString {
+        append(uri.scheme.lowercase(Locale.ROOT))
+        append("://")
+        if (host.contains(':')) append('[').append(host).append(']') else append(host)
+        port?.let { append(':').append(it) }
+    }
+}.getOrNull()
+
+private fun novelSourceIdentityFor(sourceUrl: String?): String {
+    if (sourceUrl == null) return ""
+    val uri = runCatching { URI(sourceUrl) }.getOrNull() ?: return ""
+    val origin = contextOriginFor(sourceUrl) ?: return ""
+    val segments = uri.path
+        .orEmpty()
+        .split('/')
+        .filter(String::isNotEmpty)
+    val chapterIndex = segments.indexOfFirst(chapterPathSegment::matches)
+    val workSegments = if (chapterIndex >= 0) segments.take(chapterIndex) else segments
+    if (workSegments.isEmpty()) return ""
+    val workPath = workSegments.joinToString(separator = "/", prefix = "/")
+    return origin + workPath
 }
 
 fun sha256(value: String): String = MessageDigest.getInstance("SHA-256")

@@ -33,6 +33,23 @@ data class TranslationRequest(
     val items: List<TranslationRequestItem>,
     val model: String = DEFAULT_TRANSLATION_MODEL,
     val provider: String = TranslationProvider.LOCAL_SERVER.wireName,
+    val context: TranslationRequestContext? = null,
+)
+
+/**
+ * Metadata used by the server to isolate a novel or persistent document glossary.
+ *
+ * The server retains only a derived identity hash; arbitrary web pages remain in
+ * its generic/session mode unless their title and content shape identify a scope.
+ */
+@Serializable
+data class TranslationRequestContext(
+    val contentType: String = "auto",
+    val scopeId: String? = null,
+    val sourceUrl: String? = null,
+    val title: String? = null,
+    val author: String? = null,
+    val retention: String = "auto",
 )
 
 @Serializable
@@ -95,7 +112,12 @@ private data class ProviderCredentialRequest(
     val apiKey: String,
 )
 
-class TranslationApiException(message: String, cause: Throwable? = null) : Exception(message, cause)
+class TranslationApiException(
+    message: String,
+    cause: Throwable? = null,
+    val httpStatusCode: Int? = null,
+    val apiErrorCode: String? = null,
+) : Exception(message, cause)
 
 class TranslationApiClient(
     private val client: OkHttpClient,
@@ -292,10 +314,19 @@ class TranslationApiClient(
                 }
                 val errorCode = apiError?.code?.takeIf(String::isNotBlank)
                 val detail = apiError?.message?.takeIf(String::isNotBlank)
+                val normalizedErrorCode = if (
+                    errorCode == null && isContextUnsupported(response.code, body, payload)
+                ) {
+                    "context_unsupported"
+                } else {
+                    errorCode
+                }
                 throw TranslationApiException(
                     "$statusHint（HTTP ${response.code}" +
-                        (errorCode?.let { "/$it" } ?: "") + ")" +
+                        (normalizedErrorCode?.let { "/$it" } ?: "") + ")" +
                         (detail?.let { "：${it.take(240)}" } ?: ""),
+                    httpStatusCode = response.code,
+                    apiErrorCode = normalizedErrorCode,
                 )
             }
 
@@ -323,8 +354,19 @@ class TranslationApiClient(
             "$operation（HTTP $responseCode" +
                 (errorCode?.let { "/$it" } ?: "") + ")" +
                 (detail?.let { "：${it.take(240)}" } ?: ""),
+            httpStatusCode = responseCode,
+            apiErrorCode = errorCode,
         )
     }
+
+    private fun isContextUnsupported(
+        responseCode: Int,
+        body: String,
+        payload: TranslationRequest,
+    ): Boolean = responseCode == 422 &&
+        payload.context != null &&
+        body.contains("\"context\"") &&
+        (body.contains("extra_forbidden") || body.contains("value_error.extra"))
 
     companion object {
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()

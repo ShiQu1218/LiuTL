@@ -23,6 +23,139 @@ class TranslationModelsTest {
     }
 
     @Test
+    fun `novel context key is stable across chapter titles but generic pages stay global`() {
+        val first = glossaryContextStateKeyFor(
+            "https://novel.example/books/skyline/chapter/1",
+            "Skyline — Chapter 1",
+        )
+        val second = glossaryContextStateKeyFor(
+            "https://novel.example/books/skyline/chapter/2",
+            "Skyline — Chapter 2",
+        )
+        val generic = glossaryContextStateKeyFor(
+            "https://docs.example/guides/install",
+            "Installation guide",
+        )
+
+        assertEquals(first, second)
+        assertNotEquals("", first)
+        assertEquals("", generic)
+    }
+
+    @Test
+    fun `novel context key normalizes compatibility characters`() {
+        val ascii = glossaryContextStateKeyFor(
+            "https://novel.example/books/skyline/chapter/1",
+            "Skyline — Chapter 1",
+        )
+        val fullWidth = glossaryContextStateKeyFor(
+            "https://novel.example/books/skyline/chapter/2",
+            "Ｓｋｙｌｉｎｅ　—　Ｃｈａｐｔｅｒ　２",
+        )
+
+        assertEquals(ascii, fullWidth)
+    }
+
+    @Test
+    fun `context metadata removes private URL parts and stays within server limits`() {
+        assertEquals(
+            "https://example.com/docs/install",
+            contextSourceUrlFor(
+                "HTTPS://reader:secret@Example.COM/docs/install?access_token=private#section-2",
+            ),
+        )
+        assertEquals(null, contextSourceUrlFor("https://example.com/${"x".repeat(2_100)}"))
+        assertEquals(null, contextTitleFor("x".repeat(700)))
+        assertEquals(null, contextAuthorFor("x".repeat(300)))
+        assertEquals(null, contextScopeIdFor("x".repeat(257)))
+    }
+
+    @Test
+    fun `same-title novels on one origin remain isolated by work path`() {
+        val first = glossaryContextStateKeyFor(
+            "https://novel.example/book/123/chapter/1?reader=1",
+            "Untitled — Chapter 1",
+        )
+        val nextChapter = glossaryContextStateKeyFor(
+            "https://novel.example/book/123/chapter/2?reader=2",
+            "Untitled — Chapter 2",
+        )
+        val otherWork = glossaryContextStateKeyFor(
+            "https://novel.example/book/456/chapter/1",
+            "Untitled — Chapter 1",
+        )
+
+        assertEquals(first, nextChapter)
+        assertNotEquals(first, otherWork)
+    }
+
+    @Test
+    fun `same-title technical documents remain isolated without an explicit scope`() {
+        val first = glossaryContextStateKeyFor(
+            pageUrl = "https://docs.example/reference/install",
+            title = "README",
+            contentType = "technical",
+        )
+        val second = glossaryContextStateKeyFor(
+            pageUrl = "https://docs.example/reference/upgrade",
+            title = "README",
+            contentType = "technical",
+        )
+
+        assertNotEquals("", first)
+        assertNotEquals(first, second)
+    }
+
+    @Test
+    fun `document context state ignores unstable title but rejects an ambiguous novel URL`() {
+        val firstDocumentTitle = glossaryContextStateKeyFor(
+            pageUrl = "https://docs.example/reference/install",
+            title = "README",
+            contentType = "technical",
+        )
+        val updatedDocumentTitle = glossaryContextStateKeyFor(
+            pageUrl = "https://docs.example/reference/install",
+            title = "Installation reference",
+            contentType = "technical",
+        )
+        val ambiguousNovel = glossaryContextStateKeyFor(
+            pageUrl = "https://novel.example/",
+            title = "Skyline — Chapter 1",
+        )
+
+        assertEquals(firstDocumentTitle, updatedDocumentTitle)
+        assertEquals("profile:novel", ambiguousNovel)
+    }
+
+    @Test
+    fun `explicit persistent contexts get isolated namespace state keys`() {
+        val first = glossaryContextStateKeyFor(
+            pageUrl = "https://docs.example/reference/install",
+            title = "Installation reference",
+            contentType = "technical",
+            scopeId = "docs-v1",
+            retention = "scope",
+        )
+        val second = glossaryContextStateKeyFor(
+            pageUrl = "https://docs.example/reference/install",
+            title = "Installation reference",
+            contentType = "technical",
+            scopeId = "docs-v2",
+            retention = "scope",
+        )
+        val sessionOnly = glossaryContextStateKeyFor(
+            pageUrl = "https://docs.example/reference/install",
+            title = "Installation reference",
+            contentType = "technical",
+            retention = "session",
+        )
+
+        assertNotEquals("", first)
+        assertNotEquals(first, second)
+        assertEquals("profile:technical", sessionOnly)
+    }
+
+    @Test
     fun `visible paragraphs precede following prefetch paragraphs`() {
         val paragraphs = (0..6).map { index ->
             PageParagraph(

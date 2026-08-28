@@ -7,7 +7,9 @@ import tw.luitl.noveltranslator.network.TranslationApiClient
 import tw.luitl.noveltranslator.network.TranslationApiException
 import tw.luitl.noveltranslator.network.TranslationModelCatalog
 import tw.luitl.noveltranslator.network.TranslationRequest
+import tw.luitl.noveltranslator.network.TranslationRequestContext
 import tw.luitl.noveltranslator.network.TranslationRequestItem
+import tw.luitl.noveltranslator.network.TranslationResponse
 
 class TranslationEngine(
     private val apiClient: TranslationApiClient,
@@ -80,7 +82,13 @@ class TranslationEngine(
         options: TranslationOptions,
         onProgress: (completed: Int, total: Int) -> Unit,
     ): TranslationRunResult {
-        val scope = resolveCacheScope(baseUrl, apiToken, options)
+        val requestContext = translationRequestContextFor(snapshot, options)
+        val scope = resolveCacheScope(
+            baseUrl,
+            apiToken,
+            options,
+            contextStateKeyFor(snapshot, requestContext),
+        )
         val cacheByKey = matchingCache(snapshot, scope).toMutableMap()
         val restored = snapshot.paragraphs.mapNotNull { paragraph ->
             cacheByKey[sha256(paragraph.text)]?.let { entry ->
@@ -116,8 +124,9 @@ class TranslationEngine(
                 items = batch.map { TranslationRequestItem(it.id, it.text) },
                 model = options.model,
                 provider = options.provider.wireName,
+                context = requestContext,
             )
-            val response = apiClient.translate(
+            val response = translateWithContextFallback(
                 baseUrl = baseUrl,
                 apiToken = apiToken,
                 payload = payload,
@@ -207,7 +216,12 @@ class TranslationEngine(
         options: TranslationOptions,
     ): Map<String, CachedTranslationEntity> = matchingCache(
         snapshot,
-        resolveCacheScope(baseUrl, apiToken, options),
+        resolveCacheScope(
+            baseUrl,
+            apiToken,
+            options,
+            contextStateKeyFor(snapshot, translationRequestContextFor(snapshot, options)),
+        ),
     )
 
     private suspend fun matchingCache(
@@ -232,12 +246,14 @@ class TranslationEngine(
         baseUrl: String,
         apiToken: String,
         options: TranslationOptions,
+        contextStateKey: String,
     ): CacheScope {
         val serverBaseKey = serverBaseKeyFor(baseUrl)
         val namespaceStateKey = namespaceStateKeyFor(
             serverBaseKey,
             options.provider,
             options.model,
+            contextStateKey,
         )
         val languageCacheKey = languageCacheKeyFor(
             options.sourceLanguage,
@@ -255,7 +271,9 @@ class TranslationEngine(
                 )
             }
 
-        val remoteNamespace = if (
+        val remoteNamespace = if (contextStateKey.isNotEmpty()) {
+            null
+        } else if (
             options.provider == TranslationProvider.LOCAL_SERVER &&
             options.model == DEFAULT_TRANSLATION_MODEL
         ) {
@@ -322,6 +340,44 @@ class TranslationEngine(
         }
     }
 
+    private suspend fun translateWithContextFallback(
+        baseUrl: String,
+        apiToken: String,
+        payload: TranslationRequest,
+    ): TranslationResponse = try {
+        apiClient.translate(baseUrl, apiToken, payload)
+    } catch (error: TranslationApiException) {
+        if (payload.context != null && error.apiErrorCode == "context_unsupported") {
+            apiClient.translate(baseUrl, apiToken, payload.copy(context = null))
+        } else {
+            throw error
+        }
+    }
+
+    private fun translationRequestContextFor(
+        snapshot: PageSnapshot,
+        options: TranslationOptions,
+    ): TranslationRequestContext = TranslationRequestContext(
+        contentType = contextContentTypeFor(options.contentType),
+        scopeId = contextScopeIdFor(options.scopeId),
+        sourceUrl = contextSourceUrlFor(snapshot.pageUrl),
+        title = contextTitleFor(snapshot.title),
+        author = contextAuthorFor(options.author),
+        retention = contextRetentionFor(options.retention),
+    )
+
+    private fun contextStateKeyFor(
+        snapshot: PageSnapshot,
+        context: TranslationRequestContext,
+    ): String = glossaryContextStateKeyFor(
+        pageUrl = snapshot.pageUrl,
+        title = context.title.orEmpty(),
+        contentType = context.contentType,
+        scopeId = context.scopeId,
+        retention = context.retention,
+        author = context.author,
+    )
+
     private suspend fun cacheTranslations(entries: List<CachedTranslationEntity>): String? = try {
         cache.save(entries)
         null
@@ -356,17 +412,33 @@ private class CacheNamespaceChangedException : Exception()
 internal fun serverBaseKeyFor(baseUrl: String): String =
     "server:${sha256(baseUrl.trim().trimEnd('/') + '/')}"
 
-internal fun namespaceStateKeyFor(serverBaseKey: String, model: String): String =
-    "scope:${sha256("$serverBaseKey\u0000${model.trim()}")}"
+internal fun namespaceStateKeyFor(
+    serverBaseKey: String,
+    model: String,
+    contextStateKey: String = "",
+): String {
+    val identity = if (contextStateKey.isBlank()) {
+        "$serverBaseKey\u0000${model.trim()}"
+    } else {
+        "$serverBaseKey\u0000${model.trim()}\u0000$contextStateKey"
+    }
+    return "scope:${sha256(identity)}"
+}
 
 internal fun namespaceStateKeyFor(
     serverBaseKey: String,
     provider: TranslationProvider,
     model: String,
+    contextStateKey: String = "",
 ): String = if (provider == TranslationProvider.LOCAL_SERVER) {
-    namespaceStateKeyFor(serverBaseKey, model)
+    namespaceStateKeyFor(serverBaseKey, model, contextStateKey)
 } else {
-    "scope:${sha256("$serverBaseKey\u0000${provider.wireName}\u0000${model.trim()}")}"
+    val identity = if (contextStateKey.isBlank()) {
+        "$serverBaseKey\u0000${provider.wireName}\u0000${model.trim()}"
+    } else {
+        "$serverBaseKey\u0000${provider.wireName}\u0000${model.trim()}\u0000$contextStateKey"
+    }
+    "scope:${sha256(identity)}"
 }
 
 internal fun languageCacheKeyFor(sourceLanguage: String, targetLanguage: String): String =

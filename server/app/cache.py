@@ -13,16 +13,26 @@ CACHE_SCHEMA_VERSION = 2
 CACHE_NAMESPACE_VERSION = 1
 
 
-def build_cache_namespace(model: str, prompt_version: str) -> str:
+def build_cache_namespace(
+    model: str,
+    prompt_version: str,
+    *,
+    translation_context_key: str = "",
+    glossary_version: int = 0,
+) -> str:
     """Return an opaque client-cache namespace without exposing prompt details."""
 
+    identity: dict[str, object] = {
+        "namespaceVersion": CACHE_NAMESPACE_VERSION,
+        "cacheSchemaVersion": CACHE_SCHEMA_VERSION,
+        "model": model,
+        "promptVersion": prompt_version,
+    }
+    if translation_context_key:
+        identity["translationContext"] = translation_context_key
+        identity["glossaryVersion"] = glossary_version
     canonical = json.dumps(
-        {
-            "namespaceVersion": CACHE_NAMESPACE_VERSION,
-            "cacheSchemaVersion": CACHE_SCHEMA_VERSION,
-            "model": model,
-            "promptVersion": prompt_version,
-        },
+        identity,
         ensure_ascii=False,
         sort_keys=True,
         separators=(",", ":"),
@@ -39,19 +49,25 @@ class CacheIdentity:
     source_language: str
     target_language: str
     source_text: str
+    translation_context_key: str = ""
+    glossary_version: int = 0
 
     @property
     def key(self) -> str:
+        identity: dict[str, object] = {
+            "version": CACHE_SCHEMA_VERSION,
+            "chapterKey": self.chapter_key,
+            "model": self.model,
+            "promptVersion": self.prompt_version,
+            "sourceLanguage": self.source_language,
+            "targetLanguage": self.target_language,
+            "sourceText": self.source_text,
+        }
+        if self.translation_context_key:
+            identity["translationContext"] = self.translation_context_key
+            identity["glossaryVersion"] = self.glossary_version
         canonical = json.dumps(
-            {
-                "version": CACHE_SCHEMA_VERSION,
-                "chapterKey": self.chapter_key,
-                "model": self.model,
-                "promptVersion": self.prompt_version,
-                "sourceLanguage": self.source_language,
-                "targetLanguage": self.target_language,
-                "sourceText": self.source_text,
-            },
+            identity,
             ensure_ascii=False,
             sort_keys=True,
             separators=(",", ":"),

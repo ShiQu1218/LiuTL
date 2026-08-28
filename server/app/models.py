@@ -8,6 +8,8 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 LANGUAGE_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9._-]*$"
 MODEL_ID_MAX_LENGTH = 256
 API_KEY_MAX_LENGTH = 4096
+SCOPE_ID_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$"
+TERM_MAX_LENGTH = 256
 
 
 class TranslationProvider(str, Enum):
@@ -21,6 +23,68 @@ class TranslationProvider(str, Enum):
     @property
     def is_cloud(self) -> bool:
         return self is not TranslationProvider.LOCAL_SERVER
+
+
+class TranslationContentType(str, Enum):
+    """Translation profile used for context resolution and prompt behaviour."""
+
+    AUTO = "auto"
+    NOVEL = "novel"
+    TECHNICAL = "technical"
+    LOCALIZATION = "localization"
+    FORMAL_DOCUMENT = "formal_document"
+    GENERIC = "generic"
+
+
+class RetentionPolicy(str, Enum):
+    """How long derived terminology may be retained."""
+
+    AUTO = "auto"
+    SESSION = "session"
+    SCOPE = "scope"
+
+
+class GlossaryTermStatus(str, Enum):
+    CANDIDATE = "candidate"
+    CONFIRMED = "confirmed"
+    LOCKED = "locked"
+    REJECTED = "rejected"
+
+
+class TranslationContext(BaseModel):
+    """Optional metadata used to isolate terminology from unrelated translations."""
+
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
+
+    content_type: TranslationContentType = Field(
+        default=TranslationContentType.AUTO,
+        alias="contentType",
+    )
+    scope_id: str | None = Field(
+        default=None,
+        alias="scopeId",
+        min_length=1,
+        max_length=256,
+        pattern=SCOPE_ID_PATTERN,
+    )
+    source_url: str | None = Field(
+        default=None,
+        alias="sourceUrl",
+        min_length=1,
+        max_length=2048,
+    )
+    title: str | None = Field(default=None, min_length=1, max_length=512)
+    author: str | None = Field(default=None, min_length=1, max_length=256)
+    retention: RetentionPolicy = RetentionPolicy.AUTO
+
+    @field_validator("scope_id", "source_url", "title", "author", mode="before")
+    @classmethod
+    def strip_optional_text(cls, value: object) -> object:
+        if isinstance(value, str):
+            value = value.strip()
+            if not value:
+                raise ValueError("value must not be blank")
+        return value
 
 
 class TranslateItem(BaseModel):
@@ -61,6 +125,7 @@ class TranslateRequest(BaseModel):
         min_length=1,
         max_length=MODEL_ID_MAX_LENGTH,
     )
+    context: TranslationContext | None = None
     items: list[TranslateItem] = Field(min_length=1)
 
     @field_validator("chapter_key")
@@ -160,5 +225,69 @@ class ReadyResponse(BaseModel):
     model: str
     model_advertised: bool = Field(alias="modelAdvertised")
     cache_namespace: str = Field(alias="cacheNamespace")
+
+    model_config = ConfigDict(populate_by_name=True)
+
+
+class ContextResolveRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
+
+    context: TranslationContext
+
+
+class ContextResolutionResponse(BaseModel):
+    scope_id: str | None = Field(alias="scopeId")
+    content_type: TranslationContentType = Field(alias="contentType")
+    retention: RetentionPolicy
+    confidence: float = Field(ge=0, le=1)
+    glossary_version: int = Field(alias="glossaryVersion", ge=0)
+
+    model_config = ConfigDict(populate_by_name=True)
+
+
+class GlossaryTermRequest(BaseModel):
+    """Manual review result or explicit terminology entry for one scope."""
+
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
+
+    source_term: str = Field(alias="sourceTerm", min_length=1, max_length=TERM_MAX_LENGTH)
+    target_term: str = Field(alias="targetTerm", min_length=1, max_length=TERM_MAX_LENGTH)
+    target_language: str = Field(
+        default="zh-Hant-TW",
+        alias="targetLanguage",
+        min_length=1,
+        max_length=64,
+        pattern=LANGUAGE_PATTERN,
+    )
+    term_type: str = Field(default="term", alias="termType", min_length=1, max_length=64)
+    status: GlossaryTermStatus = GlossaryTermStatus.CONFIRMED
+    confidence: float = Field(default=1.0, ge=0, le=1)
+
+    @field_validator("source_term", "target_term", "term_type")
+    @classmethod
+    def strip_term_text(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("value must not be blank")
+        return value
+
+
+class GlossaryTermResponse(BaseModel):
+    id: int
+    source_term: str = Field(alias="sourceTerm")
+    target_term: str = Field(alias="targetTerm")
+    target_language: str = Field(alias="targetLanguage")
+    term_type: str = Field(alias="termType")
+    status: GlossaryTermStatus
+    confidence: float = Field(ge=0, le=1)
+    occurrence_count: int = Field(alias="occurrenceCount", ge=0)
+
+    model_config = ConfigDict(populate_by_name=True)
+
+
+class GlossaryTermsResponse(BaseModel):
+    scope_id: str = Field(alias="scopeId")
+    glossary_version: int = Field(alias="glossaryVersion", ge=0)
+    terms: list[GlossaryTermResponse]
 
     model_config = ConfigDict(populate_by_name=True)
