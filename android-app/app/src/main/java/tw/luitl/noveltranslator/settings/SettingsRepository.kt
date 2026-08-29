@@ -17,10 +17,11 @@ import java.io.IOException
 import tw.luitl.noveltranslator.translation.TranslationProvider
 import tw.luitl.noveltranslator.translation.acceptsDiscoveredModel
 
-// This project uses the WireGuard address of the computer running the translation API.
-// It is intentionally not the PiVPN gateway address.
-const val DEFAULT_SERVER_BASE_URL = "http://10.119.214.6:8787/"
+// Remote translation APIs must use HTTPS. This reserved hostname keeps a fresh
+// installation from transmitting a token to an unconfigured network endpoint.
+const val DEFAULT_SERVER_BASE_URL = "https://translation.example.invalid/"
 private const val LEGACY_ASSUMED_SERVER_BASE_URL = "http://10.6.0.1:8787/"
+private const val LEGACY_INSECURE_SERVER_BASE_URL = "http://10.119.214.6:8787/"
 const val DEFAULT_TRANSLATION_MODEL = "qwen3.5-9b"
 const val DEFAULT_SOURCE_LANGUAGE = "auto"
 const val DEFAULT_TARGET_LANGUAGE = "zh-Hant-TW"
@@ -142,17 +143,17 @@ private class DataStoreSettingsStore(context: Context) : SettingsStore {
 }
 
 /**
- * Releases before explicit server configuration used the PiVPN gateway as an assumed default.
- * A missing marker therefore replaces only that legacy value with this installation's verified
- * translation-host address. A value saved by this release is marked explicit, so installations
- * that really host the API on the gateway can still use it.
+ * Earlier releases supplied a cleartext VPN endpoint. A missing marker replaces
+ * that insecure default with the HTTPS-only setup placeholder. Explicit legacy
+ * values are retained here and then rejected by [sanitizeStoredSettings].
  */
 internal fun migrateStoredServerBaseUrl(
     storedValue: String?,
     explicitlyConfigured: Boolean?,
 ): String = when {
     explicitlyConfigured == true -> storedValue.orEmpty()
-    storedValue == LEGACY_ASSUMED_SERVER_BASE_URL -> DEFAULT_SERVER_BASE_URL
+    storedValue == LEGACY_ASSUMED_SERVER_BASE_URL ||
+        storedValue == LEGACY_INSECURE_SERVER_BASE_URL -> DEFAULT_SERVER_BASE_URL
     else -> storedValue ?: DEFAULT_SERVER_BASE_URL
 }
 
@@ -270,7 +271,7 @@ internal fun sanitizeStoredSettings(settings: AppSettings): AppSettings {
 fun normalizeBaseUrl(value: String): String {
     val trimmed = value.trim()
     require(trimmed.isNotEmpty()) {
-        "請輸入翻譯主機的 VPN／LAN API URL，例如 http://10.x.x.x:8787/"
+        "請輸入翻譯伺服器的 HTTPS API URL，例如 https://translate.example.com/"
     }
     val parsed = trimmed.toHttpUrlOrNull()
         ?: throw IllegalArgumentException("伺服器網址必須是完整的 HTTP 或 HTTPS URL")
@@ -280,8 +281,8 @@ fun normalizeBaseUrl(value: String): String {
     require(parsed.query == null && parsed.fragment == null) {
         "伺服器網址不可包含查詢參數或片段"
     }
-    require(parsed.isHttps || isPrivateHttpHost(parsed.host)) {
-        "HTTP 伺服器僅限 localhost、.local 或私有網路 IP；公開主機請使用 HTTPS"
+    require(parsed.isHttps || isLoopbackHttpHost(parsed.host)) {
+        "翻譯伺服器必須使用 HTTPS；僅 localhost 或 loopback 位址可使用 HTTP"
     }
     return parsed.newBuilder()
         .encodedPath(if (parsed.encodedPath.endsWith('/')) parsed.encodedPath else "${parsed.encodedPath}/")
@@ -289,25 +290,12 @@ fun normalizeBaseUrl(value: String): String {
         .toString()
 }
 
-internal fun isPrivateHttpHost(host: String): Boolean {
-    val normalized = host.lowercase().trim('[', ']')
-    if (normalized == "localhost" || normalized.endsWith(".local")) return true
+internal fun isLoopbackHttpHost(host: String): Boolean {
+    val normalized = host.lowercase().trim('[', ']').trimEnd('.')
+    if (normalized == "localhost" || normalized == "::1") return true
 
     val octets = normalized.split('.').map { it.toIntOrNull() }
-    if (octets.size == 4 && octets.all { it != null && it in 0..255 }) {
-        val first = octets[0]!!
-        val second = octets[1]!!
-        return first == 10 ||
-            first == 127 ||
-            (first == 172 && second in 16..31) ||
-            (first == 192 && second == 168) ||
-            (first == 100 && second in 64..127) ||
-            (first == 169 && second == 254)
-    }
-
-    if (!normalized.contains(':')) return false
-    return normalized == "::1" ||
-        normalized.startsWith("fc") ||
-        normalized.startsWith("fd") ||
-        normalized.matches(Regex("^fe[89ab].*"))
+    return octets.size == 4 &&
+        octets.all { it != null && it in 0..255 } &&
+        octets[0] == 127
 }

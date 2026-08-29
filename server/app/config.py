@@ -1,11 +1,16 @@
 from __future__ import annotations
 
+import ipaddress
 from pathlib import Path
+from typing import Self
 
-from pydantic import Field, field_validator
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from .models import MODEL_ID_MAX_LENGTH
+
+
+MIN_REMOTE_BEARER_TOKEN_LENGTH = 32
 
 
 class Settings(BaseSettings):
@@ -48,6 +53,9 @@ class Settings(BaseSettings):
 
     app_host: str = "127.0.0.1"
     app_port: int = Field(default=8787, ge=1, le=65_535)
+    # Docker Compose sets this to the host-side published address. Direct runs
+    # fall back to APP_HOST, so a non-loopback listener always needs a token.
+    api_exposure_host: str | None = None
     log_level: str = "info"
 
     @field_validator("lm_studio_base_url")
@@ -66,6 +74,33 @@ class Settings(BaseSettings):
             raise ValueError("value must not be blank")
         return value
 
+    @field_validator("api_exposure_host")
+    @classmethod
+    def normalize_api_exposure_host(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        value = value.strip().strip("[]")
+        return value or None
+
+    @model_validator(mode="after")
+    def require_strong_token_for_remote_exposure(self) -> Self:
+        exposure_host = self.api_exposure_host or self.app_host
+        if _is_loopback_host(exposure_host):
+            return self
+
+        token = self.configured_api_token
+        if token is None:
+            raise ValueError(
+                "API_BEARER_TOKEN is required when APP_HOST or "
+                "API_EXPOSURE_HOST allows non-loopback access"
+            )
+        if len(token) < MIN_REMOTE_BEARER_TOKEN_LENGTH:
+            raise ValueError(
+                "API_BEARER_TOKEN must contain at least "
+                f"{MIN_REMOTE_BEARER_TOKEN_LENGTH} characters for non-loopback access"
+            )
+        return self
+
     @property
     def configured_api_token(self) -> str | None:
         token = (self.api_bearer_token or "").strip()
@@ -80,3 +115,13 @@ class Settings(BaseSettings):
     def configured_credential_encryption_key(self) -> str | None:
         key = (self.credential_encryption_key or "").strip()
         return key or None
+
+
+def _is_loopback_host(value: str) -> bool:
+    normalized = value.strip().strip("[]").rstrip(".").lower()
+    if normalized == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(normalized).is_loopback
+    except ValueError:
+        return False

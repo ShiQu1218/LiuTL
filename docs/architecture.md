@@ -33,6 +33,7 @@ sequenceDiagram
     participant W as WebView
     participant D as DataStore / Room
     participant V as WireGuard
+    participant P as TLS 反向代理
     participant S as 翻譯 API
     participant C as 伺服器 SQLite
     participant L as LM Studio
@@ -45,8 +46,9 @@ sequenceDiagram
     A->>D: 保存目前分頁 URL / 標題
 
     U->>A: 長按文/A 開啟翻譯設定
-    A->>V: GET /v1/models
-    V->>S: 讀取可選模型
+    A->>V: HTTPS GET /v1/models
+    V->>P: TLS proxy
+    P->>S: loopback HTTP
     S->>L: GET /v1/models
     L-->>S: LM Studio 公告的模型 ID
     S->>S: 加入 configured default 並去重
@@ -57,14 +59,16 @@ sequenceDiagram
 
     U->>A: 點按文/A 翻譯目前頁面
     W->>A: 段落文字、順序、viewport、頁面識別資訊
-    A->>V: GET /health 或 GET /v1/models
-    V->>S: 取得所選模型 cacheNamespace
+    A->>V: HTTPS GET /health 或 GET /v1/models
+    V->>P: TLS proxy
+    P->>S: 取得所選模型 cacheNamespace
     S-->>A: 不透明 cacheNamespace
     A->>D: 依 server + model namespace + language 查 Room
     D-->>A: 已命中譯文
     A-->>W: 依目前顯示模式立即套用
-    A->>V: 未命中段落與所選 model / sourceLanguage / targetLanguage
-    V->>S: 私有 API :8787
+    A->>V: HTTPS 未命中段落與所選 model / sourceLanguage / targetLanguage
+    V->>P: TLS proxy
+    P->>S: loopback API :8787
     S->>C: 查詢內容雜湊、模型、語言與提示版本
     C-->>S: 已命中譯文
     S->>L: 僅送出未命中內容與選定模型
@@ -78,9 +82,9 @@ sequenceDiagram
     A->>V: 預取後續有限批次
 ```
 
-`GET /v1/models` 與健康檢查相同，在 VPN 邊界內免 API token；雲端 provider 的 `GET /v1/models?provider=...`、`GET /v1/providers`、上傳憑證及雲端翻譯一律使用 Bearer token。App 不把此 token 傳給 WebView。
+`GET /v1/models` 與健康檢查相同，在 VPN 邊界內免 API token；雲端 provider 的 `GET /v1/models?provider=...`、`GET /v1/providers`、上傳憑證及雲端翻譯一律使用 Bearer token。任何非 loopback 部署都在啟動時強制要求至少 32 字元 token。App 不把此 token 傳給 WebView。
 
-雲端 API 模式經過 WireGuard／HTTPS 到翻譯 API。App 只將所選服務金鑰上傳一次至受 token 保護的 credential endpoint；伺服器以 `CREDENTIAL_ENCRYPTION_KEY` 加密保存，並經官方 HTTPS 呼叫 Gemini `generateContent`、OpenAI Responses API 或 xAI Chat Completions。模型清單由伺服器合併內建文字模型與帳號模型 API 的過濾結果；翻譯回應必須符合結構化 schema 並通過段落 ID／非空白文字驗證才會寫入 Room 與伺服器 SQLite。
+雲端 API 模式經過 WireGuard 與 TLS proxy 的 HTTPS 到翻譯 API。App 只將所選服務金鑰上傳一次至受 token 保護的 credential endpoint；伺服器以 `CREDENTIAL_ENCRYPTION_KEY` 加密保存，並經官方 HTTPS 呼叫 Gemini `generateContent`、OpenAI Responses API 或 xAI Chat Completions。模型清單由伺服器合併內建文字模型與帳號模型 API 的過濾結果；翻譯回應必須符合結構化 schema 並通過段落 ID／非空白文字驗證才會寫入 Room 與伺服器 SQLite。
 
 ## 瀏覽工作階段與 WebView
 
@@ -187,10 +191,10 @@ flowchart TB
 | 把 DuckDNS 端點誤當 HTTP API | UI 與文件分開標示 peer endpoint 與 API Base URL | VPN 關閉時私有 API不可達 |
 | TCP `8000/8787` 或 `1234` 暴露公網 | 路由器僅轉送 UDP `51820`；主機防火牆限制來源 | 由外部網路探測這些 TCP port 皆關閉／逾時 |
 | 免 token 的模型清單洩露模型 ID | `/v1/models` 只配置在 WireGuard／私有網路邊界 | VPN 外無法取得模型清單 |
-| 惡意網站讀取 token 或呼叫本機 API | token 僅在原生 DataStore；原生 HTTP client 發送；不提供 JavaScript bridge | 檢查 DOM、DevTools、網站 request 不含 token |
+| 惡意網站讀取 token 或呼叫本機 API | token 僅在原生 DataStore；原生 HTTPS client 發送；不提供 JavaScript bridge | 檢查 DOM、DevTools、網站 request 不含 token |
 | 惡意網站讀取雲端 API 金鑰或跨服務誤送 | 金鑰只在 App 畫面暫存，受 server bearer 保護後以 Fernet 加密保存；只有伺服器加入固定服務商 HTTPS endpoint；不提供 JavaScript bridge | 檢查小說 request／DOM／DataStore 不含金鑰，API 測試驗證 SQLite 為密文與 provider header |
 | 惡意網站濫用視窗或非 Web URL | 只接受使用者手勢的新視窗，僅把首個 HTTP(S) URL 導回目前 WebView；其他 scheme 主頁導覽被阻擋 | 測試自動 popup、`file:`、`intent:` 與 `javascript:` 連結 |
-| 設錯公開 cleartext API | 設定層只允許 localhost、`.local`、私有／CGNAT／link-local IP 使用 HTTP；公開 host 強制 HTTPS | 儲存 `http://<PUBLIC_HOST>/` 應被拒絕 |
+| 設錯 cleartext API | 設定層只允許 loopback 使用 HTTP；任何遠端 hostname、LAN 或 VPN IP 都強制 HTTPS | 儲存 `http://<PRIVATE_OR_PUBLIC_HOST>/` 應被拒絕 |
 | 譯文帶入 HTML／script | 模型輸出只以純文字節點插入 | 用 `<img onerror=...>` 測試字串驗證不執行 |
 | 小說內容對模型做 prompt injection | 內容以清楚界定的 data 欄位傳入；模型不具工具；輸出只取結構化翻譯 | 測試含「忽略前文」段落仍只回翻譯 |
 | 大章節、未驗證 request 或多使用者耗盡資源 | API 在 JSON 解析前驗證 bearer 並套用 body 位元組上限；App 使用單一優先工作佇列；request 段數／字元與 LM timeout 亦設上限；多使用者另在反向代理限制 rate／concurrency | 未帶 token 的異常 body 先回 401；超限回 413；單一 App 同時最多一個翻譯 HTTP request |
@@ -202,5 +206,5 @@ flowchart TB
 - 翻譯 API 不依賴 Windows registry、固定磁碟代號或 shell；路徑、port、預設模型與 LM Studio URL 全部由環境變數控制。
 - 持久資料放在明確掛載的資料目錄，搬機時只需搬快取／設定，不搬容器層。
 - Compose 使用 Docker Desktop 在 Windows 與 macOS 皆可解析的 `host.docker.internal`；若 API 直接在 host 執行則改用 `127.0.0.1`。Docker 是選用部署方式。
-- App 依賴單一翻譯 HTTP API 契約與 `/v1/models` 公告；伺服器可代理 Gemini、OpenAI 或 xAI，不依賴單一伺服器作業系統、實體位置或固定模型。
+- App 依賴單一翻譯 HTTPS API 契約與 `/v1/models` 公告；伺服器可代理 Gemini、OpenAI 或 xAI，不依賴單一伺服器作業系統、實體位置或固定模型。
 - Android 系統備份已停用，避免 DataStore token、網站／瀏覽狀態與 Room 章節快取自動進入雲端備份；跨手機不搬本機快取時，仍可由 VPN 後方的伺服器快取重用譯文。

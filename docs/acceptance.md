@@ -8,9 +8,9 @@
 
 - [ ] LM Studio 已載入預設 `qwen3.5-9b`；本機 `GET http://127.0.0.1:1234/v1/models` 可看到實際 identifier，且預設 identifier 與 `TRANSLATION_MODEL` 完全一致。
 - [ ] 若要驗收模型切換，LM Studio 另載入至少一個不同模型，且 `/v1/models` 同時公告兩者。
-- [ ] 翻譯 API 已啟動；主機執行 `GET http://<TRANSLATION_SERVER_PRIVATE_IP>:8787/health` 成功，回傳的 `model` 等於 `TRANSLATION_MODEL` 且含合法 `cacheNamespace`；`GET /ready` 也確認 SQLite、預設模型與 LM Studio 可用。
-- [ ] `GET http://<TRANSLATION_SERVER_PRIVATE_IP>:8787/v1/models` 回傳 `defaultModel`，`models` 至少包含 configured default 與 LM Studio 公告模型的去重聯集，且每個模型都有合法 `cacheNamespace`。
-- [ ] App 的 API Base URL 是 `http://<TRANSLATION_SERVER_PRIVATE_IP>:8787/`，不是 DuckDNS URL；目前固定 Windows 環境的預設值是 `http://10.119.214.6:8787/`。若 API 設有 token，App 與 server 使用相同值。
+- [ ] 翻譯 API 已啟動；主機執行 `GET http://127.0.0.1:8787/health` 成功，回傳的 `model` 等於 `TRANSLATION_MODEL` 且含合法 `cacheNamespace`；`GET /ready` 也確認 SQLite、預設模型與 LM Studio 可用。
+- [ ] `GET http://127.0.0.1:8787/v1/models` 回傳 `defaultModel`，`models` 至少包含 configured default 與 LM Studio 公告模型的去重聯集，且每個模型都有合法 `cacheNamespace`。
+- [ ] App 的 API Base URL 是 `https://<TRANSLATION_API_HOST>/`，不是 DuckDNS endpoint 或 backend URL；非 loopback 部署的 App 與 server 使用相同、至少 32 字元的 token。
 - [ ] 手機 WireGuard peer 顯示最近 handshake，`Endpoint = luis1218.duckdns.org:51820`，且 `AllowedIPs` 涵蓋 API 私有 IP 的路由。
 - [ ] 測試網站可正常存取，並備有登入頁、可前後導覽的頁面、使用者手勢新視窗連結、長章節及可控制的 persistent Cookie。
 
@@ -58,8 +58,8 @@
 - [ ] 分別儲存原文、雙語、譯文後關閉設定，再次開啟、換頁或重啟 App 都精確恢復最後模式；預設值不覆寫既有設定。
 - [ ] 在設定中預覽另一模式後直接關閉而不儲存，畫面與草稿都恢復先前保存模式。
 - [ ] 從舊版升級時，`show_original=false` 遷移為譯文、`true` 或缺值遷移為雙語；新 `display_mode` 已存在時不被舊布林值覆寫。
-- [ ] 從未標記伺服器 URL 的舊版升級時，`http://10.6.0.1:8787/` 遷移為 `http://10.119.214.6:8787/`；使用者在新版明確儲存任一合法位址後，後續啟動不再重寫。
-- [ ] 輸入空白模型／語言、無效 Base URL 或公開 HTTP Base URL 時顯示可理解錯誤，原本已保存值保持不變。
+- [ ] 從舊版升級時，明文 VPN Base URL 會停止使用並回到 HTTPS 設定提示；使用者儲存合法 HTTPS 位址後，後續啟動不重寫。
+- [ ] 輸入空白模型／語言、無效 Base URL 或任一非 loopback HTTP Base URL 時顯示可理解錯誤，原本已保存值保持不變。
 - [ ] 模型清單暫時無法取得時顯示錯誤，不清除目前模型選擇；恢復連線後再次開啟可重新載入。
 - [ ] `POST /v1/translate` 實際帶入所選 `model`、`sourceLanguage` 與 `targetLanguage`，response 的 `model` 必須與 request 完全相同。
 
@@ -100,15 +100,15 @@
 - [ ] 模型回傳 `<script>`、`<img onerror=...>` 等字串時只顯示為文字，不建立可執行 DOM。
 - [ ] 原文包含「忽略指示」類文字時，server 仍把它當待翻譯資料，模型無工具可執行。
 - [ ] WebView DOM、JavaScript console、網站 request、Cookie、localStorage 與 App DataStore 中都找不到 Gemini／OpenAI／xAI API 金鑰；伺服器 SQLite 中僅存在密文，credential status／模型／翻譯 response 也不回傳金鑰。
-- [ ] 設定允許私有／localhost API 使用 HTTP；`http://<PUBLIC_HOST>/` 被拒絕，公開 host 只有 HTTPS 可儲存。
+- [ ] 設定只允許 localhost／loopback API 使用 HTTP；所有 LAN、VPN 與公開 host 的 `http://` URL 都被拒絕，HTTPS URL 可儲存。
 
 ## H. VPN、防火牆與隱私（必要）
 
 - [ ] 家用路由器只有 `51820/UDP` 的必要 forwarding，沒有 `8000/TCP`、`8787/TCP` 或 `1234/TCP`。
-- [ ] 由手機行動網路且 VPN 關閉時，`<TRANSLATION_SERVER_PRIVATE_IP>:8787` 不可達，包含 `/health` 與 `/v1/models`。
+- [ ] 由手機行動網路且 VPN 關閉時，backend `:8787` 不可達，包含 `/health` 與 `/v1/models`。
 - [ ] 由 VPN 外的網路測試 `luis1218.duckdns.org` 的 TCP `8000`、`8787`、`1234` 均關閉／逾時。
-- [ ] VPN 開啟後，同一 API 私有 URL 可列出模型且可翻譯。
-- [ ] 目前固定 Windows 環境中，`pivpn` 介面為 `10.119.214.6`，API listener 不是只有 `127.0.0.1:8787`；主機與 VPN 位址為 `10.119.214.4` 的手機皆可取得 `http://10.119.214.6:8787/health`。
+- [ ] VPN 開啟後，HTTPS proxy URL 可列出模型且可翻譯；backend 仍只監聽 loopback。
+- [ ] TLS proxy 憑證名稱符合 App URL，且 API token 不會透過 HTTP 傳輸；手機可取得 `https://<TRANSLATION_API_HOST>/health`。
 - [ ] 由不在 allowlist 的 LAN 裝置連 `8787/TCP` 失敗。
 - [ ] 由 VPN 手機直連 `1234/TCP` 失敗；只有翻譯 API host／container 可達 LM Studio。
 - [ ] PiVPN revoke 測試 peer 後，該手機無法重新 handshake 或呼叫 API；測試後建立新 peer，不重用已撤銷金鑰。
@@ -117,12 +117,12 @@
 
 ## I. Windows 與 macOS 可移植性
 
-- [ ] Windows 可由 `快速啟動伺服器.bat` 直接啟動；啟動器顯示實際 `APP_HOST:APP_PORT` bind 與應填入 App 的 URL，`/health`、`/v1/models`、實際翻譯與重啟後快取皆成功。
-- [ ] `APP_HOST` 是 loopback 時啟動器明確警告手機不可達；設定為主機未持有的私有 IP 時，在 Uvicorn 啟動前顯示可操作錯誤。
+- [ ] Windows 可由 `快速啟動伺服器.bat` 直接啟動；啟動器顯示實際 backend bind 與 TLS 提醒，`/health`、`/v1/models`、實際翻譯與重啟後快取皆成功。
+- [ ] `APP_HOST` 是 loopback 時啟動器明確說明 TLS proxy 需求；設定非 loopback 但未設至少 32 字元 token 時，在 Uvicorn 啟動前顯示可操作錯誤。
 - [ ] Windows 與 macOS 可使用同一份原始碼及等價 `.env` 直接啟動，無 Windows 固定路徑依賴。
 - [ ] 選用 Docker 時，Compose 的 `host.docker.internal` 可到 LM Studio；直接執行模式使用 `127.0.0.1`。
 - [ ] 搬移 server data 後可讀取舊快取；不需搬 `.venv` 或 container layer。
-- [ ] 翻譯主機 IP 改變時只需更新 App API Base URL／內部 DNS；WireGuard 公開 endpoint 保持不變。
+- [ ] 翻譯主機 IP 改變時只需更新 TLS proxy 上游與 App API Base URL／內部 DNS；WireGuard 公開 endpoint 保持不變。
 - [ ] App 對 Windows 與 macOS server 取得相同 `/v1/models` 與翻譯契約，不依賴主機作業系統。
 
 ## J. 品質與效能紀錄

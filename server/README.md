@@ -12,9 +12,8 @@ python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 python -m pip install -e ".[test]"
 Copy-Item .env.example .env
-# 遠端手機要連線或使用雲端 API 時，先設定 API_BEARER_TOKEN、
-# CREDENTIAL_ENCRYPTION_KEY 與防火牆，再把 APP_HOST 改成翻譯主機的
-# 私有 LAN／WireGuard 位址。
+# 遠端手機要連線或使用雲端 API 時，先設定至少 32 字元的
+# API_BEARER_TOKEN、CREDENTIAL_ENCRYPTION_KEY，並以 TLS 反向代理提供 HTTPS。
 python -m app
 ```
 
@@ -24,16 +23,16 @@ macOS / Linux 僅需將啟用虛擬環境的指令換成：
 source .venv/bin/activate
 ```
 
-直接執行時 API 預設只監聽 `127.0.0.1:8787`。遠端手機要連線時，先設定 `API_BEARER_TOKEN` 與主機防火牆，再把 `APP_HOST` 改成翻譯主機的私有 LAN／WireGuard 位址。使用雲端 API 時還需設定 `CREDENTIAL_ENCRYPTION_KEY`。啟動時會列出 bind 與應填入 App 的 URL；若設定的私有 IP 目前未指派給主機（例如 VPN 已斷線），程序會在啟動前顯示明確錯誤。Docker 映像內部使用 `8000`，由 Compose 對外映射為 `8787`。OpenAPI 文件位於 `/docs`。
+直接執行時 API 預設只監聽 `127.0.0.1:8787`。遠端手機要連線時，維持 backend loopback，設定至少 32 字元的 `API_BEARER_TOKEN`，並由 TLS 反向代理提供 HTTPS。使用雲端 API 時還需設定 `CREDENTIAL_ENCRYPTION_KEY`。非 loopback listener 缺少 token 時會在 Uvicorn 啟動前停止。Docker 映像內部使用 `8000`，由 Compose 對外映射為 host loopback `8787`。OpenAPI 文件位於 `/docs`。
 
 Windows 也可從專案根目錄執行 `快速啟動伺服器.bat`。它與 `python -m app` 使用相同的 `server/.env`，並依有效設定輸出例如：
 
 ```text
 Translation API bind: http://10.119.214.6:8787
-App API URL: http://10.119.214.6:8787/
+WARNING: non-loopback HTTP listeners require a bearer token and must be placed behind a TLS reverse proxy before use from the app.
 ```
 
-輸出必須與 listener 及 App 設定一致；它不是固定範例。若 `APP_HOST` 是 wildcard，啟動訊息會要求以主機實際 WireGuard／LAN IP 取代後再填入 App。
+輸出必須與 listener 及 App 設定一致；它不是固定範例。App 只填 TLS proxy 的 HTTPS URL，不填 backend bind 位址。
 
 ## API
 
@@ -135,8 +134,9 @@ Authorization: Bearer <token>
 
 | 環境變數 | 預設值 | 說明 |
 | --- | --- | --- |
-| `APP_HOST` | `127.0.0.1` | API 監聽位址；VPN 手機需改為主機私有位址 |
+| `APP_HOST` | `127.0.0.1` | API backend 監聽位址；維持 loopback，手機透過 TLS proxy 存取 |
 | `APP_PORT` | `8787`（直接執行） | API 連接埠；Dockerfile 會覆寫為容器內 `8000` |
+| `API_EXPOSURE_HOST` | 空 | 非 loopback proxy host；設定後強制要求長 token |
 | `LOG_LEVEL` | `info` | Uvicorn log level |
 | `LM_STUDIO_BASE_URL` | `http://127.0.0.1:1234/v1` | LM Studio API 根網址 |
 | `TRANSLATION_MODEL` | `qwen3.5-9b` | 模型 ID；也是快取鍵的一部分 |
@@ -146,7 +146,7 @@ Authorization: Bearer <token>
 | `LM_STUDIO_READY_TIMEOUT_SECONDS` | `5` | 就緒檢查逾時秒數 |
 | `LM_STUDIO_MAX_TOKENS` | `8192` | 每批最大輸出 token |
 | `SQLITE_PATH` | `./data/translations.db` | SQLite 檔案位置 |
-| `API_BEARER_TOKEN` | 空 | 本服務翻譯 API 的選用 bearer token |
+| `API_BEARER_TOKEN` | 空 | 雲端與非 loopback 部署必填；遠端至少 32 字元 |
 | `CREDENTIAL_ENCRYPTION_KEY` | 空 | 雲端 provider 憑證的 Fernet 加密 key；啟用雲端 API 時必填 |
 | `CLOUD_API_TIMEOUT_SECONDS` | `180` | 雲端翻譯請求逾時秒數 |
 | `CLOUD_MODELS_TIMEOUT_SECONDS` | `15` | 雲端模型清單請求逾時秒數 |
@@ -169,9 +169,10 @@ python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().d
 
 ```bash
 docker build -t local-novel-translator ./server
-docker run --rm -p <TRANSLATION_SERVER_PRIVATE_IP>:8787:8000 \
+docker run --rm -p 127.0.0.1:8787:8000 \
   -e LM_STUDIO_BASE_URL=http://host.docker.internal:1234/v1 \
   -e LM_STUDIO_API_KEY=<LM_STUDIO_TOKEN> \
+  -e API_EXPOSURE_HOST=<TLS_PROXY_HOST> \
   -e API_BEARER_TOKEN=<LONG_RANDOM_TOKEN> \
   -e CREDENTIAL_ENCRYPTION_KEY=<FERNET_KEY> \
   -v novel-translation-data:/data \
@@ -180,7 +181,7 @@ docker run --rm -p <TRANSLATION_SERVER_PRIVATE_IP>:8787:8000 \
 
 macOS 與 Windows 的 Docker Desktop 可用 `host.docker.internal` 連回宿主機；LM Studio token 同時填入其 Require Authentication 設定。Linux 可改用同一網路內可達的 LM Studio 位址，或在 `docker run` 加入 `--add-host=host.docker.internal:host-gateway`。SQLite volume 必須保留，否則移除容器後快取也會消失。完整防火牆與平台步驟以[部署指南](../docs/deployment.md)為準。
 
-建議只透過 VPN 開放 host 的 `8787/tcp`；容器內 `8000/tcp` 不需另外對外開放。LM Studio 的 `1234/tcp` 保持在伺服器本機或容器網路內。
+host 的 `8787/tcp` 與容器內 `8000/tcp` 都不對 VPN 直接開放；只允許 TLS proxy listener。LM Studio 的 `1234/tcp` 保持在伺服器本機或容器網路內。
 
 ## 測試
 

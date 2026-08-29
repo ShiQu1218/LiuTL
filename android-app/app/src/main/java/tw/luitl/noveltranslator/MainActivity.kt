@@ -1970,6 +1970,7 @@ private fun TranslationSettingsSheet(
                         },
                         singleLine = true,
                         visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                     )
                 }
             }
@@ -2062,13 +2063,13 @@ private fun TranslationSettingsSheet(
                         onValueChange = onServerUrlChanged,
                         modifier = Modifier.fillMaxWidth(),
                         label = { Text("翻譯伺服器 URL") },
-                        placeholder = { Text("http://電腦的 VPN IP:8787/") },
+                        placeholder = { Text("https://translate.example.com/") },
                         supportingText = {
                             Text(
                                 if (state.translationProvider.usesCloudProvider) {
-                                    "雲端 API 會由這台伺服器代理；公開主機請使用 HTTPS。"
+                                    "雲端 API 會由這台伺服器代理；翻譯伺服器一律使用 HTTPS。"
                                 } else {
-                                    "請填執行翻譯伺服器那台電腦的 VPN IP，不是 PiVPN 閘道器。"
+                                    "請填 TLS 反向代理的 HTTPS 位址，不是 PiVPN 閘道器。"
                                 },
                             )
                         },
@@ -2089,6 +2090,7 @@ private fun TranslationSettingsSheet(
                         },
                         singleLine = true,
                         visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                     )
                 }
                 item {

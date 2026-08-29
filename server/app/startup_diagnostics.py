@@ -16,19 +16,23 @@ def startup_diagnostics(host: str, port: int) -> list[str]:
             "WARNING: APP_HOST is loopback-only; a VPN phone cannot reach this listener."
         )
         messages.append(
-            "Set APP_HOST to this computer's WireGuard/private LAN IP, then use "
-            f"http://<TRANSLATION_SERVER_PRIVATE_IP>:{port}/ in the app."
+            "For phone access, keep this HTTP listener on loopback and place it behind "
+            "a TLS reverse proxy; configure the app with that proxy's HTTPS URL."
         )
     elif normalized_host in {"0.0.0.0", "::"}:
         messages.append(
-            "App API URL: replace the wildcard bind address with this computer's "
-            f"WireGuard/private LAN IP and port {port}."
+            "WARNING: wildcard bind is for an internal container listener; do not "
+            "publish this raw HTTP port to a LAN or VPN."
         )
     else:
-        messages.append(f"App API URL: http://{display_host}:{port}/")
+        messages.append(
+            "WARNING: non-loopback HTTP listeners require a bearer token and must be "
+            "placed behind a TLS reverse proxy before use from the app."
+        )
 
     messages.append(
-        "The app URL must identify the computer running this API, not merely the PiVPN gateway."
+        "The app URL must use HTTPS and identify the TLS proxy serving this API, not merely "
+        "the VPN gateway."
     )
     return messages
 

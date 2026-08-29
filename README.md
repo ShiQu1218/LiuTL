@@ -18,11 +18,11 @@
 ## 安全邊界先看這裡
 
 - WireGuard peer 的公開端點是 `luis1218.duckdns.org:51820`（UDP）。它**不是**翻譯 API URL。
-- App 的 API URL 必須是 WireGuard 可路由的私有位址，例如 `http://<TRANSLATION_SERVER_PRIVATE_IP>:8787/`。
+- App 的 API URL 必須是 TLS 反向代理的 HTTPS 位址，例如 `https://<TRANSLATION_API_HOST>/`；WireGuard 只負責私有路由。
 - 路由器只需轉送 WireGuard 的 UDP `51820`；不要轉送翻譯 API 的 TCP `8000/8787`，也不要把 LM Studio 的 TCP `1234` 暴露到公網。
-- App 以原生 HTTP client 呼叫翻譯伺服器；API token 不會注入小說頁面或 DOM。
+- App 以原生 HTTPS client 呼叫翻譯伺服器；API token 不會注入小說頁面或 DOM。
 - Gemini、OpenAI 與 xAI 金鑰由 App 一次傳給翻譯伺服器，使用伺服器的 `CREDENTIAL_ENCRYPTION_KEY` 加密後保存；App、WebView、小說頁面與 DOM 都不保存服務商金鑰。
-- App 只允許私有／本機 API 位址使用 HTTP；公開 API hostname 必須使用 HTTPS。HTTP 小說頁仍可由 WebView 顯示。
+- App 的遠端翻譯 API 一律使用 HTTPS；HTTP 僅限 loopback 開發用途。HTTP 小說頁仍可由 WebView 顯示。
 
 ## 架構
 
@@ -30,13 +30,15 @@
 flowchart LR
     A["宇城翻譯 Android App<br/>瀏覽器 UI、WebView、DataStore、Room 快取"]
     W["WireGuard / PiVPN<br/>luis1218.duckdns.org:51820 UDP"]
-    S["翻譯 API<br/>私有位址 :8787"]
+    R["TLS 反向代理<br/>HTTPS"]
+    S["翻譯 API<br/>loopback :8787"]
     C[("持久化翻譯快取")]
     L["LM Studio<br/>localhost :1234<br/>預設 qwen3.5-9b"]
     P["Gemini / OpenAI / xAI<br/>官方 HTTPS API"]
 
-    A -->|"加密通道內的 HTTP/JSON"| W
-    W -->|"僅路由私有 API"| S
+    A -->|"HTTPS/JSON"| W
+    W -->|"私有路由"| R
+    R -->|"loopback HTTP"| S
     S <--> C
     S -->|"OpenAI-compatible API"| L
     S -->|"服務商 API 金鑰與 HTTPS 代理"| P
@@ -58,30 +60,30 @@ flowchart LR
 雲端 API 也需要下列翻譯伺服器與 WireGuard／HTTPS 連線：App 只把服務商金鑰送至翻譯伺服器加密保存，之後由伺服器代理服務商 HTTPS API。只有本機 LLM 模式需要 LM Studio。
 
 1. 在 LM Studio 載入 `qwen3.5-9b` 或其他要使用的模型，啟動 OpenAI-compatible local server。使用 Compose 時需開啟 **Serve on Local Network** 與 **Require Authentication**，並把 LM Studio token 填入 `server/.env` 的 `LM_STUDIO_API_KEY`；直接在 host 執行 API 時，讓 LM Studio 保持 loopback-only。
-2. Windows 不使用 Docker 時，執行根目錄的 `快速啟動伺服器.bat`。首次會建立 `server/.venv`、安裝 runtime dependencies，並從範本建立 `server/.env`。啟動器會顯示實際 bind 與應填入 App 的 URL；預設只監聽 `127.0.0.1:8787`，要讓手機經 VPN 存取時，先在 `server/.env` 設定長隨機 `API_BEARER_TOKEN`，再將 `APP_HOST` 改為翻譯主機私有位址。要使用 Gemini／OpenAI／xAI，另設定一次 `CREDENTIAL_ENCRYPTION_KEY`。
+2. Windows 不使用 Docker 時，執行根目錄的 `快速啟動伺服器.bat`。首次會建立 `server/.venv`、安裝 runtime dependencies，並從範本建立 `server/.env`。後端維持 `127.0.0.1:8787`；手機存取前，設定至少 32 字元的 `API_BEARER_TOKEN`，並以 TLS 反向代理提供 HTTPS 位址。要使用 Gemini／OpenAI／xAI，另設定一次 `CREDENTIAL_ENCRYPTION_KEY`。
 3. 使用 Docker 時，建立 server 設定並啟動翻譯 API：
 
    ```powershell
    if (!(Test-Path .env)) { Copy-Item .env.example .env }
    if (!(Test-Path server\.env)) { Copy-Item server\.env.example server\.env }
-   # 在 .env 設定 API_PUBLISH_ADDRESS=<TRANSLATION_SERVER_PRIVATE_IP>
-   # 在 server\.env 設定長隨機 API_BEARER_TOKEN，並在 App 填入同一 token
+   # 在 .env 設定 API_EXPOSURE_HOST=<TLS_PROXY_HOST>
+   # 在 server\.env 設定至少 32 字元的 API_BEARER_TOKEN，並在 App 填入同一 token
    docker compose config --quiet
    docker compose up -d --build
-   curl.exe http://<TRANSLATION_SERVER_PRIVATE_IP>:8787/ready
+   curl.exe http://127.0.0.1:8787/ready
    ```
 
-   macOS 的設定命令改成 `[ -f .env ] || cp .env.example .env` 與 `[ -f server/.env ] || cp server/.env.example server/.env`，`curl.exe` 改成 `curl`。Compose 預設只發布在 loopback；必須明確填入翻譯主機私有位址，手機才可經 VPN 存取。其他啟動方式見 [Windows／macOS 部署指南](docs/deployment.md)。
+   macOS 的設定命令改成 `[ -f .env ] || cp .env.example .env` 與 `[ -f server/.env ] || cp server/.env.example server/.env`，`curl.exe` 改成 `curl`。Compose 的 HTTP backend 固定發布在 loopback；手機經 VPN 存取時，必須由 TLS 反向代理提供 HTTPS。其他啟動方式見 [Windows／macOS 部署指南](docs/deployment.md)。
 4. 由 PiVPN 產生手機 peer，確認設定內有：
 
    ```ini
    Endpoint = luis1218.duckdns.org:51820
    ```
 
-5. 手機連上 WireGuard；本環境 App 預設 API URL 是已驗證的 Windows WireGuard 位址 `http://10.119.214.6:8787/`。舊版未標記的 `http://10.6.0.1:8787/` 會升級到此位址；長按「文/A」可修改位址並填入相同 API token。遷移到 Mac 或更換 VPN 位址時，改填新主機的 `http://<TRANSLATION_SERVER_PRIVATE_IP>:8787/`。
+5. 手機連上 WireGuard；長按「文/A」填入 TLS 反向代理的 `https://<TRANSLATION_API_HOST>/` 與相同 API token。舊版的明文 VPN URL 會停止使用並回到安全設定提示；遷移到其他主機時更新 HTTPS 位址即可。
 6. 從下方網址列搜尋或輸入小說網址，進入章節後點按「文/A」。畫面內段落優先，向下捲動會預取，完成結果會寫入快取；要切換原文、雙語或譯文時，長按「文/A」進入翻譯設定。
 
-> Docker 不是必要條件。伺服器可直接在 Windows 或 macOS 執行；只要 API 契約與私有 Base URL 不變，App 不依賴伺服器作業系統。
+> Docker 不是必要條件。伺服器可直接在 Windows 或 macOS 執行；只要 API 契約與 HTTPS Base URL 不變，App 不依賴伺服器作業系統。
 
 ## 文件
 

@@ -41,7 +41,7 @@ Debug APK 位於 `app/build/outputs/apk/debug/app-debug.apk`。
    選擇顯示模式時會先套用到目前頁面；按「儲存」後，翻譯服務、伺服器連線、模型與顯示模式會持久保存並在重啟後恢復，關閉設定但未儲存則還原先前值。服務商 API 金鑰只在畫面暫存到伺服器確認，不寫入 App DataStore。
 9. 再次開啟相同內容時，App 會依原文雜湊套用 Room 本機快取；設定內可清除全部譯文快取。
 
-本環境 HTTP API Base URL 預設為已驗證的翻譯主機 WireGuard 位址 `http://10.119.214.6:8787/`。舊版未標記、誤用 PiVPN gateway 的 `http://10.6.0.1:8787/` 會在升級時遷移到新預設；之後使用者明確儲存的位址都會保留。遷移到 Mac 或更換 VPN 位址時，請在設定改填實際翻譯主機的 `http://<TRANSLATION_SERVER_PRIVATE_IP>:8787/`，不要把 WireGuard 公開 endpoint 當作 API URL。只有 localhost、`.local`、私有／VPN／CGNAT IP 可使用 HTTP，公開主機必須使用 HTTPS。App 設定、瀏覽工作階段與快取不納入 Android 系統備份。
+翻譯 API Base URL 預設為安全設定提示，必須由使用者填入 TLS 反向代理的 `https://<TRANSLATION_API_HOST>/`。舊版明文 VPN URL 在升級後不再使用；遷移到其他主機時更新 HTTPS 位址，不要把 WireGuard 公開 endpoint 或 backend `:8787` 當作 API URL。只有 localhost 與 loopback 位址可使用 HTTP；所有 LAN、VPN 與公開主機都必須使用 HTTPS。App 設定、瀏覽工作階段與快取不納入 Android 系統備份。
 
 連線失敗時，錯誤訊息會列出 App 實際使用的 API URL，並區分逾時、拒絕連線、DNS 與無路由。逾時通常先檢查三件事：URL 是否指向翻譯主機、server 的 `APP_HOST` 是否監聽同一 VPN／LAN IP，以及主機防火牆是否允許 VPN 網段連入 API TCP port。
 
@@ -98,7 +98,7 @@ Gemini、OpenAI 與 xAI 請求一律先到翻譯伺服器。App 以 bearer token
 }
 ```
 
-本機翻譯在伺服器設定 `API_BEARER_TOKEN` 時帶入 `Authorization: Bearer <token>`；雲端模式一律需要此 token，並只在 App 與翻譯伺服器間的原生 HTTP request 使用。Token 不會交給 WebView。
+本機翻譯在伺服器設定 `API_BEARER_TOKEN` 時帶入 `Authorization: Bearer <token>`；非 loopback 部署一律需要至少 32 字元 token，雲端模式也一律需要此 token。Token 只在 App 與翻譯伺服器間的原生 HTTPS request 使用，不會交給 WebView。
 
 App 對預設模型可由免 Token 的 `GET <baseUrl>/health` 取得明確的 `model` 與 `cacheNamespace`；其他已選模型則由 `GET <baseUrl>/v1/models` 取得對應 namespace。有效的 Room 快取身分包含：正規化 Base URL 雜湊、模型對應 namespace、章節、原文雜湊，以及來源／目標語言組合。伺服器、模型、提示版本或任一語言改變時不會誤套舊譯文。服務暫時離線時，App 可使用該伺服器與模型最近一次成功保存的 namespace，讓已看過內容仍可顯示。
 

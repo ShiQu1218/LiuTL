@@ -10,27 +10,28 @@ def test_loopback_bind_warns_that_vpn_phone_cannot_connect() -> None:
 
     assert messages[0] == "Translation API bind: http://127.0.0.1:8787"
     assert any("loopback-only" in message for message in messages)
-    assert any("<TRANSLATION_SERVER_PRIVATE_IP>:8787/" in message for message in messages)
+    assert any("TLS reverse proxy" in message for message in messages)
 
 
-def test_private_bind_prints_exact_app_url() -> None:
+def test_private_bind_requires_a_tls_reverse_proxy() -> None:
     messages = startup_diagnostics("10.119.214.6", 8787)
 
-    assert "App API URL: http://10.119.214.6:8787/" in messages
+    assert any("non-loopback HTTP listeners" in message for message in messages)
+    assert any("HTTPS" in message for message in messages)
     assert all("loopback-only" not in message for message in messages)
 
 
 def test_wildcard_bind_is_not_presented_as_a_phone_url() -> None:
     messages = startup_diagnostics("0.0.0.0", 8000)
 
-    assert any("replace the wildcard bind address" in message for message in messages)
+    assert any("wildcard bind" in message for message in messages)
     assert "App API URL: http://0.0.0.0:8000/" not in messages
 
 
-def test_ipv6_private_bind_uses_brackets() -> None:
+def test_ipv6_private_bind_requires_a_tls_reverse_proxy() -> None:
     messages = startup_diagnostics("fd00::6", 8787)
 
-    assert "App API URL: http://[fd00::6]:8787/" in messages
+    assert any("non-loopback HTTP listeners" in message for message in messages)
 
 
 def test_missing_configured_interface_has_an_actionable_error() -> None:

@@ -10,10 +10,13 @@ services:
       # These values differ inside the container; other settings come from server/.env.
       APP_HOST: 0.0.0.0
       APP_PORT: 8000
+      # The backend is loopback-only on the host. A TLS reverse proxy is required
+      # for phone access; set API_EXPOSURE_HOST there to require bearer auth.
+      API_EXPOSURE_HOST: ${API_EXPOSURE_HOST:-127.0.0.1}
       LM_STUDIO_BASE_URL: http://host.docker.internal:1234/v1
       SQLITE_PATH: /data/translations.db
     ports:
-      - "${API_PUBLISH_ADDRESS:-127.0.0.1}:${API_PUBLISH_PORT:-8787}:8000"
+      - "127.0.0.1:${API_PUBLISH_PORT:-8787}:8000"
     extra_hosts:
       - "host.docker.internal:host-gateway"
     volumes:

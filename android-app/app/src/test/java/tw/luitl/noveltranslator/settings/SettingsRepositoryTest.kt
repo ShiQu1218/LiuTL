@@ -11,13 +11,13 @@ import tw.luitl.noveltranslator.translation.TranslationProvider
 
 class SettingsRepositoryTest {
     @Test
-    fun `default uses the actual translation computer wireguard address`() {
-        assertEquals("http://10.119.214.6:8787/", DEFAULT_SERVER_BASE_URL)
+    fun `default requires an explicit HTTPS translation endpoint`() {
+        assertEquals("https://translation.example.invalid/", DEFAULT_SERVER_BASE_URL)
         assertEquals(DEFAULT_SERVER_BASE_URL, AppSettings().serverBaseUrl)
     }
 
     @Test
-    fun `legacy assumed gateway is migrated once but an explicit gateway is preserved`() {
+    fun `legacy cleartext defaults migrate but an explicit legacy value is retained for validation`() {
         assertEquals(
             DEFAULT_SERVER_BASE_URL,
             migrateStoredServerBaseUrl("http://10.6.0.1:8787/", explicitlyConfigured = null),
@@ -27,7 +27,7 @@ class SettingsRepositoryTest {
             migrateStoredServerBaseUrl("http://10.6.0.1:8787/", explicitlyConfigured = true),
         )
         assertEquals(
-            "http://10.119.214.6:8787/",
+            DEFAULT_SERVER_BASE_URL,
             migrateStoredServerBaseUrl(
                 "http://10.119.214.6:8787/",
                 explicitlyConfigured = null,
@@ -52,15 +52,17 @@ class SettingsRepositoryTest {
     }
 
     @Test
-    fun `normalizes private HTTP base URL`() {
+    fun `allows HTTP base URL only on loopback`() {
         assertEquals(
-            "http://10.6.0.1:8787/",
-            normalizeBaseUrl(" http://10.6.0.1:8787 "),
+            "http://127.0.0.1:8787/",
+            normalizeBaseUrl(" http://127.0.0.1:8787 "),
         )
-        assertEquals(
-            "http://server.local:8787/api/",
-            normalizeBaseUrl("http://server.local:8787/api"),
-        )
+        assertEquals("http://[::1]:8787/", normalizeBaseUrl("http://[::1]:8787"))
+
+        val error = runCatching {
+            normalizeBaseUrl("http://192.168.50.10:8787")
+        }.exceptionOrNull()
+        assertTrue(error is IllegalArgumentException)
     }
 
     @Test
@@ -81,29 +83,29 @@ class SettingsRepositoryTest {
         val error = runCatching { normalizeBaseUrl("   ") }.exceptionOrNull()
 
         assertTrue(error is IllegalArgumentException)
-        assertTrue(error?.message.orEmpty().contains("翻譯主機"))
-        assertTrue(error?.message.orEmpty().contains("8787"))
+        assertTrue(error?.message.orEmpty().contains("翻譯伺服器"))
+        assertTrue(error?.message.orEmpty().contains("HTTPS"))
     }
 
     @Test
-    fun `recognizes VPN LAN and CGNAT addresses`() {
-        assertTrue(isPrivateHttpHost("10.6.0.1"))
-        assertTrue(isPrivateHttpHost("192.168.50.10"))
-        assertTrue(isPrivateHttpHost("172.31.1.2"))
-        assertTrue(isPrivateHttpHost("100.64.0.8"))
-        assertTrue(!isPrivateHttpHost("fcevil.com"))
+    fun `recognizes only loopback addresses for HTTP`() {
+        assertTrue(isLoopbackHttpHost("localhost"))
+        assertTrue(isLoopbackHttpHost("127.0.0.1"))
+        assertTrue(isLoopbackHttpHost("[::1]"))
+        assertTrue(!isLoopbackHttpHost("10.6.0.1"))
+        assertTrue(!isLoopbackHttpHost("server.local"))
     }
 
     @Test
     fun `saved server and token survive repository recreation`() = runTest {
         val store = MemorySettingsStore()
         val firstRepository = SettingsRepository(store)
-        firstRepository.save("http://192.168.50.12:8787", " test-token ")
+        firstRepository.save("https://translate.example.com", " test-token ")
 
         val recreatedRepository = SettingsRepository(store)
         val reloaded = recreatedRepository.settings.first()
 
-        assertEquals("http://192.168.50.12:8787/", reloaded.serverBaseUrl)
+        assertEquals("https://translate.example.com/", reloaded.serverBaseUrl)
         assertEquals("test-token", reloaded.apiToken)
     }
 
@@ -206,7 +208,7 @@ class SettingsRepositoryTest {
         }.exceptionOrNull()
 
         assertTrue(error is IllegalArgumentException)
-        assertTrue(error?.message.orEmpty().contains("翻譯主機"))
+        assertTrue(error?.message.orEmpty().contains("翻譯伺服器"))
     }
 
     @Test
@@ -235,11 +237,11 @@ class SettingsRepositoryTest {
         )
         val repository = SettingsRepository(store)
 
-        repository.save("http://192.168.1.20:8787", " token ")
+        repository.save("https://translate.example.com", " token ")
 
         assertEquals(
             AppSettings(
-                serverBaseUrl = "http://192.168.1.20:8787/",
+                serverBaseUrl = "https://translate.example.com/",
                 apiToken = "token",
                 translationModel = "custom-model",
                 sourceLanguage = "en",
