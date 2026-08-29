@@ -34,4 +34,16 @@ class WebScriptsTest {
         assertTrue(script.contains("const source = sourcesById.get(item.id)"))
         assertFalse(script.contains("Array.from(document.querySelectorAll('[data-nt-paragraph-id]'))"))
     }
+
+    @Test
+    fun `paragraph extraction caps work and batches layout reads after writes`() {
+        val script = WebScripts.extractParagraphs
+
+        assertTrue(script.contains("if (prepared.length >= 800) break"))
+        assertTrue(script.indexOf("prepared.push") < script.indexOf("for (const item of prepared)"))
+        assertTrue(
+            script.indexOf("for (const item of prepared)") <
+                script.indexOf("getBoundingClientRect()"),
+        )
+    }
 }

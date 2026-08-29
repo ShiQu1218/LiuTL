@@ -893,10 +893,9 @@ class NovelViewModel(
         } else {
             WorkMode.RESTORE_CACHE
         }
-        workCoordinator.submit(
-            WorkRequest(epoch, mode),
-            preemptActive = true,
-        )
+        // Queue one trailing viewport refresh instead of cancelling an in-flight WebView
+        // JavaScript scan, which Chromium continues running after coroutine cancellation.
+        workCoordinator.submit(WorkRequest(epoch, mode))
     }
 
     fun onWebError(tabId: String, instance: Int, message: String) {

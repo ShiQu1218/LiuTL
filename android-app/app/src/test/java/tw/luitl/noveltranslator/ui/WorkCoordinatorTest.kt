@@ -59,6 +59,38 @@ class WorkCoordinatorTest {
     }
 
     @Test
+    fun `repeated viewport requests keep active work and coalesce one trailing refresh`() = runTest {
+        val releaseFirst = CompletableDeferred<Unit>()
+        var firstWasCancelled = false
+        var invocationCount = 0
+        val coordinator = WorkCoordinator(backgroundScope) {
+            invocationCount += 1
+            if (invocationCount == 1) {
+                try {
+                    releaseFirst.await()
+                } finally {
+                    firstWasCancelled = !releaseFirst.isCompleted
+                }
+            }
+        }
+        val request = WorkRequest(5, WorkMode.TRANSLATE_VIEWPORT)
+
+        coordinator.submit(request)
+        runCurrent()
+        coordinator.submit(request)
+        coordinator.submit(request)
+        runCurrent()
+
+        assertEquals(false, firstWasCancelled)
+        assertEquals(1, invocationCount)
+
+        releaseFirst.complete(Unit)
+        runCurrent()
+
+        assertEquals(2, invocationCount)
+    }
+
+    @Test
     fun `cancel and join waits for active cleanup before returning`() = runTest {
         val cleanupFinished = CompletableDeferred<Unit>()
         val coordinator = WorkCoordinator(backgroundScope) {

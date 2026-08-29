@@ -72,8 +72,13 @@ class WebPageGateway : PageGateway {
         val currentUrl = view.url?.let(::safeCanonicalUrl) ?: return@withContext null
         if (currentUrl != expectedUrl) return@withContext null
 
-        parseSnapshot(encodedResult, expectedGeneration)?.takeIf { snapshot ->
-            safeCanonicalUrl(snapshot.pageUrl) == currentUrl
+        val snapshot = withContext(Dispatchers.Default) {
+            parseSnapshot(encodedResult, expectedGeneration)
+        } ?: return@withContext null
+        if (generation != expectedGeneration) return@withContext null
+        val latestUrl = view.url?.let(::safeCanonicalUrl) ?: return@withContext null
+        snapshot.takeIf { parsed ->
+            latestUrl == currentUrl && safeCanonicalUrl(parsed.pageUrl) == latestUrl
         }
     }
 

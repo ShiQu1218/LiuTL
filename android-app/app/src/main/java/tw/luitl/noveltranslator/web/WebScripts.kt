@@ -65,10 +65,11 @@ internal object WebScripts {
           };
 
           const blocked = 'nav,header,footer,aside,form,[hidden],[aria-hidden="true"]';
-          const paragraphs = [];
+          const prepared = [];
           const seenIds = new Set();
           for (const node of nodes) {
-            if (paragraphs.length >= 800 || node.closest(blocked)) continue;
+            if (prepared.length >= 800) break;
+            if (node.closest(blocked)) continue;
             if (node.classList.contains('nt-translation') || node.closest('.nt-translation')) continue;
             const text = (node.innerText || node.textContent || '')
               .replace(/\u00a0/g, ' ')
@@ -83,6 +84,14 @@ internal object WebScripts {
               node.setAttribute('data-nt-paragraph-id', id);
             }
             seenIds.add(id);
+            prepared.push({ node, id, text, index: prepared.length });
+          }
+
+          // Finish all DOM writes before reading layout. Interleaving setAttribute with
+          // getBoundingClientRect forces Chromium to repeatedly flush style and layout.
+          const paragraphs = [];
+          for (const item of prepared) {
+            const node = item.node;
             const renderedNode =
               document.documentElement.dataset.ntDisplayMode === 'translation' &&
               node.classList.contains('nt-source-translated') &&
@@ -91,9 +100,9 @@ internal object WebScripts {
                 : node;
             const rect = renderedNode.getBoundingClientRect();
             paragraphs.push({
-              id,
-              text,
-              index: paragraphs.length,
+              id: item.id,
+              text: item.text,
+              index: item.index,
               visible: rect.bottom > 0 && rect.top < window.innerHeight
             });
           }

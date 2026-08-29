@@ -11,16 +11,13 @@ import androidx.annotation.DrawableRes
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
@@ -106,6 +103,7 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
@@ -201,7 +199,10 @@ private fun BrowserScreen(
     var showTabs by remember { mutableStateOf(false) }
     var showBookmarks by remember { mutableStateOf(false) }
     var chromeCollapsed by remember { mutableStateOf(false) }
-    val chromeScrollTracker = remember { BrowserChromeScrollTracker() }
+    val displayDensity = LocalDensity.current.density
+    val chromeScrollTracker = remember(displayDensity) {
+        BrowserChromeScrollTracker(displayDensity)
+    }
     val privateBrowsingSupported = remember { PrivateBrowsingProfile.isSupported() }
     fun submitAddress() {
         focusManager.clearFocus()
@@ -236,7 +237,7 @@ private fun BrowserScreen(
     }
 
     fun updateBrowserChrome(scrollY: Int, oldScrollY: Int) {
-        when (chromeScrollTracker.onScroll(scrollY, oldScrollY)) {
+        when (chromeScrollTracker.onScroll(scrollY, oldScrollY, chromeCollapsed)) {
             true -> chromeCollapsed = true
             false -> chromeCollapsed = false
             null -> Unit
@@ -528,24 +529,8 @@ private fun SafariBrowserChrome(
 
         AnimatedVisibility(
             visible = !collapsed && state.currentUrl.isNotBlank(),
-            enter = fadeIn(animationSpec = tween(120)) +
-                expandVertically(
-                    expandFrom = Alignment.Bottom,
-                    animationSpec = tween(220, easing = FastOutSlowInEasing),
-                ) +
-                slideInVertically(
-                    initialOffsetY = { height -> height / 2 },
-                    animationSpec = tween(220, easing = FastOutSlowInEasing),
-                ),
-            exit = fadeOut(animationSpec = tween(90)) +
-                shrinkVertically(
-                    shrinkTowards = Alignment.Bottom,
-                    animationSpec = tween(150, easing = FastOutSlowInEasing),
-                ) +
-                slideOutVertically(
-                    targetOffsetY = { height -> height / 3 },
-                    animationSpec = tween(150, easing = FastOutSlowInEasing),
-                ),
+            enter = fadeIn(animationSpec = tween(100)),
+            exit = fadeOut(animationSpec = tween(80)),
         ) {
             BrowserBottomBar(
                 state = state,
@@ -650,19 +635,12 @@ private fun AddressBar(
         isEditing = false
         onSubmit()
     }
-    val pillHeight by animateDpAsState(
-        targetValue = when {
-            isEditing -> 52.dp
-            isCompact -> 42.dp
-            else -> 48.dp
-        },
-        label = "address-height",
-    )
-    val pillWidthFraction by animateFloatAsState(
-        targetValue = if (isCompact) 0.68f else 1f,
-        animationSpec = tween(220, easing = FastOutSlowInEasing),
-        label = "address-width",
-    )
+    val pillHeight = when {
+        isEditing -> 52.dp
+        isCompact -> 42.dp
+        else -> 48.dp
+    }
+    val pillWidthFraction = if (isCompact) 0.68f else 1f
     val pillColor by animateColorAsState(
         targetValue = if (privateBrowsing) {
             Color(0xFF2C2C2E).copy(alpha = if (isEditing) 0.98f else 0.94f)
@@ -1191,9 +1169,10 @@ private fun BrowserWorkspace(
                             )
                         }
                     },
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(bottom = webContentBottomInset),
+                    // Keep the WebView viewport stable while the floating chrome expands or
+                    // collapses. Reserving bottom padding exposes the workspace background and
+                    // forces Chromium to resize/reflow during a scroll gesture.
+                    modifier = Modifier.fillMaxSize(),
                     onRelease = { released ->
                         val saved = Bundle()
                         runCatching { released.saveState(saved) }
