@@ -118,7 +118,6 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -204,12 +203,6 @@ private fun BrowserScreen(
     var chromeCollapsed by remember { mutableStateOf(false) }
     val chromeScrollTracker = remember { BrowserChromeScrollTracker() }
     val privateBrowsingSupported = remember { PrivateBrowsingProfile.isSupported() }
-    val webContentBottomInset = when {
-        state.currentUrl.isBlank() -> 0.dp
-        chromeCollapsed -> 58.dp
-        else -> 112.dp
-    }
-
     fun submitAddress() {
         focusManager.clearFocus()
         viewModel.onNavigateInput()
@@ -309,7 +302,6 @@ private fun BrowserScreen(
             BrowserWorkspace(
                 modifier = Modifier.fillMaxSize(),
                 state = state,
-                webContentBottomInset = webContentBottomInset,
                 onBrowserChanged = { binding ->
                     browserBinding = binding
                     onActiveBrowserChanged(binding)
@@ -1063,7 +1055,6 @@ private fun TranslationModeSelector(
 private fun BrowserWorkspace(
     modifier: Modifier,
     state: NovelUiState,
-    webContentBottomInset: Dp,
     onBrowserChanged: (BrowserBinding?) -> Unit,
     restoreBrowserState: (String) -> Bundle?,
     saveBrowserState: (String, Bundle) -> Unit,
