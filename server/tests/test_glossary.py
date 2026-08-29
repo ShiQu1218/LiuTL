@@ -12,7 +12,11 @@ from fastapi.testclient import TestClient
 
 from app.cache import build_cache_namespace
 from app.config import Settings
-from app.glossary import term_occurs_in_text
+from app.glossary import (
+    MAX_GLOSSARY_TERMS_PER_REQUEST,
+    GlossaryCandidate,
+    term_occurs_in_text,
+)
 from app.main import create_app
 from app.models import TranslationContext
 
@@ -287,6 +291,127 @@ def test_context_snapshot_returns_matched_terms_at_its_cache_version(
     ]
 
 
+def test_translation_prompt_injects_only_terms_present_in_the_current_batch(
+    tmp_path: Path,
+) -> None:
+    requests: list[dict[str, Any]] = []
+    app = create_app(
+        make_settings(tmp_path),
+        lm_transport=translation_transport(requests),
+    )
+    context = novel_context("Skyline — Chapter 1", 1)
+
+    with TestClient(app) as client:
+        scope_id = client.post(
+            "/v1/contexts/resolve",
+            json={"context": context},
+        ).json()["scopeId"]
+        for source, target in (("Aria", "艾莉亞"), ("Bram", "布蘭")):
+            saved = client.put(
+                f"/v1/contexts/{scope_id}/glossary/terms",
+                json={
+                    "sourceTerm": source,
+                    "targetTerm": target,
+                    "targetLanguage": "zh-Hant-TW",
+                    "termType": "person",
+                    "status": "locked",
+                },
+            )
+            assert saved.status_code == 200
+        translated = client.post(
+            "/v1/translate",
+            json=translation_payload(
+                chapter_key="chapter-one",
+                context=context,
+                text="Aria entered the city.",
+            ),
+        )
+
+    assert translated.status_code == 200
+    system_prompt = requests[0]["messages"][0]["content"]
+    assert '"source":"Aria","target":"艾莉亞"' in system_prompt
+    assert '"source":"Bram","target":"布蘭"' not in system_prompt
+
+
+def test_glossary_overflow_keeps_a_frequent_short_term(tmp_path: Path) -> None:
+    requests: list[dict[str, Any]] = []
+    app = create_app(
+        make_settings(tmp_path),
+        lm_transport=translation_transport(requests),
+    )
+    context = novel_context("Skyline — Chapter 1", 1)
+    long_terms = [
+        (f"LongName{index:02d}", f"長名{index:02d}")
+        for index in range(MAX_GLOSSARY_TERMS_PER_REQUEST)
+    ]
+
+    with TestClient(app) as client:
+        scope_id = client.post(
+            "/v1/contexts/resolve",
+            json={"context": context},
+        ).json()["scopeId"]
+        for source, target in [*long_terms, ("Ari", "亞里")]:
+            saved = client.put(
+                f"/v1/contexts/{scope_id}/glossary/terms",
+                json={
+                    "sourceTerm": source,
+                    "targetTerm": target,
+                    "targetLanguage": "zh-Hant-TW",
+                    "termType": "person",
+                    "status": "confirmed",
+                },
+            )
+            assert saved.status_code == 200
+        translated = client.post(
+            "/v1/translate",
+            json=translation_payload(
+                chapter_key="chapter-one",
+                context=context,
+                text=" ".join(
+                    [*(source for source, _ in long_terms), *("Ari" for _ in range(8))]
+                ),
+            ),
+        )
+
+    assert translated.status_code == 200
+    system_prompt = requests[0]["messages"][0]["content"]
+    assert system_prompt.count('"source":') == MAX_GLOSSARY_TERMS_PER_REQUEST
+    assert '"source":"Ari","target":"亞里"' in system_prompt
+
+
+def test_unreviewed_candidates_require_non_identity_aligned_pairs(
+    tmp_path: Path,
+) -> None:
+    app = create_app(make_settings(tmp_path))
+    context = novel_context("Skyline — Chapter 1", 1)
+
+    with TestClient(app):
+        resolved = asyncio.run(
+            app.state.glossary.resolve_context(
+                TranslationContext.model_validate(context)
+            )
+        )
+        version = asyncio.run(
+            app.state.glossary.record_candidates(
+                resolved,
+                "zh-Hant-TW",
+                [
+                    GlossaryCandidate("Aria", "Aria", "person", 0.99),
+                    GlossaryCandidate("Bram", "布蘭", "person", 0.99),
+                ],
+                ["Aria met Bram.", "Someone entered the city."],
+                ["Aria 與人會面。", "布蘭進入城市。"],
+                "chapter-one",
+            )
+        )
+        _, terms = asyncio.run(
+            app.state.glossary.list_terms(resolved.scope_id, "zh-Hant-TW")
+        )
+
+    assert version == 0
+    assert terms == []
+
+
 def test_repeated_high_confidence_model_candidate_becomes_confirmed(
     tmp_path: Path,
 ) -> None:
@@ -346,6 +471,56 @@ def test_repeated_high_confidence_model_candidate_becomes_confirmed(
         }
     ]
     assert len(requests) == 2
+
+
+def test_auto_confirmation_requires_high_confidence_in_distinct_chapters(
+    tmp_path: Path,
+) -> None:
+    app = create_app(make_settings(tmp_path))
+    context = novel_context("Skyline — Chapter 1", 1)
+    high_confidence = GlossaryCandidate("Aria", "艾莉亞", "person", 0.99)
+    low_confidence = GlossaryCandidate("Aria", "艾莉亞", "person", 0.4)
+
+    def record(candidate: GlossaryCandidate, chapter_key: str) -> None:
+        asyncio.run(
+            app.state.glossary.record_candidates(
+                resolved,
+                "zh-Hant-TW",
+                [candidate],
+                ["Aria entered the city."],
+                ["艾莉亞進入城市。"],
+                chapter_key,
+            )
+        )
+
+    with TestClient(app):
+        resolved = asyncio.run(
+            app.state.glossary.resolve_context(
+                TranslationContext.model_validate(context)
+            )
+        )
+        record(high_confidence, "chapter-one")
+        record(high_confidence, "chapter-one")
+        _, same_chapter_terms = asyncio.run(
+            app.state.glossary.list_terms(resolved.scope_id, "zh-Hant-TW")
+        )
+        record(low_confidence, "chapter-two")
+        low_evidence_version, low_evidence_terms = asyncio.run(
+            app.state.glossary.list_terms(resolved.scope_id, "zh-Hant-TW")
+        )
+        record(high_confidence, "chapter-three")
+        confirmed_version, confirmed_terms = asyncio.run(
+            app.state.glossary.list_terms(resolved.scope_id, "zh-Hant-TW")
+        )
+
+    assert same_chapter_terms[0].status.value == "candidate"
+    assert same_chapter_terms[0].occurrence_count == 1
+    assert low_evidence_version == 0
+    assert low_evidence_terms[0].status.value == "candidate"
+    assert low_evidence_terms[0].occurrence_count == 2
+    assert confirmed_version == 1
+    assert confirmed_terms[0].status.value == "confirmed"
+    assert confirmed_terms[0].occurrence_count == 3
 
 
 def test_candidate_evidence_hashes_caller_supplied_chapter_keys(tmp_path: Path) -> None:

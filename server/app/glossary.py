@@ -24,6 +24,7 @@ CANDIDATE_ANALYSIS_TTL_DAYS = 90
 MAX_GLOSSARY_TERMS_PER_REQUEST = 64
 MAX_GLOSSARY_CHARACTERS_PER_REQUEST = 4_000
 MAX_CANDIDATE_ANALYSES_PER_CHAPTER = 3
+AUTO_CONFIRM_MIN_CONFIDENCE = 0.98
 
 _ACTIVE_STATUSES = {
     GlossaryTermStatus.CONFIRMED.value,
@@ -643,17 +644,29 @@ class GlossaryStore:
             SELECT * FROM glossary_terms
             WHERE scope_id = ? AND target_language = ?
                 AND status IN ('confirmed', 'locked')
-            ORDER BY CASE status WHEN 'locked' THEN 0 ELSE 1 END,
-                LENGTH(source_normalized) DESC, confidence DESC
             """,
             (resolved.scope_id, target_language),
         ).fetchall()
-        selected: list[GlossaryTerm] = []
-        selected_characters = 0
+        ranked_rows: list[tuple[sqlite3.Row, int]] = []
         for row in rows:
             source = str(row["source_normalized"])
-            if not any(term_occurs_in_text(source, text) for text in normalized_sources):
-                continue
+            occurrences = sum(
+                term_occurrence_count(source, text) for text in normalized_sources
+            )
+            if occurrences > 0:
+                ranked_rows.append((row, occurrences))
+        ranked_rows.sort(
+            key=lambda match: (
+                str(match[0]["status"]) != GlossaryTermStatus.LOCKED.value,
+                -match[1],
+                -len(str(match[0]["source_normalized"])),
+                -float(match[0]["confidence"]),
+                int(match[0]["id"]),
+            )
+        )
+        selected: list[GlossaryTerm] = []
+        selected_characters = 0
+        for row, _ in ranked_rows:
             term = _term_from_row(row)
             term_characters = len(term.source_term) + len(term.target_term)
             if (
@@ -853,6 +866,9 @@ class GlossaryStore:
         normalized_translations = tuple(
             normalize_term(text) for text in translated_texts
         )
+        aligned_texts = tuple(
+            zip(normalized_sources, normalized_translations, strict=True)
+        )
         connection = self._connect()
         try:
             _scope_row(connection, scope_id)
@@ -872,18 +888,20 @@ class GlossaryStore:
                 source_normalized = normalize_term(source_term)
                 target_normalized = normalize_term(target_term)
                 term_type = normalize_term_type(candidate.term_type)
+                # Unreviewed identity pairs consume storage and prompt budget
+                # without adding a translation decision. Translators can still
+                # lock one explicitly through the glossary API when needed.
+                if source_normalized == target_normalized:
+                    continue
                 if (
                     not source_normalized
                     or not target_normalized
                     or source_normalized in seen_sources
                     or term_type not in _AUTO_CONFIRMABLE_TYPES
                     or not any(
-                        term_occurs_in_text(source_normalized, text)
-                        for text in normalized_sources
-                    )
-                    or not any(
-                        term_occurs_in_text(target_normalized, text)
-                        for text in normalized_translations
+                        term_occurs_in_text(source_normalized, source_text)
+                        and term_occurs_in_text(target_normalized, translated_text)
+                        for source_text, translated_text in aligned_texts
                     )
                 ):
                     continue
@@ -949,10 +967,19 @@ class GlossaryStore:
                         )
                     continue
 
-                occurrences = int(existing["occurrence_count"]) + 1
-                confidence = max(float(existing["confidence"]), candidate.confidence)
+                previous_confidence = float(existing["confidence"])
+                is_new_chapter = (
+                    str(existing["last_chapter_key"] or "") != chapter_key
+                )
+                occurrences = int(existing["occurrence_count"]) + int(is_new_chapter)
+                confidence = max(previous_confidence, candidate.confidence)
                 new_status = GlossaryTermStatus.CANDIDATE.value
-                if occurrences >= 2 and confidence >= 0.98:
+                if (
+                    is_new_chapter
+                    and occurrences >= 2
+                    and previous_confidence >= AUTO_CONFIRM_MIN_CONFIDENCE
+                    and candidate.confidence >= AUTO_CONFIRM_MIN_CONFIDENCE
+                ):
                     new_status = GlossaryTermStatus.CONFIRMED.value
                     version_changed = True
                 connection.execute(
@@ -990,8 +1017,15 @@ def normalize_term(value: str) -> str:
 def term_occurs_in_text(term: str, text: str) -> bool:
     """Match normalized terms without turning short Latin names into substrings."""
 
+    return term_occurrence_count(term, text) > 0
+
+
+def term_occurrence_count(term: str, text: str) -> int:
+    """Count normalized term matches using the same boundary rules as injection."""
+
     if not term:
-        return False
+        return 0
+    occurrences = 0
     start = text.find(term)
     while start != -1:
         end = start + len(term)
@@ -1001,9 +1035,9 @@ def term_occurs_in_text(term: str, text: str) -> bool:
             (not _is_ascii_identifier_character(term[0]) or left_ok)
             and (not _is_ascii_identifier_character(term[-1]) or right_ok)
         ):
-            return True
+            occurrences += 1
         start = text.find(term, start + 1)
-    return False
+    return occurrences
 
 
 def _is_ascii_identifier_character(value: str) -> bool:
