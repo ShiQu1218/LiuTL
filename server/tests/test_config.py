@@ -49,3 +49,24 @@ def test_container_remote_publication_requires_a_bearer_token() -> None:
             app_host="0.0.0.0",
             api_exposure_host="translation.example.com",
         )
+
+
+def test_chatgpt_web_bridge_must_use_explicit_ipv4_loopback() -> None:
+    with pytest.raises(ValidationError, match="127.0.0.1"):
+        Settings(
+            _env_file=None,
+            chatgpt_web_bridge_url="http://bridge.example.com:8765",
+        )
+
+
+@pytest.mark.parametrize(
+    "url",
+    (
+        "http://127.0.0.1",
+        "http://127.0.0.1:0",
+        "http://127.0.0.1:65536",
+    ),
+)
+def test_chatgpt_web_bridge_requires_a_valid_explicit_port(url: str) -> None:
+    with pytest.raises(ValidationError, match="port|loopback"):
+        Settings(_env_file=None, chatgpt_web_bridge_url=url)

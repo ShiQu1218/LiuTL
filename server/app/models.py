@@ -4,7 +4,6 @@ from enum import Enum
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-
 LANGUAGE_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9._-]*$"
 MODEL_ID_MAX_LENGTH = 256
 API_KEY_MAX_LENGTH = 4096
@@ -19,9 +18,18 @@ class TranslationProvider(str, Enum):
     GEMINI = "gemini"
     OPENAI = "openai"
     GROK = "grok"
+    CHATGPT_WEB = "chatgpt_web"
 
     @property
     def is_cloud(self) -> bool:
+        return self in {
+            TranslationProvider.GEMINI,
+            TranslationProvider.OPENAI,
+            TranslationProvider.GROK,
+        }
+
+    @property
+    def uses_gateway(self) -> bool:
         return self is not TranslationProvider.LOCAL_SERVER
 
 

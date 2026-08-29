@@ -44,6 +44,8 @@ data/
 *.db
 *.log
 logs/
+chatgpt-web-profile/
+.chatgpt-web-profile/
 
 # Temporary files
 *.tmp

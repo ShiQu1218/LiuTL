@@ -193,6 +193,28 @@ class SettingsRepositoryTest {
     }
 
     @Test
+    fun `ChatGPT Web provider persists with gateway token and no API key`() = runTest {
+        val store = MemorySettingsStore()
+        val repository = SettingsRepository(store)
+
+        repository.save(
+            AppSettings(
+                serverBaseUrl = "https://translate.example.com/",
+                apiToken = " gateway-token ",
+                translationProvider = TranslationProvider.CHATGPT_WEB,
+                translationModel = "chatgpt-web",
+            ),
+        )
+
+        val reloaded = SettingsRepository(store).settings.first()
+        assertEquals(TranslationProvider.CHATGPT_WEB, reloaded.translationProvider)
+        assertEquals("chatgpt-web", reloaded.translationModel)
+        assertEquals("gateway-token", reloaded.apiToken)
+        assertTrue(reloaded.translationProvider.usesGatewayProvider)
+        assertTrue(!reloaded.translationProvider.usesCloudProvider)
+    }
+
+    @Test
     fun `cloud API save requires an explicit valid server URL`() = runTest {
         val repository = SettingsRepository(MemorySettingsStore())
 

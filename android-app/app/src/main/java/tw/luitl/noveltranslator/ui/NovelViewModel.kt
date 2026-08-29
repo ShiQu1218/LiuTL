@@ -249,7 +249,9 @@ class NovelViewModel(
                 translationSettingsError = null,
             )
         }
-        loadProviderCredentialStatuses()
+        if (provider.usesCloudProvider) {
+            loadProviderCredentialStatuses()
+        }
         loadModelCatalog(provider)
     }
 
@@ -300,7 +302,9 @@ class NovelViewModel(
     }
 
     fun onTranslationSettingsOpened() {
-        loadProviderCredentialStatuses()
+        if (_uiState.value.translationProvider.usesCloudProvider) {
+            loadProviderCredentialStatuses()
+        }
         loadModelCatalog(_uiState.value.translationProvider)
     }
 
@@ -521,6 +525,8 @@ class NovelViewModel(
                 }
                 if (saved.translationProvider.usesCloudProvider) {
                     loadProviderCredentialStatuses()
+                }
+                if (saved.translationProvider.usesGatewayProvider) {
                     loadModelCatalog(saved.translationProvider)
                 }
             }.onFailure { error ->

@@ -1,0 +1,202 @@
+from __future__ import annotations
+
+import asyncio
+from collections.abc import AsyncIterator
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.chatgpt_web_bridge import BridgeSettings, create_bridge_app
+from app.chatgpt_web_bridge.settings import default_profile_dir
+from app.chatgpt_web_bridge.worker import BridgeWorkerError, ChatGPTWebBridgeWorker
+
+
+class FakeBridgeWorker:
+    def __init__(self, *, authenticated: bool = True) -> None:
+        self.started = False
+        self.closed = False
+        self.cancelled: list[str] = []
+        self.is_authenticated = authenticated
+
+    async def start(self) -> None:
+        self.started = True
+
+    async def close(self) -> None:
+        self.closed = True
+
+    async def authenticated(self) -> bool:
+        return self.is_authenticated
+
+    async def stream(
+        self,
+        request_id: str,
+        prompt: str,
+        timeout_seconds: float,
+    ) -> AsyncIterator[str]:
+        assert request_id == "request-1"
+        assert prompt == "translate this"
+        assert timeout_seconds == 30
+        yield "partial"
+        yield "complete"
+
+    async def cancel(self, request_id: str) -> bool:
+        self.cancelled.append(request_id)
+        return True
+
+
+def test_bridge_streams_cumulative_text_and_exposes_cancel(tmp_path: Path) -> None:
+    worker = FakeBridgeWorker()
+    settings = BridgeSettings(profile_dir=tmp_path / "profile")
+    app = create_bridge_app(settings, worker=worker)
+
+    with TestClient(app) as client:
+        models = client.get("/v1/models")
+        response = client.post(
+            "/v1/translate",
+            json={
+                "requestId": "request-1",
+                "model": "chatgpt-web",
+                "prompt": "translate this",
+                "timeoutSeconds": 30,
+            },
+        )
+        cancelled = client.delete("/v1/requests/request-1")
+
+    assert models.json() == {"models": [{"id": "chatgpt-web"}]}
+    assert 'event: delta\ndata: {"text":"partial"}' in response.text
+    assert 'event: complete\ndata: {"text":"complete"}' in response.text
+    assert cancelled.json() == {"cancelled": True}
+    assert worker.cancelled == ["request-1"]
+    assert worker.started is True
+    assert worker.closed is True
+
+
+def test_bridge_defaults_to_loopback_and_external_persistent_profile(
+    tmp_path: Path,
+) -> None:
+    env = {"LOCALAPPDATA": str(tmp_path / "local-app-data")}
+    settings = BridgeSettings.from_environment(env)
+
+    assert settings.host == "127.0.0.1"
+    assert settings.profile_dir == default_profile_dir(env)
+    assert settings.profile_dir.name == "chatgpt-web-profile"
+
+
+def test_bridge_rejects_a_non_loopback_listener(tmp_path: Path) -> None:
+    settings = BridgeSettings(
+        host="0.0.0.0",
+        profile_dir=tmp_path / "profile",
+    )
+
+    with pytest.raises(ValueError, match="127.0.0.1"):
+        create_bridge_app(settings, worker=FakeBridgeWorker())
+
+
+def test_bridge_rejects_a_profile_inside_the_repository(tmp_path: Path) -> None:
+    repository = tmp_path / "repository"
+    (repository / ".git").mkdir(parents=True)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    settings = BridgeSettings(profile_dir=repository / "chatgpt-web-profile")
+
+    with pytest.raises(ValueError, match="outside the Git repository"):
+        settings.prepare_profile_dir(cwd=outside)
+
+
+def test_bridge_model_catalog_requires_a_persisted_login(tmp_path: Path) -> None:
+    app = create_bridge_app(
+        BridgeSettings(profile_dir=tmp_path / "profile"),
+        worker=FakeBridgeWorker(authenticated=False),
+    )
+
+    with TestClient(app) as client:
+        response = client.get("/v1/models")
+
+    assert response.status_code == 401
+    assert response.json()["error"]["code"] == "chatgpt_web_authentication_required"
+
+
+def test_worker_cancel_stops_an_active_browser_turn() -> None:
+    async def scenario() -> None:
+        started = asyncio.Event()
+
+        class FakeAutomation:
+            def __init__(self) -> None:
+                self.stop_count = 0
+
+            async def start(self) -> None:
+                return None
+
+            async def close(self) -> None:
+                return None
+
+            async def authenticated(self) -> bool:
+                return True
+
+            async def stream_prompt(
+                self,
+                prompt: str,
+                cancel_event: asyncio.Event,
+            ) -> AsyncIterator[str]:
+                assert prompt == "prompt"
+                started.set()
+                yield "partial"
+                while not cancel_event.is_set():
+                    await asyncio.sleep(0.01)
+
+            async def stop(self) -> None:
+                self.stop_count += 1
+
+        automation = FakeAutomation()
+        worker = ChatGPTWebBridgeWorker(automation)
+
+        async def consume() -> list[str]:
+            return [text async for text in worker.stream("request-1", "prompt", 10)]
+
+        task = asyncio.create_task(consume())
+        await asyncio.wait_for(started.wait(), timeout=1)
+        assert await worker.cancel("request-1") is True
+        await task
+
+        assert automation.stop_count >= 1
+
+    asyncio.run(scenario())
+
+
+def test_worker_timeout_stops_the_browser_turn() -> None:
+    async def scenario() -> None:
+        class BlockingAutomation:
+            def __init__(self) -> None:
+                self.stop_count = 0
+
+            async def start(self) -> None:
+                return None
+
+            async def close(self) -> None:
+                return None
+
+            async def authenticated(self) -> bool:
+                return True
+
+            async def stream_prompt(
+                self,
+                prompt: str,
+                cancel_event: asyncio.Event,
+            ) -> AsyncIterator[str]:
+                await asyncio.Event().wait()
+                yield prompt
+
+            async def stop(self) -> None:
+                self.stop_count += 1
+
+        automation = BlockingAutomation()
+        worker = ChatGPTWebBridgeWorker(automation)
+
+        with pytest.raises(BridgeWorkerError) as raised:
+            await anext(worker.stream("request-1", "prompt", 0.01))
+
+        assert raised.value.code == "chatgpt_web_timeout"
+        assert automation.stop_count >= 1
+
+    asyncio.run(scenario())

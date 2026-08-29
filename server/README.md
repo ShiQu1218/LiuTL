@@ -1,6 +1,6 @@
 # 本地小說翻譯伺服器
 
-Python 3.11+ / FastAPI 服務，透過 LM Studio 的 OpenAI-compatible API 或代理 Gemini、OpenAI、xAI 翻譯段落，並以 SQLite 持久化逐段快取。相同章節、provider、模型、來源語言、目標語言及原文再次送入時，不會重跑模型。
+Python 3.11+ / FastAPI 服務，透過 LM Studio、Gemini／OpenAI／xAI API 或本機 ChatGPT Web Browser Bridge 翻譯段落，並以 SQLite 持久化逐段快取。相同章節、provider、模型、來源語言、目標語言及原文再次送入時，不會重跑模型。
 
 ## 本機啟動
 
@@ -34,6 +34,24 @@ WARNING: non-loopback HTTP listeners require a bearer token and must be placed b
 
 輸出必須與 listener 及 App 設定一致；它不是固定範例。App 只填 TLS proxy 的 HTTPS URL，不填 backend bind 位址。
 
+### ChatGPT Web Browser Bridge
+
+Bridge 與後端需直接在同一台主機執行。它只監聽 `127.0.0.1:8765`，使用外部持久化 browser profile 保存登入狀態，並以 SSE 將累積回覆串流給 `ChatGPTWebProvider`。翻譯取消或逾時時，provider 會呼叫 cancel endpoint，worker 會停止目前 ChatGPT 回覆。
+
+```powershell
+cd server
+.\.venv\Scripts\Activate.ps1
+python -m pip install -e ".[chatgpt-web]"
+python -m playwright install chromium
+python -m app.chatgpt_web_bridge login
+# 另一個終端持續執行：
+python -m app.chatgpt_web_bridge serve
+```
+
+macOS／Linux 將虛擬環境執行檔路徑換成 `.venv/bin/python`。預設 profile 位於 Windows 的 `%LOCALAPPDATA%\NovelTranslator\chatgpt-web-profile`，其他平台位於 `$XDG_DATA_HOME/NovelTranslator/chatgpt-web-profile` 或 `~/.local/share/NovelTranslator/chatgpt-web-profile`。可用 `CHATGPT_WEB_PROFILE_DIR` 指定其他 repository 外路徑。使用者只在開啟的瀏覽器登入；bridge 不接收或另存密碼。
+
+此 provider 使用 direct-host 後端；Docker 部署仍可使用既有本機 LLM 與 API Provider。ChatGPT UI 改版時，只需維護 `app/chatgpt_web_bridge/selectors.py` 與封裝的 browser automation。
+
 ## API
 
 ### 健康與就緒檢查
@@ -42,6 +60,7 @@ WARNING: non-loopback HTTP listeners require a bearer token and must be placed b
 - `GET /ready`：確認 SQLite 可讀取、LM Studio `/v1/models` 可連線，且設定的模型 ID 與 LM Studio 公告的 identifier 完全一致；異常時回傳結構化 `503`。此端點在 VPN 邊界內保持免 token，會顯示模型 ID 與 `cacheNamespace`。
 - `GET /v1/models`：未指定 provider 時，合併 configured default 與 LM Studio 公告模型、依 ID 去重，並為每個模型回傳獨立的 `cacheNamespace`。configured default 即使暫時未被 LM Studio 公告也會列出；實際可用性由 `/ready` 驗證。此本機模式清單與健康檢查相同，在 VPN 邊界內保持免 token。
 - `GET /v1/models?provider=gemini|openai|grok`：回傳該雲端服務的內建文字模型，並在伺服器已有加密憑證時合併帳號可用模型；需要 `API_BEARER_TOKEN`。
+- `GET /v1/models?provider=chatgpt_web`：透過 localhost bridge 驗證登入狀態並回傳 `chatgpt-web`；需要 `API_BEARER_TOKEN`。
 
 健康檢查格式：
 
@@ -107,7 +126,7 @@ Content-Type: application/json
 }
 ```
 
-`provider` 可為 `local_server`、`gemini`、`openai` 或 `grok`；省略時為 `local_server`。`model` 可省略；本機模式省略時使用 `TRANSLATION_MODEL`，雲端模式省略時使用該 provider 的預設文字模型。模型 ID 會去除前後空白，且必須為 1–256 個字元。不同 provider 或模型會使用不同的伺服器與 App 快取 namespace。
+`provider` 可為 `local_server`、`gemini`、`openai`、`grok` 或 `chatgpt_web`；省略時為 `local_server`。`model` 可省略；本機模式使用 `TRANSLATION_MODEL`，API 模式使用各 provider 預設模型，ChatGPT Web 使用 `chatgpt-web`。不同 provider 或模型會使用不同的伺服器與 App 快取 namespace。
 
 回應順序與輸入一致：
 
@@ -150,6 +169,9 @@ Authorization: Bearer <token>
 | `CREDENTIAL_ENCRYPTION_KEY` | 空 | 雲端 provider 憑證的 Fernet 加密 key；啟用雲端 API 時必填 |
 | `CLOUD_API_TIMEOUT_SECONDS` | `180` | 雲端翻譯請求逾時秒數 |
 | `CLOUD_MODELS_TIMEOUT_SECONDS` | `15` | 雲端模型清單請求逾時秒數 |
+| `CHATGPT_WEB_BRIDGE_URL` | `http://127.0.0.1:8765` | ChatGPT Web bridge；只接受明確 IPv4 loopback URL |
+| `CHATGPT_WEB_TIMEOUT_SECONDS` | `180` | Browser translation 與 bridge stream 逾時秒數 |
+| `CHATGPT_WEB_MODELS_TIMEOUT_SECONDS` | `15` | Bridge 登入／模型狀態檢查逾時秒數 |
 | `MAX_BATCH_ITEMS` | `50` | 單次最多段落數 |
 | `MAX_ITEM_CHARS` | `12000` | 單段最多字元數 |
 | `MAX_BATCH_CHARS` | `30000` | 單次合計最多字元數 |

@@ -147,6 +147,27 @@ class TranslationApiClientTest {
     }
 
     @Test
+    fun `loads ChatGPT Web model catalog through the existing gateway`() = runTest {
+        val namespace = "sha256:${"c".repeat(64)}"
+        server.enqueue(
+            MockResponse().setBody(
+                """{"defaultModel":"chatgpt-web","models":[{"id":"chatgpt-web","cacheNamespace":"$namespace"}]}""",
+            ),
+        )
+
+        val catalog = TranslationApiClient(OkHttpClient()).fetchModelCatalog(
+            baseUrl = server.url("/").toString(),
+            apiToken = "gateway-token",
+            provider = tw.luitl.noveltranslator.translation.TranslationProvider.CHATGPT_WEB,
+        )
+
+        val request = server.takeRequest()
+        assertEquals("/v1/models?provider=chatgpt_web", request.path)
+        assertEquals("Bearer gateway-token", request.getHeader("Authorization"))
+        assertEquals("chatgpt-web", catalog.defaultModel)
+    }
+
+    @Test
     fun `sends a cloud credential only to the translation server`() = runTest {
         server.enqueue(
             MockResponse().setBody("""{"provider":"gemini","configured":true}"""),

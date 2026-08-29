@@ -98,7 +98,7 @@ Gemini、OpenAI 與 xAI 請求一律先到翻譯伺服器。App 以 bearer token
 }
 ```
 
-本機翻譯在伺服器設定 `API_BEARER_TOKEN` 時帶入 `Authorization: Bearer <token>`；非 loopback 部署一律需要至少 32 字元 token，雲端模式也一律需要此 token。Token 只在 App 與翻譯伺服器間的原生 HTTPS request 使用，不會交給 WebView。
+本機翻譯在伺服器設定 `API_BEARER_TOKEN` 時帶入 `Authorization: Bearer <token>`；非 loopback 部署一律需要至少 32 字元 token，Gemini／OpenAI／xAI 與 ChatGPT Web Provider 也需要此 token。Token 只在 App 與翻譯伺服器間的原生 HTTPS request 使用，不會交給 WebView。ChatGPT Web 不要求服務商 API 金鑰，登入狀態由伺服器主機的 browser bridge profile 管理。
 
 App 對預設模型可由免 Token 的 `GET <baseUrl>/health` 取得明確的 `model` 與 `cacheNamespace`；其他已選模型則由 `GET <baseUrl>/v1/models` 取得對應 namespace。有效的 Room 快取身分包含：正規化 Base URL 雜湊、模型對應 namespace、章節、原文雜湊，以及來源／目標語言組合。伺服器、模型、提示版本或任一語言改變時不會誤套舊譯文。服務暫時離線時，App 可使用該伺服器與模型最近一次成功保存的 namespace，讓已看過內容仍可顯示。
 

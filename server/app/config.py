@@ -3,12 +3,12 @@ from __future__ import annotations
 import ipaddress
 from pathlib import Path
 from typing import Self
+from urllib.parse import urlsplit
 
 from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from .models import MODEL_ID_MAX_LENGTH
-
 
 MIN_REMOTE_BEARER_TOKEN_LENGTH = 32
 
@@ -45,6 +45,9 @@ class Settings(BaseSettings):
     credential_encryption_key: str | None = None
     cloud_api_timeout_seconds: float = Field(default=180.0, gt=0, le=600)
     cloud_models_timeout_seconds: float = Field(default=15.0, gt=0, le=60)
+    chatgpt_web_bridge_url: str = "http://127.0.0.1:8765"
+    chatgpt_web_timeout_seconds: float = Field(default=180.0, gt=0, le=600)
+    chatgpt_web_models_timeout_seconds: float = Field(default=15.0, gt=0, le=60)
 
     max_batch_items: int = Field(default=50, ge=1, le=200)
     max_item_chars: int = Field(default=12_000, ge=1, le=1_000_000)
@@ -64,6 +67,34 @@ class Settings(BaseSettings):
         value = value.strip().rstrip("/")
         if not value.startswith(("http://", "https://")):
             raise ValueError("LM_STUDIO_BASE_URL must use http:// or https://")
+        return value
+
+    @field_validator("chatgpt_web_bridge_url")
+    @classmethod
+    def validate_chatgpt_web_bridge_url(cls, value: str) -> str:
+        value = value.strip().rstrip("/")
+        parsed = urlsplit(value)
+        try:
+            port = parsed.port
+        except ValueError as exc:
+            raise ValueError(
+                "CHATGPT_WEB_BRIDGE_URL must contain a valid loopback port"
+            ) from exc
+        if (
+            parsed.scheme != "http"
+            or parsed.hostname != "127.0.0.1"
+            or port is None
+            or not 1 <= port <= 65_535
+            or parsed.username is not None
+            or parsed.password is not None
+            or parsed.path not in {"", "/"}
+            or parsed.query
+            or parsed.fragment
+        ):
+            raise ValueError(
+                "CHATGPT_WEB_BRIDGE_URL must use an explicit "
+                "http://127.0.0.1:<port> loopback endpoint"
+            )
         return value
 
     @field_validator("translation_model", "prompt_version", "app_host", "log_level")

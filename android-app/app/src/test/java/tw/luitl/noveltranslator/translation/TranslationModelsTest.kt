@@ -18,6 +18,17 @@ class TranslationModelsTest {
     }
 
     @Test
+    fun `ChatGPT Web provider uses gateway without API credential`() {
+        assertEquals("chatgpt-web", TranslationProvider.CHATGPT_WEB.defaultModel)
+        assertEquals(true, TranslationProvider.CHATGPT_WEB.usesGatewayProvider)
+        assertEquals(false, TranslationProvider.CHATGPT_WEB.usesCloudProvider)
+        assertEquals(
+            true,
+            TranslationProvider.CHATGPT_WEB.acceptsDiscoveredModel("chatgpt-web"),
+        )
+    }
+
+    @Test
     fun `chapter key ignores fragments but preserves chapter query`() {
         val first = chapterKeyFor("HTTPS://Example.COM/book/../chapter/7?part=1#top")
         val same = chapterKeyFor("https://example.com/chapter/7?part=1#reader-position")

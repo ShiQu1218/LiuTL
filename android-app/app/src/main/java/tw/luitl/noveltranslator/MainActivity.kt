@@ -1913,7 +1913,7 @@ private fun TranslationSettingsSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var connectionExpanded by remember {
         mutableStateOf(
-            state.serverBaseUrl.isBlank() || state.translationProvider.usesCloudProvider,
+            state.serverBaseUrl.isBlank() || state.translationProvider.usesGatewayProvider,
         )
     }
     ModalBottomSheet(
@@ -2066,10 +2066,13 @@ private fun TranslationSettingsSheet(
                         placeholder = { Text("https://translate.example.com/") },
                         supportingText = {
                             Text(
-                                if (state.translationProvider.usesCloudProvider) {
-                                    "雲端 API 會由這台伺服器代理；翻譯伺服器一律使用 HTTPS。"
-                                } else {
-                                    "請填 TLS 反向代理的 HTTPS 位址，不是 PiVPN 閘道器。"
+                                when {
+                                    state.translationProvider == TranslationProvider.CHATGPT_WEB ->
+                                        "ChatGPT Web 會由翻譯伺服器連到同機的本機 Browser Bridge。"
+                                    state.translationProvider.usesCloudProvider ->
+                                        "雲端 API 會由這台伺服器代理；翻譯伺服器一律使用 HTTPS。"
+                                    else ->
+                                        "請填 TLS 反向代理的 HTTPS 位址，不是 PiVPN 閘道器。"
                                 },
                             )
                         },
@@ -2084,8 +2087,8 @@ private fun TranslationSettingsSheet(
                         modifier = Modifier.fillMaxWidth(),
                         label = { Text("翻譯伺服器 Token") },
                         supportingText = {
-                            if (state.translationProvider.usesCloudProvider) {
-                                Text("雲端 API 必填；此 Token 與服務商 API 金鑰分開。")
+                            if (state.translationProvider.usesGatewayProvider) {
+                                Text("遠端 Provider 必填；此 Token 與 Provider 登入或 API 金鑰分開。")
                             }
                         },
                         singleLine = true,
@@ -2132,6 +2135,7 @@ private fun providerLabel(provider: TranslationProvider): String = when (provide
     TranslationProvider.GEMINI -> "Gemini API"
     TranslationProvider.OPENAI -> "OpenAI GPT API"
     TranslationProvider.GROK -> "xAI Grok API"
+    TranslationProvider.CHATGPT_WEB -> "ChatGPT Web"
 }
 
 @Composable

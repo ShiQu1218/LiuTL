@@ -236,8 +236,8 @@ private fun validateSettings(settings: AppSettings): AppSettings {
     require(targetLanguage.isNotEmpty()) { "請選擇目標語言" }
     val serverBaseUrl = normalizeBaseUrl(settings.serverBaseUrl)
     val apiToken = settings.apiToken.trim()
-    require(!settings.translationProvider.usesCloudProvider || apiToken.isNotEmpty()) {
-        "使用雲端 API 前，請輸入翻譯伺服器 Token"
+    require(!settings.translationProvider.usesGatewayProvider || apiToken.isNotEmpty()) {
+        "使用遠端翻譯 Provider 前，請輸入翻譯伺服器 Token"
     }
     return settings.copy(
         serverBaseUrl = serverBaseUrl,

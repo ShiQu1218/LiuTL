@@ -151,5 +151,5 @@ class ProviderCredentialStore:
             raise CredentialStoreError(
                 422,
                 "provider_credential_unsupported",
-                "The local server provider does not use a cloud credential",
+                "The selected provider does not use a cloud credential",
             )

@@ -54,9 +54,16 @@ enum class TranslationProvider(
         defaultModel = "grok-4.6",
         builtInModels = listOf("grok-4.6"),
     ),
+    CHATGPT_WEB(
+        defaultModel = "chatgpt-web",
+        builtInModels = listOf("chatgpt-web"),
+    ),
     ;
 
     val usesCloudProvider: Boolean
+        get() = this == GEMINI || this == OPENAI || this == GROK
+
+    val usesGatewayProvider: Boolean
         get() = this != LOCAL_SERVER
 
     val wireName: String
@@ -102,5 +109,6 @@ internal fun TranslationProvider.acceptsDiscoveredModel(modelId: String): Boolea
             "video",
             "voice",
         ).none(id::contains)
+        TranslationProvider.CHATGPT_WEB -> id == "chatgpt-web"
     }
 }

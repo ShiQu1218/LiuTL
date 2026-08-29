@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import asyncio
 import hmac
 import json
 import sqlite3
+from collections.abc import AsyncIterator, Awaitable
 from contextlib import asynccontextmanager
-from typing import AsyncIterator
+from typing import TypeVar
 
 import httpx
 from fastapi import Depends, FastAPI, Query, Request
@@ -21,6 +23,12 @@ from .cache import (
     TranslationCache,
     build_cache_namespace,
 )
+from .chatgpt_web_provider import (
+    CHATGPT_WEB_MODEL,
+    ChatGPTWebProvider,
+    ChatGPTWebProviderError,
+    accepts_chatgpt_web_model,
+)
 from .cloud_providers import (
     CloudProviderClient,
     CloudProviderError,
@@ -32,13 +40,13 @@ from .credentials import CredentialStoreError, ProviderCredentialStore
 from .glossary import GlossaryStore, GlossaryStoreError
 from .lm_studio import LMStudioClient, LMStudioError, SourceSegment
 from .models import (
+    LANGUAGE_PATTERN,
     ContextResolutionResponse,
     ContextResolveRequest,
     GlossaryTermRequest,
     GlossaryTermResponse,
     GlossaryTermsResponse,
     HealthResponse,
-    LANGUAGE_PATTERN,
     ModelsResponse,
     ProviderCredentialCatalog,
     ProviderCredentialRequest,
@@ -231,6 +239,7 @@ def create_app(
     *,
     lm_transport: httpx.AsyncBaseTransport | None = None,
     cloud_transport: httpx.AsyncBaseTransport | None = None,
+    chatgpt_web_transport: httpx.AsyncBaseTransport | None = None,
 ) -> FastAPI:
     runtime_settings = settings or Settings()
     cache_namespace = build_cache_namespace(
@@ -249,6 +258,10 @@ def create_app(
         credentials,
         transport=cloud_transport,
     )
+    chatgpt_web_provider = ChatGPTWebProvider(
+        runtime_settings,
+        transport=chatgpt_web_transport,
+    )
 
     @asynccontextmanager
     async def lifespan(application: FastAPI) -> AsyncIterator[None]:
@@ -261,9 +274,11 @@ def create_app(
         application.state.lm_studio = lm_studio
         application.state.credentials = credentials
         application.state.cloud_providers = cloud_providers
+        application.state.chatgpt_web_provider = chatgpt_web_provider
         try:
             yield
         finally:
+            await chatgpt_web_provider.close()
             await cloud_providers.close()
             await lm_studio.close()
 
@@ -311,6 +326,15 @@ def create_app(
     @application.exception_handler(CloudProviderError)
     async def handle_cloud_provider_error(
         _: Request, error: CloudProviderError
+    ) -> JSONResponse:
+        return JSONResponse(
+            status_code=error.status_code,
+            content={"error": {"code": error.code, "message": error.message}},
+        )
+
+    @application.exception_handler(ChatGPTWebProviderError)
+    async def handle_chatgpt_web_provider_error(
+        _: Request, error: ChatGPTWebProviderError
     ) -> JSONResponse:
         return JSONResponse(
             status_code=error.status_code,
@@ -396,6 +420,13 @@ def create_app(
             )
             default_model = runtime_settings.translation_model
             cache_models = selectable_models
+        elif provider is TranslationProvider.CHATGPT_WEB:
+            await require_cloud_gateway_token(request, credentials)
+            selectable_models = (
+                await request.app.state.chatgpt_web_provider.list_models()
+            )
+            default_model = CHATGPT_WEB_MODEL
+            cache_models = [f"{provider.value}:{model}" for model in selectable_models]
         else:
             await require_cloud_gateway_token(request, credentials)
             selectable_models = await request.app.state.cloud_providers.list_models(
@@ -552,18 +583,29 @@ def create_app(
     ) -> TranslateResponse:
         _validate_runtime_limits(payload, runtime_settings)
         provider = payload.provider
-        if provider.is_cloud:
+        if provider.uses_gateway:
             await require_cloud_gateway_token(request, credentials)
-        selected_model = payload.model or (
-            runtime_settings.translation_model
-            if provider is TranslationProvider.LOCAL_SERVER
-            else cloud_default_model(provider)
-        )
+        if provider is TranslationProvider.LOCAL_SERVER:
+            default_model = runtime_settings.translation_model
+        elif provider is TranslationProvider.CHATGPT_WEB:
+            default_model = CHATGPT_WEB_MODEL
+        else:
+            default_model = cloud_default_model(provider)
+        selected_model = payload.model or default_model
         if provider.is_cloud and not accepts_cloud_model(provider, selected_model):
             raise APIError(
                 422,
                 "cloud_model_unsupported",
                 "The selected model is not suitable for text translation",
+            )
+        if (
+            provider is TranslationProvider.CHATGPT_WEB
+            and not accepts_chatgpt_web_model(selected_model)
+        ):
+            raise APIError(
+                422,
+                "chatgpt_web_model_unsupported",
+                "The selected ChatGPT Web model is not supported",
             )
         cache_model = (
             selected_model
@@ -644,6 +686,19 @@ def create_app(
                     content_type=resolved_context.content_type,
                     collect_term_candidates=collect_term_candidates,
                 )
+            elif provider is TranslationProvider.CHATGPT_WEB:
+                translation_result = await _await_or_cancel_on_disconnect(
+                    request,
+                    request.app.state.chatgpt_web_provider.translate(
+                        source_segments,
+                        source_language=payload.source_language,
+                        target_language=payload.target_language,
+                        model=selected_model,
+                        glossary_terms=matched_terms,
+                        content_type=resolved_context.content_type,
+                        collect_term_candidates=collect_term_candidates,
+                    ),
+                )
             else:
                 translation_result = await request.app.state.cloud_providers.translate(
                     provider,
@@ -708,6 +763,34 @@ def create_app(
         )
 
     return application
+
+
+_T = TypeVar("_T")
+
+
+async def _await_or_cancel_on_disconnect(
+    request: Request,
+    operation: Awaitable[_T],
+) -> _T:
+    task = asyncio.ensure_future(operation)
+    try:
+        while not task.done():
+            done, _ = await asyncio.wait({task}, timeout=0.1)
+            if done:
+                break
+            if await request.is_disconnected():
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+                raise asyncio.CancelledError
+        return await task
+    except asyncio.CancelledError:
+        if not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        raise
+    finally:
+        if not task.done():
+            task.cancel()
 
 
 def _validate_runtime_limits(payload: TranslateRequest, settings: Settings) -> None:

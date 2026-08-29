@@ -131,6 +131,18 @@ if (!(Test-Path .env)) { Copy-Item .env.example .env }
 python -m app
 ```
 
+要使用 ChatGPT Web Provider，direct-host 模式另安裝 browser bridge 並先完成一次登入：
+
+```powershell
+python -m pip install -e ".[chatgpt-web]"
+python -m playwright install chromium
+python -m app.chatgpt_web_bridge login
+# 保持此程序運作；它固定監聽 127.0.0.1
+python -m app.chatgpt_web_bridge serve
+```
+
+登入 profile 預設在 `%LOCALAPPDATA%\NovelTranslator\chatgpt-web-profile`，位於 repository 外。不要將 profile、cookie 或登入資料複製到專案。後端 `server/.env` 的 `CHATGPT_WEB_BRIDGE_URL` 保持 `http://127.0.0.1:8765`。
+
 也可從專案根目錄直接執行 `快速啟動伺服器.bat`。啟動器與 `python -m app` 都會讀取 `server/.env`，列出 backend bind 與 TLS 部署提醒；設定為非 loopback 時，缺少至少 32 字元的 token 會在 Uvicorn 啟動前停止。
 
 直接執行的安全預設是 `127.0.0.1:8787`；VPN 手機要連線時，維持此 backend bind，並以 TLS 反向代理提供 HTTPS。反向代理必須驗證 API 憑證名稱、僅將流量轉送至 loopback，且外部存取一律設定至少 32 字元的 bearer token。

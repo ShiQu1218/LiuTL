@@ -133,7 +133,7 @@ class TranslationApiClient(
         provider: TranslationProvider = TranslationProvider.LOCAL_SERVER,
     ): TranslationModelCatalog = withContext(Dispatchers.IO) {
         val endpointBuilder = resolveEndpoint(baseUrl, "v1/models").newBuilder()
-        if (provider.usesCloudProvider) {
+        if (provider.usesGatewayProvider) {
             endpointBuilder.addQueryParameter("provider", provider.wireName)
         }
         val endpoint = endpointBuilder.build()
@@ -144,7 +144,7 @@ class TranslationApiClient(
         addBearerToken(requestBuilder, apiToken)
         val call = client.newCall(requestBuilder.build())
         call.timeout().timeout(
-            if (provider.usesCloudProvider) 20 else 4,
+            if (provider.usesGatewayProvider) 20 else 4,
             TimeUnit.SECONDS,
         )
         call.awaitForServer(endpoint).use { response ->

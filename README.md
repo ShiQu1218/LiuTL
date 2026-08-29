@@ -1,8 +1,8 @@
 # 宇城翻譯
 
-「宇城翻譯」是以原生 Kotlin／Jetpack Compose 製作的 Android 小說瀏覽器，翻譯可由 VPN 後方的本地 LLM，或由同一台翻譯伺服器代理 Gemini、OpenAI GPT、xAI Grok API 完成。App 採 Safari 風格的內容優先版面，提供底部網址列、上一頁／下一頁、WebView Cookie 登入、分頁、書籤，以及原文／雙語／譯文三種顯示模式。進入章節後點按網址列旁的「文/A」，會先翻譯目前 viewport，再預取下方有限段落；已翻譯內容會在手機與伺服器快取，之後開啟相同內容可直接重用。主畫面不放常駐顯示模式列。
+「宇城翻譯」是以原生 Kotlin／Jetpack Compose 製作的 Android 小說瀏覽器，翻譯可由 VPN 後方的本地 LLM、同一台翻譯伺服器代理的 Gemini／OpenAI GPT／xAI Grok API，或本機已登入的 ChatGPT Web Browser Bridge 完成。App 採 Safari 風格的內容優先版面，提供底部網址列、上一頁／下一頁、WebView Cookie 登入、分頁、書籤，以及原文／雙語／譯文三種顯示模式。進入章節後點按網址列旁的「文/A」，會先翻譯目前 viewport，再預取下方有限段落；已翻譯內容會在手機與伺服器快取，之後開啟相同內容可直接重用。主畫面不放常駐顯示模式列。
 
-本機模式預設模型是 `qwen3.5-9b`，預設來源語言為自動偵測、目標語言為台灣繁體中文；長按「文/A」可選擇本機伺服器、Gemini API、OpenAI GPT API 或 xAI Grok API，於 App 輸入服務金鑰後交由翻譯伺服器加密保存、選擇模型，並調整語言與原文／雙語／譯文顯示模式。
+本機模式預設模型是 `qwen3.5-9b`，預設來源語言為自動偵測、目標語言為台灣繁體中文；長按「文/A」可選擇本機伺服器、Gemini API、OpenAI GPT API、xAI Grok API 或 ChatGPT Web，並調整模型、語言與原文／雙語／譯文顯示模式。API Provider 的金鑰交由翻譯伺服器加密保存；ChatGPT Web 則使用伺服器主機外部的持久化 browser profile。
 
 ## 第一版功能
 
@@ -22,6 +22,7 @@
 - 路由器只需轉送 WireGuard 的 UDP `51820`；不要轉送翻譯 API 的 TCP `8000/8787`，也不要把 LM Studio 的 TCP `1234` 暴露到公網。
 - App 以原生 HTTPS client 呼叫翻譯伺服器；API token 不會注入小說頁面或 DOM。
 - Gemini、OpenAI 與 xAI 金鑰由 App 一次傳給翻譯伺服器，使用伺服器的 `CREDENTIAL_ENCRYPTION_KEY` 加密後保存；App、WebView、小說頁面與 DOM 都不保存服務商金鑰。
+- ChatGPT Web 登入資料只保存在伺服器主機的外部 browser profile；bridge 固定監聽 `127.0.0.1`，repository 不保存密碼、token、cookie 或 profile。
 - App 的遠端翻譯 API 一律使用 HTTPS；HTTP 僅限 loopback 開發用途。HTTP 小說頁仍可由 WebView 顯示。
 
 ## 架構
@@ -35,6 +36,8 @@ flowchart LR
     C[("持久化翻譯快取")]
     L["LM Studio<br/>localhost :1234<br/>預設 qwen3.5-9b"]
     P["Gemini / OpenAI / xAI<br/>官方 HTTPS API"]
+    B["ChatGPT Web Bridge<br/>127.0.0.1:8765"]
+    G["持久化 Browser Profile<br/>ChatGPT Web"]
 
     A -->|"HTTPS/JSON"| W
     W -->|"私有路由"| R
@@ -42,9 +45,11 @@ flowchart LR
     S <--> C
     S -->|"OpenAI-compatible API"| L
     S -->|"服務商 API 金鑰與 HTTPS 代理"| P
+    S -->|"SSE / cancel"| B
+    B -->|"Browser automation"| G
 ```
 
-本機模式透過 `GET /v1/models` 取得伺服器設定的預設模型、LM Studio 公告模型及各模型的 `cacheNamespace`；雲端模式由同一端點依 provider 回傳內建與帳號可用的文字模型。翻譯請求都會明確帶入選定的 provider、模型與語言。詳細資料流與隱私邊界見[系統架構](docs/architecture.md)。
+本機模式透過 `GET /v1/models` 取得伺服器設定的預設模型、LM Studio 公告模型及各模型的 `cacheNamespace`；API 與 ChatGPT Web 模式由同一端點依 provider 回傳可用文字模型。翻譯請求都會明確帶入選定的 provider、模型與語言。詳細資料流與隱私邊界見[系統架構](docs/architecture.md)。
 
 ## 專案目錄
 
