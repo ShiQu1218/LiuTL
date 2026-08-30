@@ -234,6 +234,49 @@ def test_worker_cancel_stops_an_active_browser_turn() -> None:
     asyncio.run(scenario())
 
 
+def test_worker_authentication_probe_does_not_wait_for_active_turn() -> None:
+    async def scenario() -> None:
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        class BlockingAutomation:
+            async def start(self) -> None:
+                return None
+
+            async def close(self) -> None:
+                return None
+
+            async def authenticated(self) -> bool:
+                return True
+
+            async def stream_prompt(
+                self,
+                prompt: str,
+                cancel_event: asyncio.Event,
+            ) -> AsyncIterator[str]:
+                started.set()
+                await release.wait()
+                yield prompt
+
+            async def stop(self) -> None:
+                release.set()
+
+        worker = ChatGPTWebBridgeWorker(BlockingAutomation())
+
+        async def consume() -> list[str]:
+            return [text async for text in worker.stream("request-1", "prompt", 10)]
+
+        task = asyncio.create_task(consume())
+        await asyncio.wait_for(started.wait(), timeout=1)
+
+        assert await asyncio.wait_for(worker.authenticated(), timeout=0.1) is True
+
+        release.set()
+        assert await task == ["prompt"]
+
+    asyncio.run(scenario())
+
+
 def test_worker_timeout_stops_the_browser_turn() -> None:
     async def scenario() -> None:
         class BlockingAutomation:
@@ -267,6 +310,6 @@ def test_worker_timeout_stops_the_browser_turn() -> None:
             await anext(worker.stream("request-1", "prompt", 0.01))
 
         assert raised.value.code == "chatgpt_web_timeout"
-        assert automation.stop_count >= 1
+        assert automation.stop_count == 1
 
     asyncio.run(scenario())

@@ -48,6 +48,11 @@ class ChatGPTWebBridgeWorker:
         await self._automation.close()
 
     async def authenticated(self) -> bool:
+        # Do not queue health/model probes behind a potentially long browser turn.
+        # An active turn is already using the authenticated browser session, and
+        # touching the same page concurrently would be unsafe.
+        if self._active_request_id is not None:
+            return True
         async with self._turn_lock:
             return await self._automation.authenticated()
 
@@ -89,7 +94,6 @@ class ChatGPTWebBridgeWorker:
                             yield text
                     completed = True
                 except TimeoutError as exc:
-                    await self._automation.stop()
                     raise BridgeWorkerError(
                         504,
                         "chatgpt_web_timeout",
