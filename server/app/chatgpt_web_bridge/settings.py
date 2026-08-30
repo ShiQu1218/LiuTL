@@ -5,6 +5,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from dotenv import dotenv_values
+
 SUPPORTED_BROWSER_CHANNELS = frozenset({"chrome", "msedge", "chromium"})
 
 
@@ -43,7 +45,7 @@ class BridgeSettings:
         navigation_timeout_seconds: float | None = None,
         completion_settle_seconds: float | None = None,
     ) -> BridgeSettings:
-        values = os.environ if env is None else env
+        values = _runtime_environment(env)
         configured_port = _integer(values.get("CHATGPT_WEB_BRIDGE_PORT"), 8765)
         configured_profile_dir = Path(
             values.get("CHATGPT_WEB_PROFILE_DIR") or default_profile_dir(values)
@@ -149,3 +151,13 @@ def _boolean(value: str | None, default: bool) -> bool:
     if normalized in {"0", "false", "no", "off"}:
         return False
     raise ValueError("CHATGPT_WEB_HEADLESS must be a boolean")
+
+
+def _runtime_environment(env: Mapping[str, str] | None) -> Mapping[str, str]:
+    if env is not None:
+        return env
+    values = {
+        key: value for key, value in dotenv_values(".env").items() if value is not None
+    }
+    values.update(os.environ)
+    return values

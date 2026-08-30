@@ -84,6 +84,21 @@ def test_bridge_defaults_to_loopback_and_external_persistent_profile(
     assert settings.browser_channel == "chrome"
 
 
+def test_bridge_loads_headless_setting_from_dotenv(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    (tmp_path / ".env").write_text("CHATGPT_WEB_HEADLESS=true\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("CHATGPT_WEB_HEADLESS", raising=False)
+
+    assert BridgeSettings.from_environment().headless is True
+
+    monkeypatch.setenv("CHATGPT_WEB_HEADLESS", "false")
+
+    assert BridgeSettings.from_environment().headless is False
+
+
 def test_bridge_rejects_an_unsupported_browser_channel(tmp_path: Path) -> None:
     settings = BridgeSettings(
         profile_dir=tmp_path / "profile",
