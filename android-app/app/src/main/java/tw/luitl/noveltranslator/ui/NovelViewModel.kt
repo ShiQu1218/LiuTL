@@ -1075,7 +1075,7 @@ class NovelViewModel(
         } catch (error: Throwable) {
             if (request.pageEpoch == pageEpoch) showError(error)
         } finally {
-            if (request.pageEpoch == pageEpoch) {
+            if (request.pageEpoch == pageEpoch && request.mode == WorkMode.TRANSLATE_VIEWPORT) {
                 _uiState.update { it.copy(isTranslating = false) }
             }
         }

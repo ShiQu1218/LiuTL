@@ -10,7 +10,7 @@ from typing import Iterable, Sequence
 
 
 CACHE_SCHEMA_VERSION = 2
-CACHE_NAMESPACE_VERSION = 1
+CACHE_NAMESPACE_VERSION = 2
 
 
 def build_cache_namespace(

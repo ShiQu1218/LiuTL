@@ -38,7 +38,13 @@ from .cloud_providers import (
 from .config import Settings
 from .credentials import CredentialStoreError, ProviderCredentialStore
 from .glossary import GlossaryStore, GlossaryStoreError
-from .lm_studio import LMStudioClient, LMStudioError, SourceSegment
+from .link_boundaries import build_link_repair_plan, link_boundaries_preserved
+from .lm_studio import (
+    LMStudioClient,
+    LMStudioError,
+    SourceSegment,
+    TranslationResult,
+)
 from .models import (
     LANGUAGE_PATTERN,
     ContextResolutionResponse,
@@ -649,13 +655,22 @@ def create_app(
         use_persistent_cache = (
             payload.cache_mode is TranslationCacheMode.PERSISTENT
         )
-        cached_values = (
+        loaded_cached_values = (
             await request.app.state.cache.get_many(
                 [identity.key for identity in identities]
             )
             if use_persistent_cache
             else {}
         )
+        identities_by_key = {identity.key: identity for identity in identities}
+        cached_values = {
+            cache_key: translated_text
+            for cache_key, translated_text in loaded_cached_values.items()
+            if link_boundaries_preserved(
+                identities_by_key[cache_key].source_text,
+                translated_text,
+            )
+        }
 
         unique_missing: dict[str, CacheIdentity] = {}
         for identity in identities:
@@ -690,41 +705,74 @@ def create_app(
                 SourceSegment(id=segment_id, text=identity.source_text)
                 for segment_id, identity in translatable
             ]
-            if provider is TranslationProvider.LOCAL_SERVER:
-                translation_result = await request.app.state.lm_studio.translate(
-                    source_segments,
-                    source_language=payload.source_language,
-                    target_language=payload.target_language,
-                    model=selected_model,
-                    glossary_terms=matched_terms,
-                    content_type=resolved_context.content_type,
-                    collect_term_candidates=collect_term_candidates,
-                )
-            elif provider is TranslationProvider.CHATGPT_WEB:
-                translation_result = await _await_or_cancel_on_disconnect(
-                    request,
-                    request.app.state.chatgpt_web_provider.translate(
-                        source_segments,
+            async def translate_segments(
+                segments: list[SourceSegment],
+                *,
+                collect_candidates: bool,
+            ) -> TranslationResult:
+                if provider is TranslationProvider.LOCAL_SERVER:
+                    return await request.app.state.lm_studio.translate(
+                        segments,
                         source_language=payload.source_language,
                         target_language=payload.target_language,
                         model=selected_model,
                         glossary_terms=matched_terms,
                         content_type=resolved_context.content_type,
-                        collect_term_candidates=collect_term_candidates,
-                    ),
-                )
-            else:
-                translation_result = await request.app.state.cloud_providers.translate(
+                        collect_term_candidates=collect_candidates,
+                    )
+                if provider is TranslationProvider.CHATGPT_WEB:
+                    return await _await_or_cancel_on_disconnect(
+                        request,
+                        request.app.state.chatgpt_web_provider.translate(
+                            segments,
+                            source_language=payload.source_language,
+                            target_language=payload.target_language,
+                            model=selected_model,
+                            glossary_terms=matched_terms,
+                            content_type=resolved_context.content_type,
+                            collect_term_candidates=collect_candidates,
+                        ),
+                    )
+                return await request.app.state.cloud_providers.translate(
                     provider,
-                    source_segments,
+                    segments,
                     source_language=payload.source_language,
                     target_language=payload.target_language,
                     model=selected_model,
                     glossary_terms=matched_terms,
                     content_type=resolved_context.content_type,
-                    collect_term_candidates=collect_term_candidates,
+                    collect_term_candidates=collect_candidates,
                 )
-            translated_by_id = translation_result.translations
+
+            translation_result = await translate_segments(
+                source_segments,
+                collect_candidates=collect_term_candidates,
+            )
+            translated_by_id = dict(translation_result.translations)
+            repair_plans = {}
+            repair_segments: list[SourceSegment] = []
+            for source_segment in source_segments:
+                translated_text = translated_by_id[source_segment.id]
+                if link_boundaries_preserved(source_segment.text, translated_text):
+                    continue
+                plan = build_link_repair_plan(source_segment.id, source_segment.text)
+                if plan is None or not plan.segments:
+                    continue
+                repair_plans[source_segment.id] = plan
+                repair_segments.extend(plan.segments)
+            if repair_segments:
+                repair_result = await translate_segments(
+                    repair_segments,
+                    collect_candidates=False,
+                )
+                for source_id, plan in repair_plans.items():
+                    translated_by_id[source_id] = plan.render(
+                        repair_result.translations
+                    )
+                translation_result = TranslationResult(
+                    translations=translated_by_id,
+                    term_candidates=translation_result.term_candidates,
+                )
             term_candidates = list(translation_result.term_candidates)
             for segment_id, identity in translatable:
                 translated_text = translated_by_id[segment_id]

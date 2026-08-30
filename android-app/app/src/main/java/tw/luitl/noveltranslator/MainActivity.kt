@@ -1234,20 +1234,21 @@ private fun TranslationProgressIsland(
     state: NovelUiState,
     onCancel: () -> Unit,
 ) {
-    val hasProgress = state.totalInRun > 0
+    val hasProgress = state.isTranslating && state.totalInRun > 0
     val progress = if (hasProgress) {
         state.completedInRun.coerceIn(0, state.totalInRun).toFloat() / state.totalInRun
     } else {
         0f
     }
-    val progressLabel = if (hasProgress) {
-        "已完成 ${state.completedInRun.coerceIn(0, state.totalInRun)} / ${state.totalInRun} 段"
-    } else {
-        "正在擷取畫面內文字…"
+    val progressLabel = when {
+        !state.isTranslating -> "目前區域完成，捲動時會繼續"
+        hasProgress ->
+            "已完成 ${state.completedInRun.coerceIn(0, state.totalInRun)} / ${state.totalInRun} 段"
+        else -> "正在擷取畫面內文字…"
     }
 
     AnimatedVisibility(
-        visible = state.isTranslating,
+        visible = shouldShowTranslationProgressIsland(state),
         modifier = modifier,
         enter = fadeIn(animationSpec = tween(130)) +
             scaleIn(initialScale = 0.9f, animationSpec = spring(stiffness = 620f)) +
@@ -1267,10 +1268,11 @@ private fun TranslationProgressIsland(
                 .widthIn(max = 380.dp)
                 .fillMaxWidth(0.88f)
                 .semantics {
-                    contentDescription = if (hasProgress) {
-                        "翻譯進度 ${state.completedInRun} / ${state.totalInRun}"
-                    } else {
-                        "正在準備翻譯"
+                    contentDescription = when {
+                        !state.isTranslating -> "自動翻譯已開啟"
+                        hasProgress ->
+                            "翻譯進度 ${state.completedInRun} / ${state.totalInRun}"
+                        else -> "正在準備翻譯"
                     }
                 },
             shape = RoundedCornerShape(28.dp),
@@ -1286,15 +1288,31 @@ private fun TranslationProgressIsland(
                 ),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(22.dp),
-                    strokeWidth = 2.5.dp,
-                    color = MaterialTheme.colorScheme.primary,
-                )
+                if (state.isTranslating) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(22.dp),
+                        strokeWidth = 2.5.dp,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .size(22.dp)
+                            .background(MaterialTheme.colorScheme.primary, CircleShape),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = "✓",
+                            color = MaterialTheme.colorScheme.onPrimary,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                }
                 Spacer(Modifier.width(10.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "翻譯中",
+                        text = if (state.isTranslating) "翻譯中" else "自動翻譯已開啟",
                         color = MaterialTheme.colorScheme.inverseOnSurface,
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.SemiBold,
@@ -1332,6 +1350,9 @@ private fun TranslationProgressIsland(
         }
     }
 }
+
+internal fun shouldShowTranslationProgressIsland(state: NovelUiState): Boolean =
+    state.isTranslating || state.translationEnabled
 
 @Composable
 private fun StartPage(

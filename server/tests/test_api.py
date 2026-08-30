@@ -86,6 +86,55 @@ def translation_transport(
     return httpx.MockTransport(handler)
 
 
+def marker_dropping_transport(
+    call_log: list[list[dict[str, str]]],
+) -> httpx.MockTransport:
+    async def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/v1/chat/completions"
+        body = json.loads(request.content)
+        prompt = json.loads(body["messages"][-1]["content"])
+        items = prompt["items"]
+        call_log.append(items)
+        if len(call_log) == 1:
+            translated = [
+                {
+                    "id": item["id"],
+                    "text": "連結前方 已翻譯連結 連結後方。",
+                }
+                for item in items
+            ]
+        else:
+            translations = {
+                "Before": "連結前方",
+                "linked phrase": "已翻譯連結",
+                "after.": "連結後方。",
+            }
+            translated = [
+                {"id": item["id"], "text": translations[item["text"]]}
+                for item in items
+            ]
+        return httpx.Response(
+            200,
+            json={
+                "model": body["model"],
+                "choices": [
+                    {
+                        "finish_reason": "stop",
+                        "message": {
+                            "role": "assistant",
+                            "content": json.dumps(
+                                {"translations": translated},
+                                ensure_ascii=False,
+                            ),
+                        },
+                    }
+                ],
+            },
+        )
+
+    return httpx.MockTransport(handler)
+
+
 def request_body() -> dict[str, Any]:
     return {
         "chapterKey": "https://novel.test/book/1/chapter/2",
@@ -162,6 +211,50 @@ def test_translate_preserves_order_and_persists_cache(tmp_path: Path) -> None:
     assert second.status_code == 200
     assert all(item["cached"] for item in second.json()["translations"])
     assert len(calls) == 1
+
+
+def test_translate_repairs_link_markers_dropped_by_the_model(tmp_path: Path) -> None:
+    calls: list[list[dict[str, str]]] = []
+    settings = make_settings(tmp_path)
+    body = {
+        "chapterKey": "https://novel.test/chapter/linked",
+        "sourceLanguage": "en",
+        "targetLanguage": "zh-Hant-TW",
+        "items": [
+            {
+                "id": "p-linked",
+                "text": (
+                    "Before [[NT_LINK_0_START]]linked phrase"
+                    "[[NT_LINK_0_END]] after."
+                ),
+            }
+        ],
+    }
+
+    with TestClient(
+        create_app(settings, lm_transport=marker_dropping_transport(calls))
+    ) as client:
+        first = client.post("/v1/translate", json=body)
+        second = client.post("/v1/translate", json=body)
+
+    assert first.status_code == 200
+    assert first.json()["translations"] == [
+        {
+            "id": "p-linked",
+            "text": (
+                "連結前方 [[NT_LINK_0_START]]已翻譯連結"
+                "[[NT_LINK_0_END]] 連結後方。"
+            ),
+            "cached": False,
+        }
+    ]
+    assert second.json()["translations"][0]["cached"] is True
+    assert len(calls) == 2
+    assert [item["text"] for item in calls[1]] == [
+        "Before",
+        "linked phrase",
+        "after.",
+    ]
 
 
 def test_ephemeral_translation_never_reads_or_writes_server_cache(tmp_path: Path) -> None:
