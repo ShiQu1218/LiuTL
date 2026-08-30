@@ -107,4 +107,29 @@ class WorkCoordinatorTest {
 
         assertTrue(cleanupFinished.isCompleted)
     }
+
+    @Test
+    fun `cancel active and clear drops queued translation work`() = runTest {
+        val activeCancelled = CompletableDeferred<Unit>()
+        val processed = mutableListOf<WorkMode>()
+        val coordinator = WorkCoordinator(backgroundScope) { request ->
+            processed += request.mode
+            if (request.mode == WorkMode.RESTORE_CACHE) {
+                try {
+                    awaitCancellation()
+                } finally {
+                    activeCancelled.complete(Unit)
+                }
+            }
+        }
+
+        coordinator.submit(WorkRequest(7, WorkMode.RESTORE_CACHE))
+        runCurrent()
+        coordinator.submit(WorkRequest(7, WorkMode.TRANSLATE_VIEWPORT))
+        coordinator.cancelActiveAndClear()
+        runCurrent()
+
+        assertTrue(activeCancelled.isCompleted)
+        assertEquals(listOf(WorkMode.RESTORE_CACHE), processed)
+    }
 }

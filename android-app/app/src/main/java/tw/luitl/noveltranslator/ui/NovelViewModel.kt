@@ -872,6 +872,7 @@ class NovelViewModel(
         _uiState.update {
             it.copy(
                 translationEnabled = true,
+                isTranslating = true,
                 displayMode = mode,
                 statusMessage = "正在擷取畫面內文字…",
                 errorMessage = null,
@@ -883,6 +884,23 @@ class NovelViewModel(
             request.pageEpoch == pageEpoch && request.mode == WorkMode.RESTORE_CACHE
         }
         workCoordinator.submit(WorkRequest(pageEpoch, WorkMode.TRANSLATE_VIEWPORT))
+    }
+
+    fun onCancelTranslation() {
+        val state = _uiState.value
+        if (!state.isTranslating && !state.translationEnabled) return
+
+        cancelPageWork()
+        _uiState.update {
+            it.copy(
+                translationEnabled = false,
+                isTranslating = false,
+                completedInRun = 0,
+                totalInRun = 0,
+                statusMessage = "已取消翻譯",
+                errorMessage = null,
+            )
+        }
     }
 
     fun onWebViewScrollIdle(tabId: String, instance: Int) {

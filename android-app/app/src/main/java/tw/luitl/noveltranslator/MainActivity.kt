@@ -47,6 +47,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -400,6 +401,14 @@ private fun BrowserScreen(
                     },
                 )
             }
+
+            TranslationProgressIsland(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 12.dp),
+                state = state,
+                onCancel = viewModel::onCancelTranslation,
+            )
         }
     }
 
@@ -1216,23 +1225,109 @@ private fun BrowserWorkspace(
             }
         }
 
-        AnimatedVisibility(
-            visible = state.isTranslating && state.totalInRun > 0,
+    }
+}
+
+@Composable
+private fun TranslationProgressIsland(
+    modifier: Modifier = Modifier,
+    state: NovelUiState,
+    onCancel: () -> Unit,
+) {
+    val hasProgress = state.totalInRun > 0
+    val progress = if (hasProgress) {
+        state.completedInRun.coerceIn(0, state.totalInRun).toFloat() / state.totalInRun
+    } else {
+        0f
+    }
+    val progressLabel = if (hasProgress) {
+        "已完成 ${state.completedInRun.coerceIn(0, state.totalInRun)} / ${state.totalInRun} 段"
+    } else {
+        "正在擷取畫面內文字…"
+    }
+
+    AnimatedVisibility(
+        visible = state.isTranslating,
+        modifier = modifier,
+        enter = fadeIn(animationSpec = tween(130)) +
+            scaleIn(initialScale = 0.9f, animationSpec = spring(stiffness = 620f)) +
+            slideInVertically(
+                initialOffsetY = { height -> -height / 2 },
+                animationSpec = tween(180, easing = FastOutSlowInEasing),
+            ),
+        exit = fadeOut(animationSpec = tween(100)) +
+            scaleOut(targetScale = 0.94f, animationSpec = tween(120)) +
+            slideOutVertically(
+                targetOffsetY = { height -> -height / 3 },
+                animationSpec = tween(120, easing = FastOutSlowInEasing),
+            ),
+    ) {
+        Surface(
             modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .padding(12.dp),
+                .widthIn(max = 380.dp)
+                .fillMaxWidth(0.88f)
+                .semantics {
+                    contentDescription = if (hasProgress) {
+                        "翻譯進度 ${state.completedInRun} / ${state.totalInRun}"
+                    } else {
+                        "正在準備翻譯"
+                    }
+                },
+            shape = RoundedCornerShape(28.dp),
+            color = MaterialTheme.colorScheme.inverseSurface,
+            shadowElevation = 10.dp,
         ) {
-            Surface(
-                shape = RoundedCornerShape(18.dp),
-                color = MaterialTheme.colorScheme.inverseSurface,
-                shadowElevation = 3.dp,
+            Row(
+                modifier = Modifier.padding(
+                    start = 14.dp,
+                    top = 10.dp,
+                    end = 6.dp,
+                    bottom = 10.dp,
+                ),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(
-                    text = "翻譯中 ${state.completedInRun} / ${state.totalInRun}",
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-                    color = MaterialTheme.colorScheme.inverseOnSurface,
-                    style = MaterialTheme.typography.labelMedium,
+                CircularProgressIndicator(
+                    modifier = Modifier.size(22.dp),
+                    strokeWidth = 2.5.dp,
+                    color = MaterialTheme.colorScheme.primary,
                 )
+                Spacer(Modifier.width(10.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "翻譯中",
+                        color = MaterialTheme.colorScheme.inverseOnSurface,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        text = progressLabel,
+                        color = MaterialTheme.colorScheme.inverseOnSurface.copy(alpha = 0.72f),
+                        style = MaterialTheme.typography.labelSmall,
+                    )
+                    if (hasProgress) {
+                        LinearProgressIndicator(
+                            progress = { progress },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 6.dp)
+                                .height(3.dp)
+                                .clip(CircleShape),
+                            color = MaterialTheme.colorScheme.primary,
+                            trackColor = MaterialTheme.colorScheme.inverseOnSurface.copy(
+                                alpha = 0.16f,
+                            ),
+                        )
+                    }
+                }
+                TextButton(
+                    onClick = onCancel,
+                    colors = ButtonDefaults.textButtonColors(
+                        contentColor = MaterialTheme.colorScheme.inverseOnSurface,
+                    ),
+                    modifier = Modifier.semantics { contentDescription = "取消翻譯" },
+                ) {
+                    Text("取消", fontWeight = FontWeight.SemiBold)
+                }
             }
         }
     }
