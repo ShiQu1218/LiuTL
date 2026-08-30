@@ -53,6 +53,46 @@ def test_parser_accepts_reasoning_before_exact_json() -> None:
     }
 
 
+def test_parser_removes_small_model_translation_labels_and_trailing_notes() -> None:
+    content = model_content(
+        [
+            {
+                "id": "segment-0",
+                "text": "翻譯：真正的譯文\n\n譯者註：這是額外說明。",
+            }
+        ]
+    )
+
+    assert parse_translation_content(content, {"segment-0": "source"}) == {
+        "segment-0": "真正的譯文"
+    }
+
+
+def test_parser_accepts_conservative_labelled_fallback_and_ignores_commentary() -> None:
+    content = """
+    以下是結果：
+    segment-0: 第一段譯文
+    segment-1：第二段譯文
+    備註：以上依照要求翻譯。
+    """
+
+    assert parse_translation_content(
+        content,
+        {"segment-0": "first", "segment-1": "second"},
+    ) == {"segment-0": "第一段譯文", "segment-1": "第二段譯文"}
+
+
+def test_parser_preserves_note_text_when_source_contains_a_note() -> None:
+    content = model_content(
+        [{"id": "segment-0", "text": "操作說明。\nNote: 請勿關閉電源。"}]
+    )
+
+    assert parse_translation_content(
+        content,
+        {"segment-0": "Instructions.\nNote: keep power on."},
+    ) == {"segment-0": "操作說明。\nNote: 請勿關閉電源。"}
+
+
 def test_lm_client_does_not_inherit_environment_proxy(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

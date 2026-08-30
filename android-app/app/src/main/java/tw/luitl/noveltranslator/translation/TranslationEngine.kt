@@ -21,6 +21,8 @@ class TranslationEngine(
 ) {
     private val confirmedNamespaces = mutableMapOf<String, ConfirmedNamespace>()
     private val ephemeralTranslations = linkedMapOf<String, MutableMap<String, String>>()
+    private val recentPersistentTranslations =
+        linkedMapOf<String, MutableMap<String, RecentTranslation>>()
 
     suspend fun restoreCached(
         snapshot: PageSnapshot,
@@ -109,6 +111,17 @@ class TranslationEngine(
             matchingCache(snapshot, scope, sourceHashesById.values)
                 .mapValues { (_, entry) -> entry.translatedText }
                 .toMutableMap()
+                .apply {
+                    val namespace = scope.namespace
+                    if (namespace != null) {
+                        recentPersistentCacheFor(recentPersistentCacheKey(snapshot, scope))
+                            .forEach { (sourceHash, recent) ->
+                                if (recent.namespace == namespace) {
+                                    put(sourceHash, recent.translatedText)
+                                }
+                            }
+                    }
+                }
         } else {
             ephemeralCacheFor(ephemeralCacheKey(snapshot, baseUrl, options, requestContext))
         }
@@ -126,20 +139,27 @@ class TranslationEngine(
             )
         }
 
-        val candidates = ParagraphPrioritizer
+        val selectedCandidates = ParagraphPrioritizer
             .select(snapshot.paragraphs, prefetchCount)
             .filterNot { paragraph ->
                 sourceHashesById.getValue(paragraph.id) in cacheByKey
             }
-        if (candidates.isEmpty()) {
+        if (selectedCandidates.isEmpty()) {
             return TranslationRunResult(restored.size, 0, 0)
         }
+        val candidatesBySourceHash = linkedMapOf<String, MutableList<PageParagraph>>()
+        selectedCandidates.forEach { paragraph ->
+            candidatesBySourceHash
+                .getOrPut(sourceHashesById.getValue(paragraph.id)) { mutableListOf() }
+                .add(paragraph)
+        }
+        val candidates = candidatesBySourceHash.values.map { it.first() }
 
         var completed = 0
         var deferredRenderCount = 0
         var cacheWarning: String? = null
         var expectedNamespace = scope?.namespace
-        onProgress(completed, candidates.size)
+        onProgress(completed, selectedCandidates.size)
         for (batch in batchParagraphs(candidates, batchSize, maxBatchChars)) {
             val payload = TranslationRequest(
                 chapterKey = snapshot.chapterKey,
@@ -172,8 +192,9 @@ class TranslationEngine(
                     ?: cacheWarning
             }
             val sourcesById = batch.associateBy(PageParagraph::id)
-            if (response.translations.any { translated -> translated.id !in sourcesById }) {
-                throw TranslationApiException("翻譯伺服器回傳目前批次不存在的段落 ID")
+            val returnedIds = response.translations.map { it.id }
+            if (returnedIds.size != sourcesById.size || returnedIds.toSet() != sourcesById.keys) {
+                throw TranslationApiException("翻譯伺服器回傳的段落 ID 與目前批次不一致")
             }
             val cacheEntries = scope?.let { cacheScope ->
                 val updatedAtEpochMillis = clock()
@@ -191,17 +212,30 @@ class TranslationEngine(
                 }
             }.orEmpty()
 
-            val renderedTranslations = response.translations.map { translated ->
-                RenderedTranslation(translated.id, translated.text)
+            val renderedTranslations = response.translations.flatMap { translated ->
+                val sourceHash = sourceHashesById.getValue(translated.id)
+                candidatesBySourceHash.getValue(sourceHash).map { matchingParagraph ->
+                    RenderedTranslation(matchingParagraph.id, translated.text)
+                }
             }
             // Prefer showing a successful LLM response immediately. A damaged or full local
             // cache must not make the current page look as though the LLM did not translate it.
             val applied = render(renderedTranslations)
             val saveWarning = if (scope != null) cacheTranslations(cacheEntries) else null
             cacheWarning = saveWarning ?: cacheWarning
-            if (scope != null && saveWarning == null) {
-                cacheEntries.forEach { cacheByKey[it.sourceHash] = it.translatedText }
-            } else if (scope == null) {
+            if (scope != null) {
+                val recentCache = recentPersistentCacheFor(
+                    recentPersistentCacheKey(snapshot, scope),
+                )
+                cacheEntries.forEach { entry ->
+                    cacheByKey[entry.sourceHash] = entry.translatedText
+                    putRecentTranslation(
+                        recentCache,
+                        entry.sourceHash,
+                        RecentTranslation(response.cacheNamespace, entry.translatedText),
+                    )
+                }
+            } else {
                 response.translations.forEach { translated ->
                     val source = sourcesById.getValue(translated.id)
                     cacheByKey[sourceHashesById.getValue(source.id)] = translated.text
@@ -209,18 +243,18 @@ class TranslationEngine(
             }
             if (!applied) {
                 if (scope != null && saveWarning == null) {
-                    deferredRenderCount += cacheEntries.size
+                    deferredRenderCount += renderedTranslations.size
                 }
                 break
             }
-            completed += response.translations.size
-            onProgress(completed, candidates.size)
+            completed += renderedTranslations.size
+            onProgress(completed, selectedCandidates.size)
         }
 
         return TranslationRunResult(
             restoredCount = restored.size,
             translatedCount = completed,
-            candidateCount = candidates.size,
+            candidateCount = selectedCandidates.size,
             deferredRenderCount = deferredRenderCount,
             cacheWarning = cacheWarning,
         )
@@ -229,6 +263,7 @@ class TranslationEngine(
     suspend fun clearCache() {
         confirmedNamespaces.clear()
         ephemeralTranslations.clear()
+        recentPersistentTranslations.clear()
         cache.clear()
     }
 
@@ -468,6 +503,34 @@ class TranslationEngine(
             ephemeralTranslations[cacheKey] = entries
         }
 
+    private fun recentPersistentCacheKey(snapshot: PageSnapshot, scope: CacheScope): String =
+        listOf(
+            scope.namespaceStateKey,
+            scope.languageCacheKey,
+            snapshot.chapterKey,
+        ).joinToString("\u0000")
+
+    private fun recentPersistentCacheFor(
+        cacheKey: String,
+    ): MutableMap<String, RecentTranslation> = recentPersistentTranslations[cacheKey]
+        ?: linkedMapOf<String, RecentTranslation>().also { entries ->
+            while (recentPersistentTranslations.size >= MAX_RECENT_PERSISTENT_CACHE_SCOPES) {
+                recentPersistentTranslations.remove(recentPersistentTranslations.keys.first())
+            }
+            recentPersistentTranslations[cacheKey] = entries
+        }
+
+    private fun putRecentTranslation(
+        cache: MutableMap<String, RecentTranslation>,
+        sourceHash: String,
+        translation: RecentTranslation,
+    ) {
+        cache[sourceHash] = translation
+        while (cache.size > MAX_RECENT_TRANSLATIONS_PER_SCOPE) {
+            cache.remove(cache.keys.first())
+        }
+    }
+
     private suspend fun cacheTranslations(entries: List<CachedTranslationEntity>): String? = try {
         cache.save(entries)
         null
@@ -492,9 +555,16 @@ class TranslationEngine(
         val expiresAtEpochMillis: Long,
     )
 
+    private data class RecentTranslation(
+        val namespace: String,
+        val translatedText: String,
+    )
+
     companion object {
         private const val NAMESPACE_TTL_MILLIS = 30_000L
         private const val MAX_EPHEMERAL_CACHE_SCOPES = 8
+        private const val MAX_RECENT_PERSISTENT_CACHE_SCOPES = 12
+        private const val MAX_RECENT_TRANSLATIONS_PER_SCOPE = 1_200
     }
 }
 

@@ -1,11 +1,17 @@
 package tw.luitl.noveltranslator
 
+import android.Manifest
 import android.content.ComponentCallbacks2
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.annotation.DrawableRes
 import androidx.compose.animation.AnimatedVisibility
@@ -42,6 +48,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
@@ -88,6 +95,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -105,6 +113,7 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
@@ -120,7 +129,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.core.content.ContextCompat
 import tw.luitl.noveltranslator.browser.BrowsingMode
+import tw.luitl.noveltranslator.browser.BrowserDownload
+import tw.luitl.noveltranslator.browser.BrowserDownloadManager
+import tw.luitl.noveltranslator.browser.BrowserDownloadStatus
 import tw.luitl.noveltranslator.ui.BookmarkUi
 import tw.luitl.noveltranslator.ui.BrowserChromeScrollTracker
 import tw.luitl.noveltranslator.ui.BrowserTabUi
@@ -134,6 +147,13 @@ import tw.luitl.noveltranslator.web.CookieSummary
 import tw.luitl.noveltranslator.web.SecureNovelWebView
 import tw.luitl.noveltranslator.web.PrivateBrowsingProfile
 import tw.luitl.noveltranslator.web.WebViewCallbacks
+import tw.luitl.noveltranslator.web.WebContentClipboard
+import tw.luitl.noveltranslator.web.WebContextMenuTarget
+import tw.luitl.noveltranslator.web.WebDownloadRequest
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
     private val viewModel by viewModels<NovelViewModel> {
@@ -153,12 +173,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
-        activeBrowserBinding?.let { binding ->
-            val state = Bundle()
-            runCatching { binding.view.saveState(state) }
-                .getOrNull()
-                ?.let { viewModel.saveBrowserState(binding.tabId, state) }
-        }
+        saveActiveBrowserState()
         super.onSaveInstanceState(outState)
     }
 
@@ -169,7 +184,17 @@ class MainActivity : ComponentActivity() {
 
     override fun onPause() {
         activeBrowserBinding?.view?.onPause()
+        saveActiveBrowserState()
         super.onPause()
+    }
+
+    private fun saveActiveBrowserState() {
+        activeBrowserBinding?.let { binding ->
+            val state = Bundle()
+            runCatching { binding.view.saveState(state) }
+                .getOrNull()
+                ?.let { viewModel.saveBrowserState(binding.tabId, state) }
+        }
     }
 
     @Suppress("DEPRECATION")
@@ -189,7 +214,11 @@ private fun BrowserScreen(
     onActiveBrowserChanged: (BrowserBinding?) -> Unit,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val context = LocalContext.current
     val focusManager = LocalFocusManager.current
+    val coroutineScope = rememberCoroutineScope()
+    val downloadManager = remember(context) { BrowserDownloadManager(context) }
+    val webClipboard = remember(context) { WebContentClipboard(context) }
     var browserBinding by remember { mutableStateOf<BrowserBinding?>(null) }
     val activeBrowser = browserBinding?.takeIf { binding ->
         binding.tabId == state.activeTabId &&
@@ -199,12 +228,47 @@ private fun BrowserScreen(
     var showCookieManager by remember { mutableStateOf(false) }
     var showTabs by remember { mutableStateOf(false) }
     var showBookmarks by remember { mutableStateOf(false) }
+    var showDownloads by remember { mutableStateOf(false) }
+    var contextMenuTarget by remember { mutableStateOf<WebContextMenuTarget?>(null) }
+    var pendingDownload by remember { mutableStateOf<WebDownloadRequest?>(null) }
     var chromeCollapsed by remember { mutableStateOf(false) }
     val displayDensity = LocalDensity.current.density
     val chromeScrollTracker = remember(displayDensity) {
         BrowserChromeScrollTracker(displayDensity)
     }
     val privateBrowsingSupported = remember { PrivateBrowsingProfile.isSupported() }
+    fun enqueueDownload(request: WebDownloadRequest) {
+        runCatching { downloadManager.enqueue(request) }
+            .onSuccess {
+                Toast.makeText(context, "已加入下載", Toast.LENGTH_SHORT).show()
+                showDownloads = true
+            }
+            .onFailure(viewModel::reportInputError)
+    }
+    val downloadPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        val request = pendingDownload
+        pendingDownload = null
+        if (granted && request != null) {
+            enqueueDownload(request)
+        } else if (!granted) {
+            viewModel.reportInputError(IllegalStateException("需要儲存權限才能下載到下載資料夾"))
+        }
+    }
+    fun requestDownload(request: WebDownloadRequest) {
+        val needsLegacyPermission = Build.VERSION.SDK_INT <= Build.VERSION_CODES.P &&
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.WRITE_EXTERNAL_STORAGE,
+            ) != PackageManager.PERMISSION_GRANTED
+        if (needsLegacyPermission) {
+            pendingDownload = request
+            downloadPermissionLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+        } else {
+            enqueueDownload(request)
+        }
+    }
     fun submitAddress() {
         focusManager.clearFocus()
         viewModel.onNavigateInput()
@@ -319,6 +383,8 @@ private fun BrowserScreen(
                 },
                 onEditBookmarks = { showBookmarks = true },
                 onPageScroll = ::updateBrowserChrome,
+                onDownloadRequested = ::requestDownload,
+                onContextMenuRequested = { target -> contextMenuTarget = target },
             )
 
             SafariBrowserChrome(
@@ -340,6 +406,7 @@ private fun BrowserScreen(
                         showBookmarks = true
                     }
                 },
+                onDownloads = { showDownloads = true },
                 onTabs = ::openTabs,
                 onNewTab = viewModel::onNewTab,
                 onTabSelected = viewModel::onTabSelected,
@@ -456,6 +523,73 @@ private fun BrowserScreen(
         )
     }
 
+    if (showDownloads) {
+        DownloadsSheet(
+            manager = downloadManager,
+            onDismiss = { showDownloads = false },
+            onError = viewModel::reportInputError,
+        )
+    }
+
+    contextMenuTarget?.let { target ->
+        WebContentContextMenu(
+            target = target,
+            onDismiss = { contextMenuTarget = null },
+            onOpenLink = { url ->
+                contextMenuTarget = null
+                activeBrowser?.loadNovelUrl(url)?.onFailure(viewModel::reportInputError)
+            },
+            onOpenLinkInNewTab = { url ->
+                contextMenuTarget = null
+                viewModel.onLinkOpenedInNewTab(url)
+            },
+            onCopyLink = { url ->
+                webClipboard.copyText("連結", url)
+                Toast.makeText(context, "已複製連結", Toast.LENGTH_SHORT).show()
+            },
+            onCopyLinkText = { text ->
+                webClipboard.copyText("連結文字", text)
+                Toast.makeText(context, "已複製連結文字", Toast.LENGTH_SHORT).show()
+            },
+            onCopyImageUrl = { url ->
+                webClipboard.copyText("圖片網址", url)
+                Toast.makeText(context, "已複製圖片網址", Toast.LENGTH_SHORT).show()
+            },
+            onCopyImage = {
+                contextMenuTarget = null
+                coroutineScope.launch {
+                    webClipboard.copyImage(target)
+                        .onSuccess {
+                            Toast.makeText(context, "已複製圖片", Toast.LENGTH_SHORT).show()
+                        }
+                        .onFailure(viewModel::reportInputError)
+                }
+            },
+            onDownloadImage = { url ->
+                contextMenuTarget = null
+                requestDownload(
+                    WebDownloadRequest(
+                        url = url,
+                        userAgent = target.userAgent,
+                        cookieHeader = target.imageCookieHeader,
+                        referrer = target.pageUrl,
+                    ),
+                )
+            },
+            onDownloadLink = { url ->
+                contextMenuTarget = null
+                requestDownload(
+                    WebDownloadRequest(
+                        url = url,
+                        userAgent = target.userAgent,
+                        cookieHeader = target.linkCookieHeader,
+                        referrer = target.pageUrl,
+                    ),
+                )
+            },
+        )
+    }
+
     if (state.showClearCacheConfirmation) {
         AlertDialog(
             onDismissRequest = viewModel::dismissClearCache,
@@ -487,6 +621,7 @@ private fun SafariBrowserChrome(
     onBack: () -> Unit,
     onForward: () -> Unit,
     onBookmarks: () -> Unit,
+    onDownloads: () -> Unit,
     onTabs: () -> Unit,
     onNewTab: () -> Unit,
     onTabSelected: (String) -> Unit,
@@ -539,6 +674,7 @@ private fun SafariBrowserChrome(
                 onBack = onBack,
                 onForward = onForward,
                 onBookmarks = onBookmarks,
+                onDownloads = onDownloads,
                 onTabs = onTabs,
                 onNewTab = onNewTab,
             )
@@ -1042,6 +1178,8 @@ private fun BrowserWorkspace(
     onBookmarkSelected: (String) -> Unit,
     onEditBookmarks: () -> Unit,
     onPageScroll: (scrollY: Int, oldScrollY: Int) -> Unit,
+    onDownloadRequested: (WebDownloadRequest) -> Unit,
+    onContextMenuRequested: (WebContextMenuTarget) -> Unit,
 ) {
     Box(
         modifier = modifier
@@ -1136,6 +1274,8 @@ private fun BrowserWorkspace(
                                     originatingInstance,
                                 )
                             },
+                            onDownloadRequested = onDownloadRequested,
+                            onContextMenuRequested = onContextMenuRequested,
                         ),
                         ).also { created ->
                             restoreBrowserState(originatingTabId)?.let { saved ->
@@ -1352,7 +1492,7 @@ private fun TranslationProgressIsland(
 }
 
 internal fun shouldShowTranslationProgressIsland(state: NovelUiState): Boolean =
-    state.isTranslating || state.translationEnabled
+    state.errorMessage == null && (state.isTranslating || state.translationEnabled)
 
 @Composable
 private fun StartPage(
@@ -1635,6 +1775,7 @@ private fun BrowserBottomBar(
     onBack: () -> Unit,
     onForward: () -> Unit,
     onBookmarks: () -> Unit,
+    onDownloads: () -> Unit,
     onTabs: () -> Unit,
     onNewTab: () -> Unit,
 ) {
@@ -1683,6 +1824,12 @@ private fun BrowserBottomBar(
                     enabled = !privateBrowsing,
                     tint = if (privateBrowsing) Color.White else null,
                 )
+                BrowserToolbarButton(
+                    icon = R.drawable.ic_download_24,
+                    description = "下載管理",
+                    onClick = onDownloads,
+                    tint = if (privateBrowsing) Color.White else null,
+                )
                 TabOverviewButton(
                     count = state.tabs.size,
                     onClick = onTabs,
@@ -1720,6 +1867,271 @@ private fun BrowserToolbarButton(
         )
     }
 }
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun WebContentContextMenu(
+    target: WebContextMenuTarget,
+    onDismiss: () -> Unit,
+    onOpenLink: (String) -> Unit,
+    onOpenLinkInNewTab: (String) -> Unit,
+    onCopyLink: (String) -> Unit,
+    onCopyLinkText: (String) -> Unit,
+    onCopyImageUrl: (String) -> Unit,
+    onCopyImage: () -> Unit,
+    onDownloadImage: (String) -> Unit,
+    onDownloadLink: (String) -> Unit,
+) {
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+        ) {
+            Text(
+                text = target.linkText
+                    ?.takeIf(String::isNotBlank)
+                    ?: target.linkUrl
+                    ?: target.imageUrl
+                    ?: "網頁項目",
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+            )
+            target.imageUrl?.let { imageUrl ->
+                ContextMenuAction("複製圖片") { onCopyImage() }
+                ContextMenuAction("下載圖片") { onDownloadImage(imageUrl) }
+                ContextMenuAction("複製圖片網址") {
+                    onCopyImageUrl(imageUrl)
+                    onDismiss()
+                }
+            }
+            target.linkUrl?.let { linkUrl ->
+                ContextMenuAction("開啟連結") { onOpenLink(linkUrl) }
+                ContextMenuAction("在新分頁開啟") { onOpenLinkInNewTab(linkUrl) }
+                ContextMenuAction("複製連結") {
+                    onCopyLink(linkUrl)
+                    onDismiss()
+                }
+                val linkText = target.linkText?.takeIf(String::isNotBlank) ?: linkUrl
+                ContextMenuAction("複製連結文字") {
+                    onCopyLinkText(linkText)
+                    onDismiss()
+                }
+                ContextMenuAction("下載連結") { onDownloadLink(linkUrl) }
+            }
+            Spacer(Modifier.height(20.dp))
+        }
+    }
+}
+
+@Composable
+private fun ContextMenuAction(label: String, onClick: () -> Unit) {
+    TextButton(
+        onClick = onClick,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Text(
+            text = label,
+            modifier = Modifier.fillMaxWidth(),
+            textAlign = TextAlign.Start,
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun DownloadsSheet(
+    manager: BrowserDownloadManager,
+    onDismiss: () -> Unit,
+    onError: (Throwable) -> Unit,
+) {
+    var downloads by remember { mutableStateOf<List<BrowserDownload>>(emptyList()) }
+    var refreshGeneration by remember { mutableIntStateOf(0) }
+    var loadError by remember { mutableStateOf<String?>(null) }
+    val coroutineScope = rememberCoroutineScope()
+
+    LaunchedEffect(manager, refreshGeneration) {
+        while (true) {
+            runCatching { withContext(Dispatchers.IO) { manager.queryDownloads() } }
+                .onSuccess {
+                    downloads = it
+                    loadError = null
+                }
+                .onFailure { loadError = it.message ?: "讀取下載項目失敗" }
+            delay(DOWNLOAD_REFRESH_INTERVAL_MILLIS)
+        }
+    }
+
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "下載管理",
+                    modifier = Modifier.weight(1f),
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                )
+                TextButton(
+                    onClick = {
+                        manager.openSystemDownloads().onFailure(onError)
+                    },
+                ) {
+                    Text("系統下載")
+                }
+            }
+            loadError?.let { message ->
+                Text(
+                    text = message,
+                    color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+            if (downloads.isEmpty() && loadError == null) {
+                Text(
+                    text = "目前沒有下載項目",
+                    modifier = Modifier.padding(vertical = 28.dp),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            } else {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 520.dp),
+                    contentPadding = PaddingValues(vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    items(downloads, key = BrowserDownload::id) { download ->
+                        DownloadRow(
+                            download = download,
+                            onOpen = {
+                                manager.open(download.id).onFailure(onError)
+                            },
+                            onRemove = {
+                                coroutineScope.launch {
+                                    runCatching {
+                                        withContext(Dispatchers.IO) {
+                                            check(manager.remove(download.id)) {
+                                                "下載項目已不存在"
+                                            }
+                                        }
+                                    }.onFailure(onError)
+                                    refreshGeneration += 1
+                                }
+                            },
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.height(24.dp))
+        }
+    }
+}
+
+@Composable
+private fun DownloadRow(
+    download: BrowserDownload,
+    onOpen: () -> Unit,
+    onRemove: () -> Unit,
+) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f),
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
+            Text(
+                text = download.title,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.SemiBold,
+            )
+            val progress = download.totalBytes
+                .takeIf { it > 0 }
+                ?.let { download.downloadedBytes.toFloat() / it.toFloat() }
+                ?.coerceIn(0f, 1f)
+            if (progress != null && download.status in setOf(
+                    BrowserDownloadStatus.PENDING,
+                    BrowserDownloadStatus.RUNNING,
+                    BrowserDownloadStatus.PAUSED,
+                )
+            ) {
+                LinearProgressIndicator(
+                    progress = { progress },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 9.dp)
+                        .height(3.dp)
+                        .clip(CircleShape),
+                )
+            }
+            Text(
+                text = downloadStatusLabel(download),
+                modifier = Modifier.padding(top = 6.dp),
+                color = if (download.status == BrowserDownloadStatus.FAILED) {
+                    MaterialTheme.colorScheme.error
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+                style = MaterialTheme.typography.bodySmall,
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+            ) {
+                if (download.status == BrowserDownloadStatus.COMPLETE) {
+                    TextButton(onClick = onOpen) { Text("開啟") }
+                }
+                TextButton(onClick = onRemove) {
+                    Text(
+                        if (download.status in setOf(
+                                BrowserDownloadStatus.PENDING,
+                                BrowserDownloadStatus.RUNNING,
+                                BrowserDownloadStatus.PAUSED,
+                            )
+                        ) {
+                            "取消"
+                        } else {
+                            "刪除"
+                        },
+                    )
+                }
+            }
+        }
+    }
+}
+
+private fun downloadStatusLabel(download: BrowserDownload): String {
+    val transferred = formatByteCount(download.downloadedBytes)
+    val size = download.totalBytes.takeIf { it > 0 }?.let(::formatByteCount)
+    return when (download.status) {
+        BrowserDownloadStatus.PENDING -> "等待下載${size?.let { " · $transferred / $it" }.orEmpty()}"
+        BrowserDownloadStatus.RUNNING -> "下載中${size?.let { " · $transferred / $it" } ?: " · $transferred"}"
+        BrowserDownloadStatus.PAUSED -> "已暫停${size?.let { " · $transferred / $it" }.orEmpty()}"
+        BrowserDownloadStatus.COMPLETE -> "已完成${size?.let { " · $it" }.orEmpty()}"
+        BrowserDownloadStatus.FAILED -> "下載失敗（代碼 ${download.reason}）"
+    }
+}
+
+private fun formatByteCount(bytes: Long): String = when {
+    bytes >= 1024L * 1024L * 1024L -> "%.1f GB".format(bytes / (1024.0 * 1024.0 * 1024.0))
+    bytes >= 1024L * 1024L -> "%.1f MB".format(bytes / (1024.0 * 1024.0))
+    bytes >= 1024L -> "%.1f KB".format(bytes / 1024.0)
+    else -> "$bytes B"
+}
+
+private const val DOWNLOAD_REFRESH_INTERVAL_MILLIS = 1_000L
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable

@@ -1,6 +1,6 @@
 # 翻譯劉覽器 Android App
 
-原生 Kotlin／Jetpack Compose 小說瀏覽器，內嵌受限 WebView，可使用 VPN 後方的本地翻譯伺服器；Gemini、OpenAI GPT、xAI Grok 也由該伺服器代理。畫面採 Safari 風格的內容優先配置：山景起始頁、底部圓角網址列、網址列旁「文/A」翻譯鍵，以及上一頁、下一頁、書籤與全螢幕分頁總覽。主畫面不放常駐顯示模式列；原文／雙語／譯文位於長按「文/A」開啟的翻譯設定。
+原生 Kotlin／Jetpack Compose 小說瀏覽器，內嵌受限 WebView，可使用 VPN 後方的本地翻譯伺服器；Gemini、OpenAI GPT、xAI Grok 也由該伺服器代理。畫面採 Safari 風格的內容優先配置：山景起始頁、底部圓角網址列、網址列旁「文/A」翻譯鍵，以及上一頁、下一頁、書籤、下載管理與全螢幕分頁總覽。主畫面不放常駐顯示模式列；原文／雙語／譯文位於長按「文/A」開啟的翻譯設定。
 
 ## 環境
 
@@ -25,11 +25,12 @@ Debug APK 位於 `app/build/outputs/apk/debug/app-debug.apk`。
    - `https://...` 或 `http://...` 會直接開啟；
    - 看似網域的輸入會自動補上 `https://`；
    - 其他文字會送到 Google 搜尋。
-3. 使用底部上一頁／下一頁瀏覽；網站 Cookie、DOM storage 與登入流程由 WebView 管理。使用者手勢開啟的 HTTP(S) 新視窗連結會導回目前 WebView，非 HTTP(S) 主頁導覽會被阻擋。
+3. 使用底部上一頁／下一頁瀏覽；開放分頁的 WebView 導覽歷史會在 App 關閉後還原。網站 Cookie、DOM storage 與登入流程由 WebView 管理。使用者手勢開啟的 HTTP(S) 新視窗連結會導回目前 WebView，非 HTTP(S) 主頁導覽會被阻擋。
 4. 點按分頁按鈕，或直接從底部網址列／工具列向上滑，開啟全螢幕分頁總覽以新增、切換、搜尋或關閉分頁。底部左側是「隱密瀏覽」，右側是「開放瀏覽」，新增按鈕會在目前模式建立分頁；長按分頁按鈕可直接新增分頁，左右滑動網址列可切換相鄰分頁。
    - **開放瀏覽**：可使用書籤與翻譯；分頁 URL／標題、目前分頁與書籤由 DataStore 持久保存。
    - **隱密瀏覽**：分頁只存於當次 process 記憶體，使用專屬 WebView Profile 隔離 Cookie、DOM storage、網路快取與 Service Worker，並停用第三方 Cookie、表單儲存、自動填入與書籤。翻譯可用，但只使用當次隱密工作階段的記憶體快取，略過 App 與翻譯伺服器的持久化譯文快取，且不建立術語記憶。翻譯內容仍會傳送至所選翻譯服務。關閉最後一個隱密分頁後會清除該 Profile；App 冷啟動時也會刪除上次留下的隱密 Profile，且不還原隱密分頁。
 5. 網頁向下捲動時，網址列與工具列會縮成置中的浮動膠囊；向上捲動或點按膠囊會重新展開。
+   - 點按工具列下載按鈕可查看 DownloadManager 項目、進度、開啟、取消或刪除。長按圖片可複製圖片／網址或下載；長按連結可開啟、另開分頁、複製網址／文字或下載。
 6. 進入章節後點按網址列旁的「文/A」。App 會優先翻譯畫面內段落；捲動停止約 320 ms 後預取接下來的段落。
 7. 長按「文/A」開啟翻譯設定，在「顯示模式」選擇：
    - **原文**：隱藏已插入的譯文；
@@ -45,7 +46,7 @@ Debug APK 位於 `app/build/outputs/apk/debug/app-debug.apk`。
 
 連線失敗時，錯誤訊息會列出 App 實際使用的 API URL，並區分逾時、拒絕連線、DNS 與無路由。逾時通常先檢查三件事：URL 是否指向翻譯主機、server 的 `APP_HOST` 是否監聽同一 VPN／LAN IP，以及主機防火牆是否允許 VPN 網段連入 API TCP port。
 
-切換分頁或旋轉螢幕時，最近 8 個分頁的 WebView 導覽 history 會保留在 retained ViewModel，不會放進 Activity Binder state；只有開放瀏覽在 App process 被系統終止後會依 DataStore 的最後 URL 重新載入。開放瀏覽的網站 Cookie 由預設 WebView Profile 持久管理；隱密瀏覽改用獨立且可刪除的 Profile。
+切換分頁或旋轉螢幕時，最近 8 個分頁的 WebView 導覽 history 會保留在 retained ViewModel，不會放進 Activity Binder state；開放瀏覽另將 WebView back/forward state 寫入 App 私有、不可備份的檔案，App process 終止後可還原上一頁／下一頁。隱密分頁不寫入此儲存。開放瀏覽的網站 Cookie 由預設 WebView Profile 持久管理；隱密瀏覽改用獨立且可刪除的 Profile。
 
 ## API 契約
 

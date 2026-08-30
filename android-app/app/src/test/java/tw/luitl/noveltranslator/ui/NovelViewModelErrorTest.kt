@@ -1,6 +1,8 @@
 package tw.luitl.noveltranslator.ui
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import tw.luitl.noveltranslator.settings.AppSettings
 import tw.luitl.noveltranslator.translation.TranslationCacheMode
@@ -40,5 +42,23 @@ class NovelViewModelErrorTest {
 
         assertEquals(TranslationCacheMode.EPHEMERAL, options.cacheMode)
         assertEquals(false, options.novelTerminologyMemoryEnabled)
+    }
+
+    @Test
+    fun `initial browser session activates even when restored tab keeps default id`() {
+        assertTrue(
+            shouldActivateBrowserSession(
+                initialSession = true,
+                previousActiveId = "initial-tab",
+                activeTabId = "initial-tab",
+            ),
+        )
+        assertFalse(
+            shouldActivateBrowserSession(
+                initialSession = false,
+                previousActiveId = "initial-tab",
+                activeTabId = "initial-tab",
+            ),
+        )
     }
 }

@@ -4,6 +4,8 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Bitmap
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import android.os.Message
 import android.os.SystemClock
 import android.view.View
@@ -59,6 +61,29 @@ data class WebViewCallbacks(
     val onScrollIdle: () -> Unit,
     val onError: (String) -> Unit,
     val onRendererGone: () -> Unit,
+    val onDownloadRequested: (WebDownloadRequest) -> Unit,
+    val onContextMenuRequested: (WebContextMenuTarget) -> Unit,
+)
+
+data class WebDownloadRequest(
+    val url: String,
+    val userAgent: String? = null,
+    val contentDisposition: String? = null,
+    val mimeType: String? = null,
+    val contentLength: Long = -1,
+    val cookieHeader: String? = null,
+    val referrer: String? = null,
+    val suggestedFileName: String? = null,
+)
+
+data class WebContextMenuTarget(
+    val linkUrl: String? = null,
+    val linkText: String? = null,
+    val imageUrl: String? = null,
+    val userAgent: String? = null,
+    val linkCookieHeader: String? = null,
+    val imageCookieHeader: String? = null,
+    val pageUrl: String? = null,
 )
 
 @SuppressLint("SetJavaScriptEnabled", "ViewConstructor")
@@ -94,6 +119,17 @@ class SecureNovelWebView(
     private var scrollIdleCheckScheduled = false
     private val delayedCallbacks = mutableSetOf<Runnable>()
     private val popupTimeouts = mutableMapOf<WebView, Runnable>()
+    private val focusNodeHandler = Handler(Looper.getMainLooper()) { message ->
+        if (disposed) return@Handler true
+        val seed = message.obj as? FocusNodeSeed ?: FocusNodeSeed()
+        val linkUrl = absoluteHttpUrl(message.data.getString("url")) ?: seed.linkUrl
+        val imageUrl = absoluteHttpUrl(message.data.getString("src")) ?: seed.imageUrl
+        val linkText = message.data.getString("title")
+            ?.trim()
+            ?.takeIf(String::isNotEmpty)
+        dispatchContextMenu(linkUrl, linkText, imageUrl)
+        true
+    }
     private val scrollFrameCallback = Runnable {
         scrollFrameCallbackScheduled = false
         if (!disposed) callbacks.onScroll(pendingScrollY, pendingOldScrollY)
@@ -276,6 +312,21 @@ class SecureNovelWebView(
             }
             scheduleScrollIdle()
         }
+        setDownloadListener { url, userAgent, contentDisposition, mimeType, contentLength ->
+            val request = createDownloadRequest(
+                url = url,
+                userAgent = userAgent,
+                contentDisposition = contentDisposition,
+                mimeType = mimeType,
+                contentLength = contentLength,
+            )
+            if (request == null) {
+                callbacks.onError("此下載連結不是有效的 HTTP(S) 網址")
+            } else {
+                callbacks.onDownloadRequested(request)
+            }
+        }
+        setOnLongClickListener { showContextMenuForHitResult() }
         gateway.attach(this)
     }
 
@@ -427,6 +478,16 @@ class SecureNovelWebView(
         loadUrl(uri.toString())
     }
 
+    @MainThread
+    fun requestResourceDownload(url: String, suggestedFileName: String? = null) {
+        val request = createDownloadRequest(url, suggestedFileName = suggestedFileName)
+        if (request == null) {
+            callbacks.onError("此下載連結不是有效的 HTTP(S) 網址")
+        } else {
+            callbacks.onDownloadRequested(request)
+        }
+    }
+
     fun dispose() {
         if (disposed) return
         disposed = true
@@ -442,6 +503,9 @@ class SecureNovelWebView(
             profileCookieManager.flush()
         }
         stopLoading()
+        focusNodeHandler.removeCallbacksAndMessages(null)
+        setDownloadListener(null)
+        setOnLongClickListener(null)
         setOnScrollChangeListener(null)
         webChromeClient = null
         webViewClient = WebViewClient()
@@ -453,6 +517,77 @@ class SecureNovelWebView(
     private fun notifyNavigationState() {
         callbacks.onNavigationStateChanged(canGoBack(), canGoForward())
     }
+
+    private fun showContextMenuForHitResult(): Boolean {
+        val result = hitTestResult ?: return false
+        val extra = absoluteHttpUrl(result.extra)
+        val seed = when (result.type) {
+            HitTestResult.SRC_ANCHOR_TYPE -> FocusNodeSeed(linkUrl = extra)
+            HitTestResult.IMAGE_TYPE -> FocusNodeSeed(imageUrl = extra)
+            HitTestResult.SRC_IMAGE_ANCHOR_TYPE -> FocusNodeSeed(imageUrl = extra)
+            else -> return false
+        }
+        val message = focusNodeHandler.obtainMessage().apply { obj = seed }
+        requestFocusNodeHref(message)
+        return true
+    }
+
+    private fun dispatchContextMenu(
+        linkUrl: String?,
+        linkText: String?,
+        imageUrl: String?,
+    ) {
+        if (linkUrl == null && imageUrl == null) return
+        callbacks.onContextMenuRequested(
+            WebContextMenuTarget(
+                linkUrl = linkUrl,
+                linkText = linkText,
+                imageUrl = imageUrl,
+                userAgent = settings.userAgentString,
+                linkCookieHeader = linkUrl?.let { url ->
+                    runCatching { profileCookieManager.getCookie(url) }.getOrNull()
+                },
+                imageCookieHeader = imageUrl?.let { url ->
+                    runCatching { profileCookieManager.getCookie(url) }.getOrNull()
+                },
+                pageUrl = currentHttpUrl(),
+            ),
+        )
+    }
+
+    private fun createDownloadRequest(
+        url: String,
+        userAgent: String? = settings.userAgentString,
+        contentDisposition: String? = null,
+        mimeType: String? = null,
+        contentLength: Long = -1,
+        suggestedFileName: String? = null,
+    ): WebDownloadRequest? {
+        val absoluteUrl = absoluteHttpUrl(url) ?: return null
+        return WebDownloadRequest(
+            url = absoluteUrl,
+            userAgent = userAgent,
+            contentDisposition = contentDisposition,
+            mimeType = mimeType,
+            contentLength = contentLength,
+            cookieHeader = runCatching { profileCookieManager.getCookie(absoluteUrl) }.getOrNull(),
+            referrer = currentHttpUrl(),
+            suggestedFileName = suggestedFileName,
+        )
+    }
+
+    private fun absoluteHttpUrl(rawUrl: String?): String? = runCatching {
+        val value = rawUrl?.trim().orEmpty()
+        if (value.isEmpty()) return@runCatching null
+        val resolved = java.net.URI(currentHttpUrl().orEmpty().ifBlank { value })
+            .resolve(value)
+            .toString()
+        Uri.parse(resolved).takeIf { uri ->
+            (uri.scheme.equals("http", ignoreCase = true) ||
+                uri.scheme.equals("https", ignoreCase = true)) &&
+                !uri.host.isNullOrBlank()
+        }?.toString()
+    }.getOrNull()
 
     private fun configureWebSettings(webSettings: WebSettings) {
         webSettings.apply {
@@ -678,4 +813,9 @@ class SecureNovelWebView(
         const val OPEN_THIRD_PARTY_COOKIES_KEY = "open_third_party_cookies_enabled"
         val CONSENT_REVEAL_DELAYS_MILLIS = longArrayOf(500L, 1_200L, 2_500L)
     }
+
+    private data class FocusNodeSeed(
+        val linkUrl: String? = null,
+        val imageUrl: String? = null,
+    )
 }

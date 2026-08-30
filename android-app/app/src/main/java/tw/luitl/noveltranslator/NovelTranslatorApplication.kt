@@ -4,6 +4,7 @@ import android.app.Application
 import androidx.room.Room
 import okhttp3.OkHttpClient
 import tw.luitl.noveltranslator.browser.BrowserRepository
+import tw.luitl.noveltranslator.browser.PersistentWebViewStateStore
 import tw.luitl.noveltranslator.cache.AppDatabase
 import tw.luitl.noveltranslator.cache.RoomTranslationCache
 import tw.luitl.noveltranslator.network.TranslationApiClient
@@ -20,6 +21,7 @@ class NovelTranslatorApplication : Application() {
 
     val settingsRepository by lazy { SettingsRepository(this) }
     val browserRepository by lazy { BrowserRepository(this) }
+    val webViewStateStore by lazy { PersistentWebViewStateStore(this) }
 
     val translationEngine by lazy {
         val database = Room.databaseBuilder(

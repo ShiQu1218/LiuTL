@@ -24,4 +24,17 @@ class TranslationProgressIslandTest {
         )
         assertFalse(shouldShowTranslationProgressIsland(NovelUiState()))
     }
+
+    @Test
+    fun `error banner takes precedence over translation island`() {
+        assertFalse(
+            shouldShowTranslationProgressIsland(
+                NovelUiState(
+                    translationEnabled = true,
+                    isTranslating = true,
+                    errorMessage = "網頁載入失敗",
+                ),
+            ),
+        )
+    }
 }

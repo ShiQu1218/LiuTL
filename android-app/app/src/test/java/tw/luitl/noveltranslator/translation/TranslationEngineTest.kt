@@ -688,6 +688,93 @@ class TranslationEngineTest {
     }
 
     @Test
+    fun `identical source paragraphs are sent once and rendered for every DOM id`() = runTest {
+        val namespace = "sha256:${"b".repeat(64)}"
+        server.enqueue(
+            MockResponse().setBody(
+                """{"translations":[{"id":"p1","text":"共同譯文","cached":false}],"model":"qwen3.5-9b","cacheNamespace":"$namespace"}""",
+            ),
+        )
+        val cache = MemoryTranslationCache()
+        val engine = TranslationEngine(
+            apiClient = TranslationApiClient(OkHttpClient()),
+            cache = cache,
+            prefetchCount = 2,
+        )
+        val rendered = mutableListOf<RenderedTranslation>()
+
+        val result = engine.translateViewport(
+            snapshot = PageSnapshot(
+                generation = 1,
+                pageUrl = "https://novel.example/books/shared/chapter/1",
+                title = "Shared — Chapter 1",
+                paragraphs = listOf(
+                    PageParagraph("p1", "same source", 0, true),
+                    PageParagraph("p2", "same source", 1, true),
+                ),
+            ),
+            baseUrl = server.url("/").toString(),
+            apiToken = "",
+            render = { translations ->
+                rendered += translations
+                true
+            },
+        )
+
+        assertEquals(2, result.translatedCount)
+        assertEquals(listOf("p1", "p2"), rendered.map(RenderedTranslation::paragraphId))
+        assertEquals(1, cache.entries.size)
+        val requestBody = server.takeRequest().body.readUtf8()
+        assertTrue(requestBody.contains("\"id\":\"p1\""))
+        assertTrue(!requestBody.contains("\"id\":\"p2\""))
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test
+    fun `recent successful translation prevents another post when Room save fails`() = runTest {
+        val namespace = "sha256:${"c".repeat(64)}"
+        server.enqueue(
+            MockResponse().setBody(
+                """{"translations":[{"id":"p1","text":"近期譯文","cached":false}],"model":"qwen3.5-9b","cacheNamespace":"$namespace"}""",
+            ),
+        )
+        val engine = TranslationEngine(
+            apiClient = TranslationApiClient(OkHttpClient()),
+            cache = MemoryTranslationCache(saveFailure = IllegalStateException()),
+            prefetchCount = 1,
+        )
+        val snapshot = PageSnapshot(
+            generation = 1,
+            pageUrl = "https://novel.example/books/recent/chapter/1",
+            title = "Recent — Chapter 1",
+            paragraphs = listOf(PageParagraph("p1", "source", 0, true)),
+        )
+
+        val first = engine.translateViewport(
+            snapshot = snapshot,
+            baseUrl = server.url("/").toString(),
+            apiToken = "",
+            render = { true },
+        )
+        val secondRender = mutableListOf<RenderedTranslation>()
+        val second = engine.translateViewport(
+            snapshot = snapshot.copy(generation = 2),
+            baseUrl = server.url("/").toString(),
+            apiToken = "",
+            render = { translations ->
+                secondRender += translations
+                true
+            },
+        )
+
+        assertEquals(1, first.translatedCount)
+        assertEquals(1, second.restoredCount)
+        assertEquals(0, second.translatedCount)
+        assertEquals(listOf("近期譯文"), secondRender.map(RenderedTranslation::translatedText))
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test
     fun `render deferred response is cached for a stable document without another post`() = runTest {
         val namespace = "sha256:${"f".repeat(64)}"
         server.enqueue(

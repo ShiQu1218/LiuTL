@@ -23,6 +23,7 @@ import tw.luitl.noveltranslator.browser.BrowserTab
 import tw.luitl.noveltranslator.browser.DEFAULT_TAB_TITLE
 import tw.luitl.noveltranslator.browser.PrivateBrowserSession
 import tw.luitl.noveltranslator.browser.PrivateBrowserSessionController
+import tw.luitl.noveltranslator.browser.PersistentWebViewStateStore
 import tw.luitl.noveltranslator.browser.defaultBrowserSession
 import tw.luitl.noveltranslator.settings.AppSettings
 import tw.luitl.noveltranslator.settings.DEFAULT_SERVER_BASE_URL
@@ -124,6 +125,7 @@ class NovelViewModel(
     private val settingsRepository: SettingsRepository,
     private val browserRepository: BrowserRepository,
     private val translationEngine: TranslationEngine,
+    private val webViewStateStore: PersistentWebViewStateStore,
 ) : ViewModel() {
     val pageGateway = WebPageGateway()
 
@@ -142,6 +144,7 @@ class NovelViewModel(
     private var privateProfileName: String? = null
     private var privateProfileClearSequence = 0L
     private var settingsLoaded = false
+    private var browserSessionLoaded = false
     private val browserViewStates = linkedMapOf<String, Bundle>()
     private val discardedBrowserTabs = linkedSetOf<String>()
 
@@ -555,6 +558,14 @@ class NovelViewModel(
         }
     }
 
+    fun onLinkOpenedInNewTab(url: String) {
+        if (_uiState.value.browsingMode == BrowsingMode.PRIVATE) {
+            applyPrivateSession(privateSessionController.createTab(url = url, title = url))
+        } else {
+            launchBrowserMutation { browserRepository.createTab(url = url, title = url) }
+        }
+    }
+
     fun onTabSelected(tabId: String) {
         if (tabId == _uiState.value.activeTabId) return
         if (_uiState.value.browsingMode == BrowsingMode.PRIVATE) {
@@ -615,21 +626,33 @@ class NovelViewModel(
         }
     }
 
-    fun restoreBrowserState(tabId: String): Bundle? =
-        if (tabId in discardedBrowserTabs) null else browserViewStates.remove(tabId)
+    fun restoreBrowserState(tabId: String): Bundle? {
+        if (tabId in discardedBrowserTabs) return null
+        browserViewStates.remove(tabId)?.let { return it }
+        if (openSession.tabs.none { it.id == tabId }) return null
+        return runCatching { webViewStateStore.restore(tabId) }
+            .onFailure { error -> Log.w(LOG_TAG, "瀏覽紀錄還原失敗", error) }
+            .getOrNull()
+    }
 
     fun saveBrowserState(tabId: String, state: Bundle) {
         if (tabId in discardedBrowserTabs) return
         browserViewStates.remove(tabId)
-        browserViewStates[tabId] = state
+        browserViewStates[tabId] = Bundle(state)
         while (browserViewStates.size > MAX_RETAINED_BROWSER_STATES) {
             browserViewStates.remove(browserViewStates.keys.first())
+        }
+        if (openSession.tabs.any { it.id == tabId }) {
+            runCatching { webViewStateStore.save(tabId, state) }
+                .onFailure { error -> Log.w(LOG_TAG, "瀏覽紀錄儲存失敗", error) }
         }
     }
 
     fun discardBrowserState(tabId: String) {
         discardedBrowserTabs += tabId
         browserViewStates.remove(tabId)
+        runCatching { webViewStateStore.delete(tabId) }
+            .onFailure { error -> Log.w(LOG_TAG, "瀏覽紀錄刪除失敗", error) }
         while (discardedBrowserTabs.size > MAX_DISCARDED_BROWSER_MARKERS) {
             discardedBrowserTabs.remove(discardedBrowserTabs.first())
         }
@@ -1198,8 +1221,16 @@ class NovelViewModel(
 
     private fun applyBrowserSession(session: BrowserSession) {
         val previousActiveId = openSession.activeTabId
-        val activeChanged = previousActiveId != session.activeTabId
+        val initialSession = !browserSessionLoaded
+        browserSessionLoaded = true
+        val activeChanged = shouldActivateBrowserSession(
+            initialSession = initialSession,
+            previousActiveId = previousActiveId,
+            activeTabId = session.activeTabId,
+        )
         openSession = session
+        runCatching { webViewStateStore.retain(session.tabs.mapTo(mutableSetOf()) { it.id }) }
+            .onFailure { error -> Log.w(LOG_TAG, "過期瀏覽紀錄清理失敗", error) }
         if (_uiState.value.browsingMode == BrowsingMode.PRIVATE) return
         val active = session.activeTab
 
@@ -1304,6 +1335,7 @@ class NovelViewModel(
                     settingsRepository = application.settingsRepository,
                     browserRepository = application.browserRepository,
                     translationEngine = application.translationEngine,
+                    webViewStateStore = application.webViewStateStore,
                 ) as T
             }
     }
@@ -1314,6 +1346,12 @@ internal fun userFacingErrorMessage(error: Throwable): String =
         ?.trim()
         ?.takeIf(String::isNotEmpty)
         ?: "操作失敗（${error::class.simpleName ?: "未知錯誤"}）"
+
+internal fun shouldActivateBrowserSession(
+    initialSession: Boolean,
+    previousActiveId: String,
+    activeTabId: String,
+): Boolean = initialSession || previousActiveId != activeTabId
 
 private fun TranslationDisplayPreference.toDisplayMode(): TranslationDisplayMode =
     TranslationDisplayMode.valueOf(name)

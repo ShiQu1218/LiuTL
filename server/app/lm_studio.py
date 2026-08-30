@@ -286,7 +286,12 @@ def parse_translation_result(
 ) -> TranslationResult:
     """Extract translations and optional terminology from JSON model output."""
 
-    cleaned = re.sub(r"<think>.*?</think>", "", content, flags=re.DOTALL).strip()
+    cleaned = re.sub(
+        r"<(think|analysis)>.*?</\1>",
+        "",
+        content,
+        flags=re.IGNORECASE | re.DOTALL,
+    ).strip()
     json_candidates = [cleaned]
     json_candidates.extend(
         match.group(1).strip()
@@ -315,6 +320,13 @@ def parse_translation_result(
         translations, term_candidates = result
         if translations.keys() != expected_sources.keys():
             continue
+        translations = {
+            segment_id: _clean_translation_text(
+                translated_text,
+                expected_sources[segment_id],
+            )
+            for segment_id, translated_text in translations.items()
+        }
         if any(
             expected_sources[segment_id].strip() and not translated_text.strip()
             for segment_id, translated_text in translations.items()
@@ -326,6 +338,10 @@ def parse_translation_result(
             },
             term_candidates=tuple(term_candidates),
         )
+
+    labelled_translations = _parse_labelled_translations(cleaned, expected_sources)
+    if labelled_translations is not None:
+        return TranslationResult(translations=labelled_translations)
 
     raise LMStudioError(
         502,
@@ -393,6 +409,81 @@ def _normalise_translation_values(value: Any) -> dict[str, str] | None:
             return None
         translations[item["id"]] = text
     return translations
+
+
+def _parse_labelled_translations(
+    content: str,
+    expected_sources: dict[str, str],
+) -> dict[str, str] | None:
+    """Accept a conservative ``segment-id: translation`` fallback from small models."""
+
+    if not expected_sources:
+        return None
+    expected_ids = sorted(expected_sources, key=len, reverse=True)
+    id_pattern = "|".join(re.escape(segment_id) for segment_id in expected_ids)
+    line_pattern = re.compile(
+        rf"^\s*(?:[-*]\s*)?[`\"']?(?P<id>{id_pattern})[`\"']?\s*[:：=]\s*(?P<text>.+?)\s*$"
+    )
+    translations: dict[str, str] = {}
+    for line in content.splitlines():
+        match = line_pattern.match(line)
+        if match is None:
+            continue
+        segment_id = match.group("id")
+        if segment_id in translations:
+            return None
+        translated_text = match.group("text").strip()
+        if (
+            len(translated_text) >= 2
+            and translated_text[0] == translated_text[-1]
+            and translated_text[0] in {'"', "'"}
+        ):
+            translated_text = translated_text[1:-1]
+        translations[segment_id] = _clean_translation_text(
+            translated_text,
+            expected_sources[segment_id],
+        )
+    if translations.keys() != expected_sources.keys():
+        return None
+    if any(
+        expected_sources[segment_id].strip() and not translated_text.strip()
+        for segment_id, translated_text in translations.items()
+    ):
+        return None
+    return {segment_id: translations[segment_id] for segment_id in expected_sources}
+
+
+_LEADING_TRANSLATION_LABEL = re.compile(
+    r"^\s*(?:(?:以下(?:是|為)?\s*)?(?:翻譯(?:結果|內容|文本)?|譯文)|"
+    r"translation|translated\s+text)\s*[:：]\s*",
+    flags=re.IGNORECASE,
+)
+_TRAILING_TRANSLATOR_NOTE = re.compile(
+    r"(?:\r?\n)+\s*(?:[（(【[]\s*)?"
+    r"(?:譯者?註|翻譯註解|註解|備註|說明|translator['’]?s\s+note|note|explanation)"
+    r"\s*[:：]",
+    flags=re.IGNORECASE,
+)
+_TRANSLATION_FENCE = re.compile(
+    r"^\s*```(?:text|plaintext|markdown)?\s*\n?(.*?)\n?```\s*$",
+    flags=re.IGNORECASE | re.DOTALL,
+)
+
+
+def _clean_translation_text(translated_text: str, source_text: str) -> str:
+    """Remove unmistakable assistant framing while preserving ordinary translated prose."""
+
+    text = translated_text
+    fenced = _TRANSLATION_FENCE.fullmatch(text)
+    if fenced is not None and _TRANSLATION_FENCE.fullmatch(source_text) is None:
+        text = fenced.group(1)
+    if _LEADING_TRANSLATION_LABEL.match(source_text) is None:
+        text = _LEADING_TRANSLATION_LABEL.sub("", text, count=1)
+    if _TRAILING_TRANSLATOR_NOTE.search(source_text) is None:
+        note = _TRAILING_TRANSLATOR_NOTE.search(text)
+        if note is not None:
+            text = text[: note.start()].rstrip()
+    return text
 
 
 def _normalise_term_candidates(value: Any) -> list[GlossaryCandidate]:
