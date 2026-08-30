@@ -7,6 +7,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
 
+from ..config import MIN_REMOTE_BEARER_TOKEN_LENGTH
+
 _DOMAIN_PATTERN: Final = re.compile(
     r"(?=.{1,253}\Z)(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,63}\Z"
 )
@@ -39,6 +41,12 @@ class CaddyProxyConfiguration:
 
         normalized_domain = _validate_domain(domain)
         normalized_bind_host = _validate_bind_host(bind_host)
+        api_token = _configured_value("API_BEARER_TOKEN", values)
+        if api_token is None or len(api_token) < MIN_REMOTE_BEARER_TOKEN_LENGTH:
+            raise ProxyConfigurationError(
+                "VPN HTTPS Proxy 需要至少 "
+                f"{MIN_REMOTE_BEARER_TOKEN_LENGTH} 字元的 API_BEARER_TOKEN"
+            )
         app_port = _integer(_configured_value("APP_PORT", values) or "8787", "APP_PORT")
         caddy_dir = _caddy_directory(values)
         executable_value = _configured_value("VPN_PROXY_CADDY_EXECUTABLE", values)
@@ -165,8 +173,15 @@ def _validate_bind_host(value: str) -> str:
         address = ipaddress.ip_address(value.strip())
     except ValueError as error:
         raise ProxyConfigurationError("VPN_PROXY_BIND_HOST 必須是 IPv4 位址") from error
-    if not isinstance(address, ipaddress.IPv4Address) or address.is_loopback:
-        raise ProxyConfigurationError("VPN_PROXY_BIND_HOST 必須是非 loopback IPv4 位址")
+    if (
+        not isinstance(address, ipaddress.IPv4Address)
+        or address.is_loopback
+        or address.is_unspecified
+        or address.is_multicast
+    ):
+        raise ProxyConfigurationError(
+            "VPN_PROXY_BIND_HOST 必須是特定的非 loopback IPv4 位址"
+        )
     return str(address)
 
 

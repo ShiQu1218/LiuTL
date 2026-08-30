@@ -6,11 +6,16 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+import pytest
 from cryptography.fernet import Fernet
 from fastapi.testclient import TestClient
 
-from app.cache import build_cache_namespace
-from app.cloud_providers import _gemini_request_body
+from app.cache import CacheIdentity, CacheWrite, build_cache_namespace
+from app.cloud_providers import (
+    CloudProviderError,
+    _extract_gemini_text,
+    _gemini_request_body,
+)
 from app.config import Settings
 from app.main import create_app
 
@@ -35,6 +40,23 @@ def test_gemini_response_schema_omits_unsupported_additional_properties() -> Non
 
     assert "additionalProperties" not in serialized_schema
     assert schema["properties"]["translations"]["items"]["required"] == ["id", "text"]
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"candidates": [[]]},
+        {"candidates": [{"content": {"parts": 1}}]},
+    ],
+)
+def test_malformed_gemini_payload_returns_a_structured_provider_error(
+    payload: dict[str, Any],
+) -> None:
+    with pytest.raises(CloudProviderError) as raised:
+        _extract_gemini_text(payload)
+
+    assert raised.value.status_code == 502
+    assert raised.value.code == "invalid_cloud_provider_response"
 
 
 def test_cloud_credential_requires_gateway_token_and_is_encrypted_at_rest(
@@ -196,7 +218,10 @@ def test_openai_translation_is_proxied_and_cached_without_returning_its_key(
         first = client.post("/v1/translate", json=payload, headers=headers)
         second = client.post("/v1/translate", json=payload, headers=headers)
 
-    expected_namespace = build_cache_namespace("openai:gpt-5.6-luna", "1")
+    expected_namespace = build_cache_namespace(
+        "provider:v1:openai:gpt-5.6-luna",
+        "1",
+    )
     assert saved.status_code == 200
     assert first.status_code == 200
     assert first.json() == {
@@ -208,3 +233,108 @@ def test_openai_translation_is_proxied_and_cached_without_returning_its_key(
     assert second.json()["translations"][0]["cached"] is True
     assert len(requests) == 1
     assert "openai-secret" not in first.text
+
+
+def test_local_model_id_cannot_collide_with_a_cloud_cache_identity(
+    tmp_path: Path,
+) -> None:
+    local_requests: list[httpx.Request] = []
+    cloud_requests: list[httpx.Request] = []
+
+    async def local_handler(request: httpx.Request) -> httpx.Response:
+        local_requests.append(request)
+        body = json.loads(request.content)
+        items = json.loads(body["messages"][-1]["content"])["items"]
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "finish_reason": "stop",
+                        "message": {
+                            "content": json.dumps(
+                                {
+                                    "translations": [
+                                        {"id": item["id"], "text": "本機譯文"}
+                                        for item in items
+                                    ]
+                                },
+                                ensure_ascii=False,
+                            )
+                        },
+                    }
+                ]
+            },
+        )
+
+    async def cloud_handler(request: httpx.Request) -> httpx.Response:
+        cloud_requests.append(request)
+        return httpx.Response(
+            200,
+            json={
+                "output_text": json.dumps(
+                    {
+                        "translations": [
+                            {"id": "segment-0", "text": "雲端譯文"},
+                        ]
+                    },
+                    ensure_ascii=False,
+                )
+            },
+        )
+
+    app = create_app(
+        make_settings(tmp_path, translation_model="openai:gpt-5.6-luna"),
+        lm_transport=httpx.MockTransport(local_handler),
+        cloud_transport=httpx.MockTransport(cloud_handler),
+    )
+    headers = {"Authorization": "Bearer gateway-token"}
+    request = {
+        "chapterKey": "same-chapter",
+        "items": [{"id": "p-1", "text": "source"}],
+    }
+    with TestClient(app) as client:
+        legacy_collision = CacheIdentity(
+            chapter_key="same-chapter",
+            model="openai:gpt-5.6-luna",
+            prompt_version="1",
+            source_language="auto",
+            target_language="zh-Hant-TW",
+            source_text="source",
+        )
+        client.app.state.cache._put_many_sync(
+            (CacheWrite(legacy_collision, "舊碰撞譯文"),)
+        )
+        client.put(
+            "/v1/providers/openai/credential",
+            json={"apiKey": "openai-secret"},
+            headers=headers,
+        )
+        local = client.post(
+            "/v1/translate",
+            json={
+                **request,
+                "provider": "local_server",
+                "model": "openai:gpt-5.6-luna",
+            },
+            headers=headers,
+        )
+        cloud = client.post(
+            "/v1/translate",
+            json={
+                **request,
+                "provider": "openai",
+                "model": "gpt-5.6-luna",
+            },
+            headers=headers,
+        )
+
+    assert local.json()["translations"] == [
+        {"id": "p-1", "text": "本機譯文", "cached": False}
+    ]
+    assert cloud.json()["translations"] == [
+        {"id": "p-1", "text": "雲端譯文", "cached": False}
+    ]
+    assert local.json()["cacheNamespace"] != cloud.json()["cacheNamespace"]
+    assert len(local_requests) == 1
+    assert len(cloud_requests) == 1

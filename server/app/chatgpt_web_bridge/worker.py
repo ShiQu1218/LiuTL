@@ -92,6 +92,12 @@ class ChatGPTWebBridgeWorker:
                                     "The bridge request was cancelled",
                                 )
                             yield text
+                    if cancel_event.is_set():
+                        raise BridgeWorkerError(
+                            499,
+                            "request_cancelled",
+                            "The bridge request was cancelled",
+                        )
                     completed = True
                 except TimeoutError as exc:
                     raise BridgeWorkerError(
@@ -101,8 +107,10 @@ class ChatGPTWebBridgeWorker:
                     ) from exc
                 finally:
                     if not completed:
+                        cancellation_already_requested = cancel_event.is_set()
                         cancel_event.set()
-                        await self._automation.stop()
+                        if not cancellation_already_requested:
+                            await self._automation.stop()
                     self._active_request_id = None
         finally:
             self._requests.pop(request_id, None)

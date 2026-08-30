@@ -129,6 +129,7 @@ def test_manager_adds_proxy_from_external_environment_file(
                 "APP_PORT=8788",
                 "VPN_PROXY_DOMAIN=translator.example.test",
                 "VPN_PROXY_BIND_HOST=10.42.0.6",
+                f"API_BEARER_TOKEN={'x' * 32}",
                 "VPN_PROXY_DNS_RESOLVERS=9.9.9.9,149.112.112.112",
                 f"VPN_PROXY_CADDY_EXECUTABLE={caddy}",
                 f"VPN_PROXY_CADDYFILE={tmp_path / 'caddy' / 'Caddyfile'}",
@@ -143,6 +144,7 @@ def test_manager_adds_proxy_from_external_environment_file(
         "VPN_PROXY_CADDY_EXECUTABLE",
         "VPN_PROXY_CADDYFILE",
         "APP_PORT",
+        "API_BEARER_TOKEN",
     ):
         monkeypatch.delenv(name, raising=False)
 
@@ -169,9 +171,43 @@ def test_proxy_configuration_rejects_non_ipv4_dns_resolver(tmp_path: Path) -> No
     (tmp_path / ".env").write_text(
         "VPN_PROXY_DOMAIN=translator.example.test\n"
         "VPN_PROXY_BIND_HOST=10.42.0.6\n"
+        f"API_BEARER_TOKEN={'x' * 32}\n"
         "VPN_PROXY_DNS_RESOLVERS=dns.example.test\n",
         encoding="utf-8",
     )
 
     with pytest.raises(ProxyConfigurationError, match="IPv4"):
+        CaddyProxyConfiguration.from_server_dir(tmp_path)
+
+
+def test_proxy_configuration_requires_a_gateway_token(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    (tmp_path / ".env").write_text(
+        "VPN_PROXY_DOMAIN=translator.example.test\n"
+        "VPN_PROXY_BIND_HOST=10.42.0.6\n",
+        encoding="utf-8",
+    )
+    for name in ("VPN_PROXY_DOMAIN", "VPN_PROXY_BIND_HOST", "API_BEARER_TOKEN"):
+        monkeypatch.delenv(name, raising=False)
+
+    with pytest.raises(ProxyConfigurationError, match="API_BEARER_TOKEN"):
+        CaddyProxyConfiguration.from_server_dir(tmp_path)
+
+
+def test_proxy_configuration_rejects_a_wildcard_bind(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    (tmp_path / ".env").write_text(
+        "VPN_PROXY_DOMAIN=translator.example.test\n"
+        "VPN_PROXY_BIND_HOST=0.0.0.0\n"
+        f"API_BEARER_TOKEN={'x' * 32}\n",
+        encoding="utf-8",
+    )
+    for name in ("VPN_PROXY_DOMAIN", "VPN_PROXY_BIND_HOST", "API_BEARER_TOKEN"):
+        monkeypatch.delenv(name, raising=False)
+
+    with pytest.raises(ProxyConfigurationError, match="特定"):
         CaddyProxyConfiguration.from_server_dir(tmp_path)

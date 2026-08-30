@@ -109,6 +109,19 @@ def test_bridge_rejects_an_unsupported_browser_channel(tmp_path: Path) -> None:
         settings.validate()
 
 
+@pytest.mark.parametrize(
+    "name",
+    (
+        "CHATGPT_WEB_NAVIGATION_TIMEOUT_SECONDS",
+        "CHATGPT_WEB_COMPLETION_SETTLE_SECONDS",
+    ),
+)
+@pytest.mark.parametrize("value", ("nan", "inf"))
+def test_bridge_rejects_non_finite_timeout_settings(name: str, value: str) -> None:
+    with pytest.raises(ValueError, match=name):
+        BridgeSettings.from_environment({name: value})
+
+
 def test_bridge_rejects_a_non_loopback_listener(tmp_path: Path) -> None:
     settings = BridgeSettings(
         host="0.0.0.0",
@@ -227,9 +240,11 @@ def test_worker_cancel_stops_an_active_browser_turn() -> None:
         task = asyncio.create_task(consume())
         await asyncio.wait_for(started.wait(), timeout=1)
         assert await worker.cancel("request-1") is True
-        await task
+        with pytest.raises(BridgeWorkerError) as raised:
+            await task
 
-        assert automation.stop_count >= 1
+        assert raised.value.code == "request_cancelled"
+        assert automation.stop_count == 1
 
     asyncio.run(scenario())
 

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import os
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -93,10 +94,20 @@ class BridgeSettings:
         if self.browser_channel not in SUPPORTED_BROWSER_CHANNELS:
             channels = ", ".join(sorted(SUPPORTED_BROWSER_CHANNELS))
             raise ValueError(f"CHATGPT_WEB_BROWSER_CHANNEL must be one of: {channels}")
-        if self.navigation_timeout_seconds <= 0:
-            raise ValueError("CHATGPT_WEB_NAVIGATION_TIMEOUT_SECONDS must be positive")
-        if self.completion_settle_seconds <= 0:
-            raise ValueError("CHATGPT_WEB_COMPLETION_SETTLE_SECONDS must be positive")
+        if (
+            not math.isfinite(self.navigation_timeout_seconds)
+            or self.navigation_timeout_seconds <= 0
+        ):
+            raise ValueError(
+                "CHATGPT_WEB_NAVIGATION_TIMEOUT_SECONDS must be a positive finite number"
+            )
+        if (
+            not math.isfinite(self.completion_settle_seconds)
+            or self.completion_settle_seconds <= 0
+        ):
+            raise ValueError(
+                "CHATGPT_WEB_COMPLETION_SETTLE_SECONDS must be a positive finite number"
+            )
 
     def prepare_profile_dir(self, *, cwd: Path | None = None) -> Path:
         profile = self.profile_dir.expanduser().resolve()

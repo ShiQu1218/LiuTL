@@ -160,8 +160,8 @@ class TranslateRequestGuard:
 
 def _requires_gateway_guard(method: str, path: str) -> bool:
     return (method == "POST" and path == "/v1/translate") or path.startswith(
-        "/v1/providers/"
-    ) or path.startswith("/v1/contexts/")
+        ("/v1/providers/", "/v1/contexts/")
+    )
 
 
 def _has_valid_bearer_token(
@@ -205,6 +205,12 @@ async def _send_guard_error(
 
 bearer_scheme = HTTPBearer(auto_error=False)
 
+_PROVIDER_CACHE_IDENTITY_PREFIX = "provider:v1:"
+_RESERVED_LOCAL_MODEL_PREFIXES = (
+    _PROVIDER_CACHE_IDENTITY_PREFIX,
+    *(f"{provider.value}:" for provider in TranslationProvider),
+)
+
 
 async def require_api_token(
     request: Request,
@@ -242,6 +248,16 @@ async def require_cloud_gateway_token(
         raise APIError(401, "unauthorized", "A valid bearer token is required")
 
 
+def _cache_model_identity(provider: TranslationProvider, model: str) -> str:
+    """Return an injective, versioned provider/model cache identity."""
+
+    if provider is TranslationProvider.LOCAL_SERVER and not model.startswith(
+        _RESERVED_LOCAL_MODEL_PREFIXES
+    ):
+        return model
+    return f"{_PROVIDER_CACHE_IDENTITY_PREFIX}{provider.value}:{model}"
+
+
 def create_app(
     settings: Settings | None = None,
     *,
@@ -251,7 +267,10 @@ def create_app(
 ) -> FastAPI:
     runtime_settings = settings or Settings()
     cache_namespace = build_cache_namespace(
-        runtime_settings.translation_model,
+        _cache_model_identity(
+            TranslationProvider.LOCAL_SERVER,
+            runtime_settings.translation_model,
+        ),
         runtime_settings.prompt_version,
     )
     cache = TranslationCache(runtime_settings.sqlite_path)
@@ -427,21 +446,28 @@ def create_app(
                 )
             )
             default_model = runtime_settings.translation_model
-            cache_models = selectable_models
+            cache_models = [
+                _cache_model_identity(TranslationProvider.LOCAL_SERVER, model)
+                for model in selectable_models
+            ]
         elif provider is TranslationProvider.CHATGPT_WEB:
             await require_cloud_gateway_token(request, credentials)
             selectable_models = (
                 await request.app.state.chatgpt_web_provider.list_models()
             )
             default_model = CHATGPT_WEB_MODEL
-            cache_models = [f"{provider.value}:{model}" for model in selectable_models]
+            cache_models = [
+                _cache_model_identity(provider, model) for model in selectable_models
+            ]
         else:
             await require_cloud_gateway_token(request, credentials)
             selectable_models = await request.app.state.cloud_providers.list_models(
                 provider
             )
             default_model = cloud_default_model(provider)
-            cache_models = [f"{provider.value}:{model}" for model in selectable_models]
+            cache_models = [
+                _cache_model_identity(provider, model) for model in selectable_models
+            ]
 
         return ModelsResponse(
             defaultModel=default_model,
@@ -615,11 +641,7 @@ def create_app(
                 "chatgpt_web_model_unsupported",
                 "The selected ChatGPT Web model is not supported",
             )
-        cache_model = (
-            selected_model
-            if provider is TranslationProvider.LOCAL_SERVER
-            else f"{provider.value}:{selected_model}"
-        )
+        cache_model = _cache_model_identity(provider, selected_model)
         request_context = payload.context
         if payload.cache_mode is TranslationCacheMode.EPHEMERAL and request_context:
             request_context = request_context.model_copy(

@@ -63,8 +63,8 @@ if not exist ".env" (
     copy /y ".env.example" ".env" >nul
     if errorlevel 1 goto :failed_popd
     echo Created server\.env from the safe loopback default.
-    echo For phone access, edit server\.env: set API_BEARER_TOKEN and set APP_HOST
-    echo to this computer's WireGuard/private LAN IP, not the PiVPN gateway IP.
+    echo For phone access, keep APP_HOST=127.0.0.1, set API_BEARER_TOKEN,
+    echo and configure the VPN HTTPS Proxy values in server\.env.
 )
 
 if "%CHECK_ONLY%"=="1" (

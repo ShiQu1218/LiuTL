@@ -2,9 +2,9 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
-from collections.abc import Mapping
-from typing import Any, Iterable, Iterator
+from typing import Any
 
 import httpx
 
@@ -287,8 +287,8 @@ def parse_translation_result(
     """Extract translations and optional terminology from JSON model output."""
 
     cleaned = re.sub(r"<think>.*?</think>", "", content, flags=re.DOTALL).strip()
-    candidates = [cleaned]
-    candidates.extend(
+    json_candidates = [cleaned]
+    json_candidates.extend(
         match.group(1).strip()
         for match in re.finditer(
             r"```(?:json)?\s*(.*?)```", cleaned, flags=re.IGNORECASE | re.DOTALL
@@ -297,7 +297,7 @@ def parse_translation_result(
 
     decoder = json.JSONDecoder()
     parsed_values: list[Any] = []
-    for candidate in candidates:
+    for candidate in json_candidates:
         try:
             parsed_values.append(json.loads(candidate))
         except json.JSONDecodeError:
@@ -312,7 +312,7 @@ def parse_translation_result(
         result = _normalise_translation_payload(value, collect_term_candidates)
         if result is None:
             continue
-        translations, candidates = result
+        translations, term_candidates = result
         if translations.keys() != expected_sources.keys():
             continue
         if any(
@@ -324,7 +324,7 @@ def parse_translation_result(
             translations={
                 segment_id: translations[segment_id] for segment_id in expected_sources
             },
-            term_candidates=tuple(candidates),
+            term_candidates=tuple(term_candidates),
         )
 
     raise LMStudioError(
@@ -347,9 +347,12 @@ def _normalise_translation_payload(
                 translations = _normalise_translation_values(value[key])
                 if translations is not None:
                     return translations, candidates
-        if value and all(isinstance(key, str) for key in value):
-            if all(isinstance(item, str) for item in value.values()):
-                return dict(value), candidates
+        if (
+            value
+            and all(isinstance(key, str) for key in value)
+            and all(isinstance(item, str) for item in value.values())
+        ):
+            return dict(value), candidates
         return None
 
     translations = _normalise_translation_values(value)
@@ -363,9 +366,12 @@ def _normalise_translation_values(value: Any) -> dict[str, str] | None:
         for key in ("translations", "items", "results", "data"):
             if key in value:
                 return _normalise_translation_values(value[key])
-        if value and all(isinstance(key, str) for key in value):
-            if all(isinstance(item, str) for item in value.values()):
-                return dict(value)
+        if (
+            value
+            and all(isinstance(key, str) for key in value)
+            and all(isinstance(item, str) for item in value.values())
+        ):
+            return dict(value)
         return None
 
     if not isinstance(value, list):

@@ -1,18 +1,23 @@
 from __future__ import annotations
 
 import json
-from typing import Any, Iterable
+from collections.abc import Iterable
+from typing import Any
 from urllib.parse import quote
 
 import httpx
 
 from .config import Settings
-from .credentials import CredentialStoreError, ProviderCredentialStore
+from .credentials import ProviderCredentialStore
 from .glossary import GlossaryTerm
-from .lm_studio import LMStudioError, SourceSegment, TranslationResult, parse_translation_result
+from .lm_studio import (
+    LMStudioError,
+    SourceSegment,
+    TranslationResult,
+    parse_translation_result,
+)
 from .models import TranslationContentType, TranslationProvider
 from .prompts import build_translation_system_prompt, translation_response_schema
-
 
 GEMINI_API_BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
 OPENAI_API_BASE_URL = "https://api.openai.com/v1"
@@ -121,9 +126,10 @@ def accepts_cloud_model(provider: TranslationProvider, model_id: str) -> bool:
         TranslationProvider.GROK: "grok-",
     }
     prefix = prefixes.get(provider)
-    return bool(prefix) and model.startswith(prefix) and not any(
-        term in model for term in excluded_terms[provider]
-    )
+    excluded = excluded_terms.get(provider)
+    if prefix is None or excluded is None:
+        return False
+    return model.startswith(prefix) and not any(term in model for term in excluded)
 
 
 class CloudProviderClient:
@@ -214,6 +220,12 @@ class CloudProviderClient:
             collect_term_candidates=collect_term_candidates,
         )
         api_key = await self._credential_for(provider, required=True)
+        if api_key is None:
+            raise CloudProviderError(
+                409,
+                "provider_credential_missing",
+                "No API credential has been stored for the selected cloud provider",
+            )
         prompt_input = json.dumps(
             {
                 "sourceLanguage": source_language,
@@ -289,10 +301,7 @@ class CloudProviderClient:
         *,
         required: bool,
     ) -> str | None:
-        try:
-            api_key = await self.credentials.load(provider)
-        except CredentialStoreError:
-            raise
+        api_key = await self.credentials.load(provider)
         if required and api_key is None:
             raise CloudProviderError(
                 409,
@@ -499,16 +508,27 @@ def _parse_openai_compatible_models(payload: Any) -> list[str]:
 
 
 def _extract_gemini_text(payload: Any) -> str:
-    try:
-        candidate = payload["candidates"][0]
-        finish_reason = candidate.get("finishReason")
-        parts = candidate["content"]["parts"]
-    except (KeyError, IndexError, TypeError) as exc:
+    candidates = payload.get("candidates") if isinstance(payload, dict) else None
+    if (
+        not isinstance(candidates, list)
+        or not candidates
+        or not isinstance(candidates[0], dict)
+    ):
         raise CloudProviderError(
             502,
             "invalid_cloud_provider_response",
             "Gemini did not return assistant content",
-        ) from exc
+        )
+    candidate = candidates[0]
+    content = candidate.get("content")
+    parts = content.get("parts") if isinstance(content, dict) else None
+    if not isinstance(parts, list):
+        raise CloudProviderError(
+            502,
+            "invalid_cloud_provider_response",
+            "Gemini did not return assistant content",
+        )
+    finish_reason = candidate.get("finishReason")
     if finish_reason not in (None, "STOP", "FINISH_REASON_UNSPECIFIED"):
         raise CloudProviderError(
             502,

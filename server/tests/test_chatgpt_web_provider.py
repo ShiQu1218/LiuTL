@@ -84,7 +84,10 @@ def test_chatgpt_web_translation_stream_is_proxied_and_cached(tmp_path: Path) ->
         first = client.post("/v1/translate", json=payload, headers=headers)
         second = client.post("/v1/translate", json=payload, headers=headers)
 
-    expected_namespace = build_cache_namespace("chatgpt_web:chatgpt-web", "1")
+    expected_namespace = build_cache_namespace(
+        "provider:v1:chatgpt_web:chatgpt-web",
+        "1",
+    )
     assert catalog.status_code == 200
     assert catalog.json()["defaultModel"] == "chatgpt-web"
     assert first.status_code == 200
