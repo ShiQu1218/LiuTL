@@ -24,6 +24,7 @@ from tkinter import (
 )
 
 from .processes import BackendProcessManager, ProcessState, ServiceKey
+from .proxy import ProxyConfigurationError
 
 STATE_LABELS = {
     ProcessState.STOPPED: "已停止",
@@ -52,6 +53,10 @@ class BackendControlWindow:
             ServiceKey.API: StringVar(value=STATE_LABELS[ProcessState.STOPPED]),
             ServiceKey.BRIDGE: StringVar(value=STATE_LABELS[ProcessState.STOPPED]),
         }
+        if ServiceKey.PROXY in self.manager.processes:
+            self._status_vars[ServiceKey.PROXY] = StringVar(
+                value=STATE_LABELS[ProcessState.STOPPED]
+            )
         self._status_labels: dict[ServiceKey, ttk.Label] = {}
         self._start_buttons: dict[ServiceKey, ttk.Button] = {}
         self._stop_buttons: dict[ServiceKey, ttk.Button] = {}
@@ -84,7 +89,7 @@ class BackendControlWindow:
         ).pack(anchor="w")
         ttk.Label(
             container,
-            text="從同一個視窗管理翻譯 API、ChatGPT Web Bridge 與登入狀態。",
+            text="從同一個視窗管理 VPN HTTPS Proxy、翻譯 API、ChatGPT Web Bridge 與登入狀態。",
             style="Hint.TLabel",
         ).pack(anchor="w", pady=(3, 16))
 
@@ -99,9 +104,17 @@ class BackendControlWindow:
             "翻譯 API",
             "手機 App、快取、Provider 與翻譯 pipeline",
         )
+        if ServiceKey.PROXY in self.manager.processes:
+            self._service_row(
+                services,
+                1,
+                ServiceKey.PROXY,
+                "VPN HTTPS Proxy",
+                "Caddy TLS、DuckDNS 憑證與 VPN-only API 入口",
+            )
         self._service_row(
             services,
-            1,
+            2 if ServiceKey.PROXY in self.manager.processes else 1,
             ServiceKey.BRIDGE,
             "ChatGPT Web Bridge",
             "本機瀏覽器 Session 與 ChatGPT Web 串流",
@@ -238,7 +251,7 @@ class BackendControlWindow:
             return
 
         busy = self._busy.get()
-        for key in (ServiceKey.API, ServiceKey.BRIDGE):
+        for key in self._status_vars:
             process = self.manager.processes[key]
             state = process.state
             label = STATE_LABELS[state]
@@ -301,7 +314,9 @@ class BackendControlWindow:
                 subprocess.Popen(["open", str(path)])
             else:
                 subprocess.Popen(["xdg-open", str(path)])
-            self._ui_logs.put(("控制台", "設定儲存後請重新啟動服務套用。"))
+            self._ui_logs.put(
+                ("控制台", "設定儲存後請關閉並重新開啟控制台，再啟動服務。")
+            )
         except OSError as error:
             messagebox.showerror("設定檔", str(error))
 
@@ -331,5 +346,10 @@ def main() -> None:
     server_dir = Path(__file__).resolve().parents[2]
     os.chdir(server_dir)
     root = Tk()
-    BackendControlWindow(root, server_dir)
+    try:
+        BackendControlWindow(root, server_dir)
+    except ProxyConfigurationError as error:
+        messagebox.showerror("VPN HTTPS Proxy 設定", str(error), parent=root)
+        root.destroy()
+        return
     root.mainloop()

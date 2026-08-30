@@ -8,12 +8,15 @@ from .processes import (
     ServiceKey,
     ServiceSpec,
 )
+from .proxy import CaddyProxyConfiguration, ProxyConfigurationError
 
 __all__ = [
     "BackendProcessManager",
+    "CaddyProxyConfiguration",
     "ManagedProcess",
     "ProcessConflictError",
     "ProcessState",
+    "ProxyConfigurationError",
     "ServiceKey",
     "ServiceSpec",
 ]

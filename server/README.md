@@ -36,6 +36,32 @@ WARNING: non-loopback HTTP listeners require a bearer token and must be placed b
 
 若要同時管理 API 與 ChatGPT Web Bridge，可雙擊專案根目錄的 `啟動後端控制台.bat`。控制台提供個別啟動／停止、全部啟動／停止、ChatGPT 登入、編輯 `.env` 與即時日誌；關閉控制台時會先停止由它啟動的服務。原本的指令列入口皆保留。
 
+若要讓 VPN 手機使用 HTTPS，控制台也能管理 Caddy proxy。將下列值放入 `server/.env`，並將 DuckDNS token 設為 Windows 使用者環境變數 `DUCKDNS_TOKEN`：
+
+```env
+APP_HOST=127.0.0.1
+VPN_PROXY_DOMAIN=<YOUR_DUCKDNS_HOSTNAME>
+VPN_PROXY_BIND_HOST=<WINDOWS_WIREGUARD_IP>
+VPN_PROXY_DNS_RESOLVERS=9.9.9.9 149.112.112.112
+```
+
+控制台會在 `%LOCALAPPDATA%\NovelTranslator\caddy\Caddyfile` 產生不含 token 的設定，讓 Caddy 在 WireGuard IP 的 `443` 提供 TLS，並轉送到 `127.0.0.1:8787`。`VPN_PROXY_DNS_RESOLVERS` 只在 Caddy 預設 DNS resolver 受 VPN 路由或防火牆影響時設定；請使用該 WireGuard 連線可查詢的 IPv4 DNS。Caddy 需使用含 `dns.providers.duckdns` 模組的 build；proxy 啟動前，確認 Windows 已連上該 WireGuard IP。修改上述 proxy 設定後，請關閉並重新開啟控制台，再啟動服務。
+
+VPN 手機使用的 DNS 必須將 `VPN_PROXY_DOMAIN` 解析到 `VPN_PROXY_BIND_HOST`；可在 PiVPN／WireGuard 的 DNS resolver 建立 split-DNS 覆寫。WireGuard 公開 endpoint 與 proxy 建議使用不同主機名稱，避免 VPN 重連時解析到私有位址。
+
+首次啟用 proxy 時，請以系統管理員身分開啟 PowerShell，建立只允許 VPN 子網存取 HTTPS 的 Windows 防火牆規則：
+
+```powershell
+New-NetFirewallRule `
+  -Name "NovelTranslator-VpnHttpsProxy" `
+  -DisplayName "Novel Translator VPN HTTPS Proxy" `
+  -Direction Inbound -Action Allow -Enabled True -Profile Any `
+  -Protocol TCP -LocalAddress "<WINDOWS_WIREGUARD_IP>" -LocalPort 443 `
+  -RemoteAddress "<WIREGUARD_SUBNET_CIDR>"
+```
+
+請先以實際 WireGuard 位址與子網替換角括號中的兩個值；此規則不會開放 LAN 或公網的 `443`。
+
 ### ChatGPT Web Browser Bridge
 
 Bridge 與後端需直接在同一台主機執行。它只監聽 `127.0.0.1:8765`，使用外部持久化 browser profile 保存登入狀態，並以 SSE 將累積回覆串流給 `ChatGPTWebProvider`。翻譯取消或逾時時，provider 會呼叫 cancel endpoint，worker 會停止目前 ChatGPT 回覆。Bridge 預設使用系統安裝的 Google Chrome channel；profile 與一般 Chrome 瀏覽資料分離。

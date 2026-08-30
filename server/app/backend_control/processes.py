@@ -5,15 +5,19 @@ import signal
 import subprocess
 import sys
 import threading
+from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
 from queue import Empty, Queue
 
+from .proxy import CaddyProxyConfiguration
+
 
 class ServiceKey(StrEnum):
     API = "api"
     BRIDGE = "bridge"
+    PROXY = "proxy"
     LOGIN = "login"
 
 
@@ -38,9 +42,16 @@ class ServiceSpec:
 class ManagedProcess:
     """Own one child process and expose non-blocking output/status inspection."""
 
-    def __init__(self, spec: ServiceSpec, cwd: Path) -> None:
+    def __init__(
+        self,
+        spec: ServiceSpec,
+        cwd: Path,
+        *,
+        environment: Mapping[str, str] | None = None,
+    ) -> None:
         self.spec = spec
         self.cwd = cwd
+        self._environment = dict(environment) if environment is not None else None
         self._process: subprocess.Popen[str] | None = None
         self._requested_stop = False
         self._logs: Queue[str] = Queue()
@@ -91,6 +102,7 @@ class ManagedProcess:
                 bufsize=1,
                 creationflags=creationflags,
                 start_new_session=os.name != "nt",
+                env=self._environment,
             )
             self._process = process
             self._logs.put(f"已啟動（PID {process.pid}）")
@@ -194,7 +206,7 @@ class BackendProcessManager:
         python_executable: str | None = None,
     ) -> None:
         executable = python_executable or sys.executable
-        specs = (
+        specs: list[ServiceSpec] = [
             ServiceSpec(
                 ServiceKey.API,
                 "翻譯 API",
@@ -230,11 +242,32 @@ class BackendProcessManager:
                     "login",
                 ),
             ),
-        )
+        ]
         self.server_dir = server_dir.resolve()
-        self.processes = {
-            spec.key: ManagedProcess(spec, self.server_dir) for spec in specs
-        }
+        self.proxy = CaddyProxyConfiguration.from_server_dir(self.server_dir)
+        self._proxy_environment: Mapping[str, str] | None = None
+        if self.proxy is not None:
+            self.proxy.require_executable()
+            self.proxy.prepare_caddyfile()
+            self._proxy_environment = self.proxy.environment()
+            specs.insert(
+                2,
+                ServiceSpec(
+                    ServiceKey.PROXY,
+                    "VPN HTTPS Proxy",
+                    self.proxy.command,
+                ),
+            )
+        self.processes = {}
+        for spec in specs:
+            environment = (
+                self._proxy_environment if spec.key is ServiceKey.PROXY else None
+            )
+            self.processes[spec.key] = ManagedProcess(
+                spec,
+                self.server_dir,
+                environment=environment,
+            )
 
     def start(self, key: ServiceKey) -> bool:
         if key is ServiceKey.BRIDGE and self.is_running(ServiceKey.LOGIN):
@@ -247,12 +280,20 @@ class BackendProcessManager:
         return self.processes[key].stop()
 
     def start_all(self) -> None:
+        if ServiceKey.PROXY in self.processes:
+            self.start(ServiceKey.PROXY)
         self.start(ServiceKey.BRIDGE)
         self.start(ServiceKey.API)
 
     def stop_all(self) -> None:
-        for key in (ServiceKey.API, ServiceKey.BRIDGE, ServiceKey.LOGIN):
-            self.stop(key)
+        for key in (
+            ServiceKey.API,
+            ServiceKey.BRIDGE,
+            ServiceKey.PROXY,
+            ServiceKey.LOGIN,
+        ):
+            if key in self.processes:
+                self.stop(key)
 
     def is_running(self, key: ServiceKey) -> bool:
         return self.processes[key].state is ProcessState.RUNNING

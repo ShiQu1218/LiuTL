@@ -9,9 +9,11 @@ import pytest
 
 from app.backend_control import (
     BackendProcessManager,
+    CaddyProxyConfiguration,
     ManagedProcess,
     ProcessConflictError,
     ProcessState,
+    ProxyConfigurationError,
     ServiceKey,
     ServiceSpec,
 )
@@ -84,3 +86,92 @@ def test_login_and_bridge_do_not_share_profile_concurrently(
 
     with pytest.raises(ProcessConflictError, match="先停止"):
         manager.start(ServiceKey.LOGIN)
+
+
+def test_proxy_configuration_writes_token_free_caddyfile(tmp_path: Path) -> None:
+    configuration = CaddyProxyConfiguration(
+        domain="translator.example.test",
+        bind_host="10.42.0.6",
+        upstream_port=8787,
+        caddy_executable=tmp_path / "caddy.exe",
+        caddyfile_path=tmp_path / "caddy" / "Caddyfile",
+        dns_resolvers=("9.9.9.9", "149.112.112.112"),
+    )
+
+    path = configuration.prepare_caddyfile()
+
+    assert path.read_text(encoding="utf-8") == (
+        "{\n"
+        "\tauto_https disable_redirects\n"
+        "}\n"
+        "\n"
+        "https://translator.example.test {\n"
+        "\tbind 10.42.0.6\n"
+        "\ttls {\n"
+        "\t\tdns duckdns {env.DUCKDNS_TOKEN}\n"
+        "\t\tresolvers 9.9.9.9 149.112.112.112\n"
+        "\t}\n"
+        "\treverse_proxy 127.0.0.1:8787\n"
+        "}\n"
+    )
+    assert "DuckDNS Token" not in path.read_text(encoding="utf-8")
+
+
+def test_manager_adds_proxy_from_external_environment_file(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    caddy = tmp_path / "caddy.exe"
+    caddy.touch()
+    (tmp_path / ".env").write_text(
+        "\n".join(
+            (
+                "APP_PORT=8788",
+                "VPN_PROXY_DOMAIN=translator.example.test",
+                "VPN_PROXY_BIND_HOST=10.42.0.6",
+                "VPN_PROXY_DNS_RESOLVERS=9.9.9.9,149.112.112.112",
+                f"VPN_PROXY_CADDY_EXECUTABLE={caddy}",
+                f"VPN_PROXY_CADDYFILE={tmp_path / 'caddy' / 'Caddyfile'}",
+            )
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("DUCKDNS_TOKEN", "test-token")
+    for name in (
+        "VPN_PROXY_DOMAIN",
+        "VPN_PROXY_BIND_HOST",
+        "VPN_PROXY_CADDY_EXECUTABLE",
+        "VPN_PROXY_CADDYFILE",
+        "APP_PORT",
+    ):
+        monkeypatch.delenv(name, raising=False)
+
+    manager = BackendProcessManager(tmp_path, python_executable="python-test")
+
+    assert manager.proxy is not None
+    assert manager.processes[ServiceKey.PROXY].spec.command == (
+        str(caddy),
+        "run",
+        "--config",
+        str(tmp_path / "caddy" / "Caddyfile"),
+        "--adapter",
+        "caddyfile",
+    )
+    assert "test-token" not in (tmp_path / "caddy" / "Caddyfile").read_text(
+        encoding="utf-8"
+    )
+    assert "resolvers 9.9.9.9 149.112.112.112" in (
+        tmp_path / "caddy" / "Caddyfile"
+    ).read_text(encoding="utf-8")
+
+
+def test_proxy_configuration_rejects_non_ipv4_dns_resolver(tmp_path: Path) -> None:
+    (tmp_path / ".env").write_text(
+        "VPN_PROXY_DOMAIN=translator.example.test\n"
+        "VPN_PROXY_BIND_HOST=10.42.0.6\n"
+        "VPN_PROXY_DNS_RESOLVERS=dns.example.test\n",
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ProxyConfigurationError, match="IPv4"):
+        CaddyProxyConfiguration.from_server_dir(tmp_path)
