@@ -377,6 +377,25 @@ def _translation_schema(*, collect_term_candidates: bool = False) -> dict[str, A
     )
 
 
+def _gemini_response_schema(*, collect_term_candidates: bool = False) -> dict[str, Any]:
+    """Return the translation schema in Gemini's supported JSON Schema subset."""
+
+    def remove_unsupported_keywords(value: Any) -> Any:
+        if isinstance(value, dict):
+            return {
+                key: remove_unsupported_keywords(item)
+                for key, item in value.items()
+                if key != "additionalProperties"
+            }
+        if isinstance(value, list):
+            return [remove_unsupported_keywords(item) for item in value]
+        return value
+
+    return remove_unsupported_keywords(
+        _translation_schema(collect_term_candidates=collect_term_candidates)
+    )
+
+
 def _gemini_request_body(
     prompt_input: str,
     *,
@@ -390,7 +409,7 @@ def _gemini_request_body(
         ],
         "generationConfig": {
             "responseMimeType": "application/json",
-            "responseSchema": _translation_schema(
+            "responseSchema": _gemini_response_schema(
                 collect_term_candidates=collect_term_candidates,
             ),
         },

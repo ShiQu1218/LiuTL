@@ -10,6 +10,7 @@ from cryptography.fernet import Fernet
 from fastapi.testclient import TestClient
 
 from app.cache import build_cache_namespace
+from app.cloud_providers import _gemini_request_body
 from app.config import Settings
 from app.main import create_app
 
@@ -24,6 +25,16 @@ def make_settings(tmp_path: Path, **overrides: Any) -> Settings:
     }
     values.update(overrides)
     return Settings(_env_file=None, **values)
+
+
+def test_gemini_response_schema_omits_unsupported_additional_properties() -> None:
+    body = _gemini_request_body("{}")
+    schema = body["generationConfig"]["responseSchema"]
+
+    serialized_schema = json.dumps(schema)
+
+    assert "additionalProperties" not in serialized_schema
+    assert schema["properties"]["translations"]["items"]["required"] == ["id", "text"]
 
 
 def test_cloud_credential_requires_gateway_token_and_is_encrypted_at_rest(
