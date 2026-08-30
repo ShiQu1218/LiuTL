@@ -91,6 +91,15 @@ data class PageSnapshot(
     val paragraphs: List<PageParagraph>,
 ) {
     val chapterKey: String = chapterKeyFor(pageUrl)
+
+    /** Paragraph hashes are shared by cache restore, candidate selection, and writes. */
+    internal val sourceHashesByParagraphId: Map<String, String> by lazy {
+        buildMap(paragraphs.size) {
+            paragraphs.forEach { paragraph ->
+                put(paragraph.id, sha256(paragraph.text))
+            }
+        }
+    }
 }
 
 data class RenderedTranslation(
@@ -293,9 +302,19 @@ private fun novelSourceIdentityFor(sourceUrl: String?): String {
     return origin + workPath
 }
 
-fun sha256(value: String): String = MessageDigest.getInstance("SHA-256")
-    .digest(value.toByteArray(Charsets.UTF_8))
-    .joinToString("") { byte -> "%02x".format(byte) }
+fun sha256(value: String): String {
+    val digest = MessageDigest.getInstance("SHA-256")
+        .digest(value.toByteArray(Charsets.UTF_8))
+    val encoded = CharArray(digest.size * 2)
+    digest.forEachIndexed { index, byte ->
+        val unsigned = byte.toInt() and 0xff
+        encoded[index * 2] = HEX_DIGITS[unsigned ushr 4]
+        encoded[index * 2 + 1] = HEX_DIGITS[unsigned and 0x0f]
+    }
+    return String(encoded)
+}
+
+private const val HEX_DIGITS = "0123456789abcdef"
 
 object ParagraphPrioritizer {
     fun select(
@@ -304,12 +323,23 @@ object ParagraphPrioritizer {
     ): List<PageParagraph> {
         if (paragraphs.isEmpty()) return emptyList()
 
-        val ordered = paragraphs.sortedBy(PageParagraph::index)
+        var alreadyOrdered = true
+        for (index in 1 until paragraphs.size) {
+            if (paragraphs[index - 1].index > paragraphs[index].index) {
+                alreadyOrdered = false
+                break
+            }
+        }
+        val ordered = if (alreadyOrdered) {
+            paragraphs
+        } else {
+            paragraphs.sortedBy(PageParagraph::index)
+        }
         val visible = ordered.filter(PageParagraph::isVisible)
         if (visible.isEmpty()) return ordered.take(prefetchCount.coerceAtLeast(1))
 
         val visibleIds = visible.mapTo(mutableSetOf(), PageParagraph::id)
-        val lastVisibleIndex = visible.maxOf(PageParagraph::index)
+        val lastVisibleIndex = visible.last().index
         val prefetched = ordered
             .asSequence()
             .filter { it.index > lastVisibleIndex }

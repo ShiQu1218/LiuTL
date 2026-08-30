@@ -32,9 +32,16 @@ class TranslationEngine(
         if (options.cacheMode == TranslationCacheMode.EPHEMERAL) {
             return TranslationRunResult(0, 0, 0)
         }
-        val cached = matchingCache(snapshot, baseUrl, apiToken, options)
+        val sourceHashesById = snapshot.sourceHashesByParagraphId
+        val cached = matchingCache(
+            snapshot,
+            baseUrl,
+            apiToken,
+            options,
+            sourceHashesById.values,
+        )
         val rendered = snapshot.paragraphs.mapNotNull { paragraph ->
-            cached[sha256(paragraph.text)]?.let { entry ->
+            cached[sourceHashesById.getValue(paragraph.id)]?.let { entry ->
                 RenderedTranslation(paragraph.id, entry.translatedText)
             }
         }
@@ -86,6 +93,7 @@ class TranslationEngine(
         options: TranslationOptions,
         onProgress: (completed: Int, total: Int) -> Unit,
     ): TranslationRunResult {
+        val sourceHashesById = snapshot.sourceHashesByParagraphId
         val requestContext = translationRequestContextFor(snapshot, options)
         val scope = if (options.cacheMode == TranslationCacheMode.PERSISTENT) {
             resolveCacheScope(
@@ -98,14 +106,14 @@ class TranslationEngine(
             null
         }
         val cacheByKey: MutableMap<String, String> = if (scope != null) {
-            matchingCache(snapshot, scope)
+            matchingCache(snapshot, scope, sourceHashesById.values)
                 .mapValues { (_, entry) -> entry.translatedText }
                 .toMutableMap()
         } else {
             ephemeralCacheFor(ephemeralCacheKey(snapshot, baseUrl, options, requestContext))
         }
         val restored = snapshot.paragraphs.mapNotNull { paragraph ->
-            cacheByKey[sha256(paragraph.text)]?.let { translatedText ->
+            cacheByKey[sourceHashesById.getValue(paragraph.id)]?.let { translatedText ->
                 RenderedTranslation(paragraph.id, translatedText)
             }
         }
@@ -120,7 +128,9 @@ class TranslationEngine(
 
         val candidates = ParagraphPrioritizer
             .select(snapshot.paragraphs, prefetchCount)
-            .filterNot { paragraph -> sha256(paragraph.text) in cacheByKey }
+            .filterNot { paragraph ->
+                sourceHashesById.getValue(paragraph.id) in cacheByKey
+            }
         if (candidates.isEmpty()) {
             return TranslationRunResult(restored.size, 0, 0)
         }
@@ -166,16 +176,17 @@ class TranslationEngine(
                 throw TranslationApiException("翻譯伺服器回傳目前批次不存在的段落 ID")
             }
             val cacheEntries = scope?.let { cacheScope ->
+                val updatedAtEpochMillis = clock()
                 response.translations.map { translated ->
                     val source = sourcesById.getValue(translated.id)
                     CachedTranslationEntity(
                         serverBaseKey = cacheScope.serverBaseKey,
                         serverNamespace = response.cacheNamespace,
                         chapterKey = snapshot.chapterKey,
-                        sourceHash = sha256(source.text),
+                        sourceHash = sourceHashesById.getValue(source.id),
                         targetLanguage = cacheScope.languageCacheKey,
                         translatedText = translated.text,
-                        updatedAtEpochMillis = clock(),
+                        updatedAtEpochMillis = updatedAtEpochMillis,
                     )
                 }
             }.orEmpty()
@@ -193,7 +204,7 @@ class TranslationEngine(
             } else if (scope == null) {
                 response.translations.forEach { translated ->
                     val source = sourcesById.getValue(translated.id)
-                    cacheByKey[sha256(source.text)] = translated.text
+                    cacheByKey[sourceHashesById.getValue(source.id)] = translated.text
                 }
             }
             if (!applied) {
@@ -249,6 +260,7 @@ class TranslationEngine(
         baseUrl: String,
         apiToken: String,
         options: TranslationOptions,
+        currentSourceHashes: Collection<String>,
     ): Map<String, CachedTranslationEntity> = matchingCache(
         snapshot,
         resolveCacheScope(
@@ -257,15 +269,16 @@ class TranslationEngine(
             options,
             contextStateKeyFor(snapshot, translationRequestContextFor(snapshot, options)),
         ),
+        currentSourceHashes,
     )
 
     private suspend fun matchingCache(
         snapshot: PageSnapshot,
         scope: CacheScope,
+        currentSourceHashes: Collection<String>,
     ): Map<String, CachedTranslationEntity> {
         val namespace = scope.namespace ?: return emptyMap()
-        val currentSourceHashes = snapshot.paragraphs
-            .mapTo(mutableSetOf()) { paragraph -> sha256(paragraph.text) }
+        val currentSourceHashSet = currentSourceHashes.toHashSet()
         return cache.loadChapter(
             scope.serverBaseKey,
             namespace,
@@ -273,7 +286,7 @@ class TranslationEngine(
             scope.languageCacheKey,
         )
             .asSequence()
-            .filter { it.sourceHash in currentSourceHashes }
+            .filter { it.sourceHash in currentSourceHashSet }
             .associateBy(CachedTranslationEntity::sourceHash)
     }
 

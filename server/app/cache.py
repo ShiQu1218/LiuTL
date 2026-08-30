@@ -4,10 +4,9 @@ import asyncio
 import hashlib
 import json
 import sqlite3
-from dataclasses import dataclass
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Iterable, Sequence
-
 
 CACHE_SCHEMA_VERSION = 2
 CACHE_NAMESPACE_VERSION = 2
@@ -51,9 +50,13 @@ class CacheIdentity:
     source_text: str
     translation_context_key: str = ""
     glossary_version: int = 0
+    _key: str = field(init=False, repr=False, compare=False)
 
-    @property
-    def key(self) -> str:
+    def __post_init__(self) -> None:
+        # This identity is immutable and the translation hot path reads its key
+        # several times (lookup, de-duplication, write, and response assembly).
+        # Build the JSON and SHA-256 digest once instead of repeating both for
+        # every access.
         identity: dict[str, object] = {
             "version": CACHE_SCHEMA_VERSION,
             "chapterKey": self.chapter_key,
@@ -72,7 +75,15 @@ class CacheIdentity:
             sort_keys=True,
             separators=(",", ":"),
         )
-        return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+        object.__setattr__(
+            self,
+            "_key",
+            hashlib.sha256(canonical.encode("utf-8")).hexdigest(),
+        )
+
+    @property
+    def key(self) -> str:
+        return self._key
 
 
 @dataclass(frozen=True, slots=True)

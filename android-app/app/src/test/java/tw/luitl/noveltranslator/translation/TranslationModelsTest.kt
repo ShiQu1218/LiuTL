@@ -2,6 +2,7 @@ package tw.luitl.noveltranslator.translation
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertSame
 import org.junit.Test
 
 class TranslationModelsTest {
@@ -36,6 +37,33 @@ class TranslationModelsTest {
 
         assertEquals(first, same)
         assertNotEquals(first, other)
+    }
+
+    @Test
+    fun `sha256 encoder matches the standard vector`() {
+        assertEquals(
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+            sha256("abc"),
+        )
+    }
+
+    @Test
+    fun `snapshot memoizes paragraph hashes for cache hot paths`() {
+        val snapshot = PageSnapshot(
+            generation = 1,
+            pageUrl = "https://novel.example/chapter/1",
+            title = "Chapter 1",
+            paragraphs = listOf(
+                PageParagraph("p1", "first", 0, isVisible = true),
+                PageParagraph("p2", "second", 1, isVisible = false),
+            ),
+        )
+
+        val firstAccess = snapshot.sourceHashesByParagraphId
+
+        assertSame(firstAccess, snapshot.sourceHashesByParagraphId)
+        assertEquals(sha256("first"), firstAccess.getValue("p1"))
+        assertEquals(sha256("second"), firstAccess.getValue("p2"))
     }
 
     @Test
@@ -185,6 +213,20 @@ class TranslationModelsTest {
         val selected = ParagraphPrioritizer.select(paragraphs, prefetchCount = 2)
 
         assertEquals(listOf("p2", "p3", "p4", "p5"), selected.map { it.id })
+    }
+
+    @Test
+    fun `paragraph prioritizer preserves index order for unsorted input`() {
+        val paragraphs = listOf(
+            PageParagraph("p4", "text 4", 4, isVisible = false),
+            PageParagraph("p2", "text 2", 2, isVisible = true),
+            PageParagraph("p3", "text 3", 3, isVisible = false),
+            PageParagraph("p1", "text 1", 1, isVisible = true),
+        )
+
+        val selected = ParagraphPrioritizer.select(paragraphs, prefetchCount = 2)
+
+        assertEquals(listOf("p1", "p2", "p3", "p4"), selected.map { it.id })
     }
 
     @Test
