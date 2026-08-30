@@ -1,4 +1,4 @@
-# 宇城翻譯 Android App
+# 翻譯劉覽器 Android App
 
 原生 Kotlin／Jetpack Compose 小說瀏覽器，內嵌受限 WebView，可使用 VPN 後方的本地翻譯伺服器；Gemini、OpenAI GPT、xAI Grok 也由該伺服器代理。畫面採 Safari 風格的內容優先配置：山景起始頁、底部圓角網址列、網址列旁「文/A」翻譯鍵，以及上一頁、下一頁、書籤與全螢幕分頁總覽。主畫面不放常駐顯示模式列；原文／雙語／譯文位於長按「文/A」開啟的翻譯設定。
 
@@ -21,7 +21,7 @@ Debug APK 位於 `app/build/outputs/apk/debug/app-debug.apk`。
 ## 使用方式
 
 1. 使用任何翻譯方式前，先在 Android 系統完成翻譯伺服器可達的 WireGuard／HTTPS 連線；PiVPN 端點是 `luis1218.duckdns.org:51820`。
-2. 開啟「宇城翻譯」。在底部網址列輸入完整網址、網域或搜尋文字，再按鍵盤的前往動作：
+2. 開啟「翻譯劉覽器」。在底部網址列輸入完整網址、網域或搜尋文字，再按鍵盤的前往動作：
    - `https://...` 或 `http://...` 會直接開啟；
    - 看似網域的輸入會自動補上 `https://`；
    - 其他文字會送到 Google 搜尋。

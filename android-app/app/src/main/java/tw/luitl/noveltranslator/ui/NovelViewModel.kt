@@ -1254,7 +1254,7 @@ class NovelViewModel(
     }
 
     private fun showError(error: Throwable) {
-        Log.e(LOG_TAG, "宇城翻譯操作失敗", error)
+        Log.e(LOG_TAG, "翻譯劉覽器操作失敗", error)
         _uiState.update {
             it.copy(
                 isTranslating = false,

@@ -158,7 +158,7 @@ Windows 防火牆應只允許 TLS 反向代理 listener 的 VPN 來源；不要�
 
 ```powershell
 New-NetFirewallRule `
-  -DisplayName "宇城翻譯 TLS proxy from PiVPN" `
+  -DisplayName "翻譯劉覽器 TLS proxy from PiVPN" `
   -Direction Inbound -Action Allow -Protocol TCP `
   -LocalPort 443 -RemoteAddress <PIVPN_SOURCE>
 

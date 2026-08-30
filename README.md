@@ -1,6 +1,6 @@
-# 宇城翻譯
+# 翻譯劉覽器
 
-「宇城翻譯」是以原生 Kotlin／Jetpack Compose 製作的 Android 小說瀏覽器，翻譯可由 VPN 後方的本地 LLM、同一台翻譯伺服器代理的 Gemini／OpenAI GPT／xAI Grok API，或本機已登入的 ChatGPT Web Browser Bridge 完成。App 採 Safari 風格的內容優先版面，提供底部網址列、上一頁／下一頁、WebView Cookie 登入、分頁、書籤，以及原文／雙語／譯文三種顯示模式。進入章節後點按網址列旁的「文/A」，會先翻譯目前 viewport，再預取下方有限段落；已翻譯內容會在手機與伺服器快取，之後開啟相同內容可直接重用。主畫面不放常駐顯示模式列。
+「翻譯劉覽器」是以原生 Kotlin／Jetpack Compose 製作的 Android 小說瀏覽器，翻譯可由 VPN 後方的本地 LLM、同一台翻譯伺服器代理的 Gemini／OpenAI GPT／xAI Grok API，或本機已登入的 ChatGPT Web Browser Bridge 完成。App 採 Safari 風格的內容優先版面，提供底部網址列、上一頁／下一頁、WebView Cookie 登入、分頁、書籤，以及原文／雙語／譯文三種顯示模式。進入章節後點按網址列旁的「文/A」，會先翻譯目前 viewport，再預取下方有限段落；已翻譯內容會在手機與伺服器快取，之後開啟相同內容可直接重用。主畫面不放常駐顯示模式列。
 
 本機模式預設模型是 `qwen3.5-9b`，預設來源語言為自動偵測、目標語言為台灣繁體中文；長按「文/A」可選擇本機伺服器、Gemini API、OpenAI GPT API、xAI Grok API 或 ChatGPT Web，並調整模型、語言與原文／雙語／譯文顯示模式。API Provider 的金鑰交由翻譯伺服器加密保存；ChatGPT Web 則使用伺服器主機外部的持久化 browser profile。
 
@@ -29,7 +29,7 @@
 
 ```mermaid
 flowchart LR
-    A["宇城翻譯 Android App<br/>瀏覽器 UI、WebView、DataStore、Room 快取"]
+    A["翻譯劉覽器 Android App<br/>瀏覽器 UI、WebView、DataStore、Room 快取"]
     W["WireGuard / PiVPN<br/>luis1218.duckdns.org:51820 UDP"]
     R["TLS 反向代理<br/>HTTPS"]
     S["翻譯 API<br/>loopback :8787"]
@@ -55,7 +55,7 @@ flowchart LR
 
 | 目錄 | 用途 |
 | --- | --- |
-| `android-app/` | 宇城翻譯 Android App（minSdk 26，target/compileSdk 35） |
+| `android-app/` | 翻譯劉覽器 Android App（minSdk 26，target/compileSdk 35） |
 | `server/` | 可在 Windows 或 macOS 執行的本地翻譯 API |
 | `docs/` | 網路、部署、維運及驗收文件 |
 | `docker-compose.yml` | 跨平台容器啟動方式（選用 Docker 時） |
