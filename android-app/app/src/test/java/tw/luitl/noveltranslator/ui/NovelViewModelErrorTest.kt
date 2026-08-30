@@ -3,6 +3,7 @@ package tw.luitl.noveltranslator.ui
 import org.junit.Assert.assertEquals
 import org.junit.Test
 import tw.luitl.noveltranslator.settings.AppSettings
+import tw.luitl.noveltranslator.translation.TranslationCacheMode
 
 class NovelViewModelErrorTest {
     @Test
@@ -27,6 +28,17 @@ class NovelViewModelErrorTest {
             AppSettings(novelTerminologyMemoryEnabled = false),
         )
 
+        assertEquals(false, options.novelTerminologyMemoryEnabled)
+    }
+
+    @Test
+    fun `ephemeral translation options disable terminology memory`() {
+        val options = translationOptionsFor(
+            settings = AppSettings(novelTerminologyMemoryEnabled = true),
+            cacheMode = TranslationCacheMode.EPHEMERAL,
+        )
+
+        assertEquals(TranslationCacheMode.EPHEMERAL, options.cacheMode)
         assertEquals(false, options.novelTerminologyMemoryEnabled)
     }
 }

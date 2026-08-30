@@ -28,6 +28,7 @@ import tw.luitl.noveltranslator.settings.AppSettings
 import tw.luitl.noveltranslator.settings.DEFAULT_SERVER_BASE_URL
 import tw.luitl.noveltranslator.settings.SettingsRepository
 import tw.luitl.noveltranslator.settings.TranslationDisplayPreference
+import tw.luitl.noveltranslator.translation.TranslationCacheMode
 import tw.luitl.noveltranslator.translation.TranslationEngine
 import tw.luitl.noveltranslator.translation.TranslationOptions
 import tw.luitl.noveltranslator.translation.TranslationProvider
@@ -39,12 +40,17 @@ import java.util.UUID
 typealias TranslationDisplayMode =
     tw.luitl.noveltranslator.translation.TranslationDisplayMode
 
-internal fun translationOptionsFor(settings: AppSettings): TranslationOptions = TranslationOptions(
+internal fun translationOptionsFor(
+    settings: AppSettings,
+    cacheMode: TranslationCacheMode = TranslationCacheMode.PERSISTENT,
+): TranslationOptions = TranslationOptions(
     provider = settings.translationProvider,
     model = settings.translationModel,
     sourceLanguage = settings.sourceLanguage,
     targetLanguage = settings.targetLanguage,
-    novelTerminologyMemoryEnabled = settings.novelTerminologyMemoryEnabled,
+    novelTerminologyMemoryEnabled =
+        settings.novelTerminologyMemoryEnabled && cacheMode == TranslationCacheMode.PERSISTENT,
+    cacheMode = cacheMode,
 )
 
 data class BrowserNavigationRequest(
@@ -566,6 +572,7 @@ class NovelViewModel(
                 val profileToClear = privateProfileName
                 privateProfileName = null
                 showOpenSession()
+                translationEngine.clearEphemeralCache()
                 if (profileToClear != null) {
                     _uiState.update {
                         it.copy(
@@ -735,7 +742,7 @@ class NovelViewModel(
                 isCurrentPageBookmarked = state.browsingMode == BrowsingMode.OPEN &&
                     openSession.bookmarks.any { bookmark -> bookmark.url == url },
                 statusMessage = if (state.browsingMode == BrowsingMode.PRIVATE) {
-                    "隱密瀏覽中；此分頁不會寫入瀏覽工作階段或翻譯快取"
+                    "隱密瀏覽中；譯文僅暫存於目前分頁，不寫入持久化翻譯快取"
                 } else {
                     "網頁已載入；正在檢查翻譯快取"
                 },
@@ -857,14 +864,6 @@ class NovelViewModel(
     fun onTranslateClicked() {
         val state = _uiState.value
         if (state.isClearingCache) return
-        if (state.browsingMode == BrowsingMode.PRIVATE) {
-            showError(
-                IllegalStateException(
-                    "隱密瀏覽不會傳送或保存頁面內容；請切換至開放瀏覽後再翻譯",
-                ),
-            )
-            return
-        }
         if (state.currentUrl.isBlank()) {
             showError(IllegalStateException("請先開啟要翻譯的網頁"))
             return
@@ -888,16 +887,15 @@ class NovelViewModel(
 
     fun onWebViewScrollIdle(tabId: String, instance: Int) {
         if (!isActiveBrowser(tabId, instance) ||
-            _uiState.value.isClearingCache ||
-            _uiState.value.browsingMode == BrowsingMode.PRIVATE
+            _uiState.value.isClearingCache
         ) {
             return
         }
         val epoch = pageEpoch
-        val mode = if (_uiState.value.translationEnabled) {
-            WorkMode.TRANSLATE_VIEWPORT
-        } else {
-            WorkMode.RESTORE_CACHE
+        val mode = when {
+            _uiState.value.translationEnabled -> WorkMode.TRANSLATE_VIEWPORT
+            _uiState.value.browsingMode == BrowsingMode.PRIVATE -> return
+            else -> WorkMode.RESTORE_CACHE
         }
         // Queue one trailing viewport refresh instead of cancelling an in-flight WebView
         // JavaScript scan, which Chromium continues running after coroutine cancellation.
@@ -938,14 +936,16 @@ class NovelViewModel(
     fun reportInputError(error: Throwable) = showError(error)
 
     private suspend fun process(request: WorkRequest) {
+        val state = _uiState.value
         if (request.pageEpoch != pageEpoch ||
             !settingsLoaded ||
-            _uiState.value.isClearingCache ||
-            _uiState.value.browsingMode == BrowsingMode.PRIVATE
+            state.isClearingCache ||
+            (request.mode == WorkMode.RESTORE_CACHE && state.browsingMode == BrowsingMode.PRIVATE)
         ) {
             return
         }
         val snapshot = pageGateway.snapshot()
+        if (request.pageEpoch != pageEpoch) return
         if (snapshot == null || snapshot.paragraphs.isEmpty()) {
             if (request.mode == WorkMode.TRANSLATE_VIEWPORT) {
                 _uiState.update {
@@ -959,7 +959,14 @@ class NovelViewModel(
         }
 
         val settings = currentSettings
-        val options = translationOptionsFor(settings)
+        val options = translationOptionsFor(
+            settings = settings,
+            cacheMode = if (state.browsingMode == BrowsingMode.PRIVATE) {
+                TranslationCacheMode.EPHEMERAL
+            } else {
+                TranslationCacheMode.PERSISTENT
+            },
+        )
         try {
             when (request.mode) {
                 WorkMode.RESTORE_CACHE -> {

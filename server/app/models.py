@@ -52,6 +52,13 @@ class RetentionPolicy(str, Enum):
     SCOPE = "scope"
 
 
+class TranslationCacheMode(str, Enum):
+    """Whether a translation request may use persistent server cache storage."""
+
+    PERSISTENT = "persistent"
+    EPHEMERAL = "ephemeral"
+
+
 class GlossaryTermStatus(str, Enum):
     CANDIDATE = "candidate"
     CONFIRMED = "confirmed"
@@ -134,6 +141,10 @@ class TranslateRequest(BaseModel):
         max_length=MODEL_ID_MAX_LENGTH,
     )
     context: TranslationContext | None = None
+    cache_mode: TranslationCacheMode = Field(
+        default=TranslationCacheMode.PERSISTENT,
+        alias="cacheMode",
+    )
     items: list[TranslateItem] = Field(min_length=1)
 
     @field_validator("chapter_key")

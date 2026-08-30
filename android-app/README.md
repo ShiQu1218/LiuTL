@@ -28,7 +28,7 @@ Debug APK 位於 `app/build/outputs/apk/debug/app-debug.apk`。
 3. 使用底部上一頁／下一頁瀏覽；網站 Cookie、DOM storage 與登入流程由 WebView 管理。使用者手勢開啟的 HTTP(S) 新視窗連結會導回目前 WebView，非 HTTP(S) 主頁導覽會被阻擋。
 4. 點按分頁按鈕，或直接從底部網址列／工具列向上滑，開啟全螢幕分頁總覽以新增、切換、搜尋或關閉分頁。底部左側是「隱密瀏覽」，右側是「開放瀏覽」，新增按鈕會在目前模式建立分頁；長按分頁按鈕可直接新增分頁，左右滑動網址列可切換相鄰分頁。
    - **開放瀏覽**：可使用書籤與翻譯；分頁 URL／標題、目前分頁與書籤由 DataStore 持久保存。
-   - **隱密瀏覽**：分頁只存於當次 process 記憶體，使用專屬 WebView Profile 隔離 Cookie、DOM storage、網路快取與 Service Worker，並停用第三方 Cookie、表單儲存、自動填入、書籤及翻譯快取。關閉最後一個隱密分頁後會清除該 Profile；App 冷啟動時也會刪除上次留下的隱密 Profile，且不還原隱密分頁。
+   - **隱密瀏覽**：分頁只存於當次 process 記憶體，使用專屬 WebView Profile 隔離 Cookie、DOM storage、網路快取與 Service Worker，並停用第三方 Cookie、表單儲存、自動填入與書籤。翻譯可用，但只使用當次隱密工作階段的記憶體快取，略過 App 與翻譯伺服器的持久化譯文快取，且不建立術語記憶。翻譯內容仍會傳送至所選翻譯服務。關閉最後一個隱密分頁後會清除該 Profile；App 冷啟動時也會刪除上次留下的隱密 Profile，且不還原隱密分頁。
 5. 網頁向下捲動時，網址列與工具列會縮成置中的浮動膠囊；向上捲動或點按膠囊會重新展開。
 6. 進入章節後點按網址列旁的「文/A」。App 會優先翻譯畫面內段落；捲動停止約 320 ms 後預取接下來的段落。
 7. 長按「文/A」開啟翻譯設定，在「顯示模式」選擇：
@@ -82,6 +82,7 @@ Gemini、OpenAI 與 xAI 請求一律先到翻譯伺服器。App 以 bearer token
   "targetLanguage": "zh-Hant-TW",
   "provider": "local_server",
   "model": "qwen3.5-9b",
+  "cacheMode": "persistent",
   "items": [
     { "id": "nt-p-0123456789abcdef0123456789abcdef", "text": "..." }
   ]

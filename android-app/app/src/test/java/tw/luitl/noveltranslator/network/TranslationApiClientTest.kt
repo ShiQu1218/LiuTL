@@ -71,6 +71,7 @@ class TranslationApiClientTest {
         assertTrue(body.contains("\"chapterKey\":\"sha256:chapter\""))
         assertTrue(body.contains("\"model\":\"qwen3.5-9b\""))
         assertTrue(body.contains("\"provider\":\"local_server\""))
+        assertFalse(body.contains("\"cacheMode\""))
         assertEquals("繁中譯文", response.translations.single().text)
         assertTrue(response.translations.single().cached)
         assertEquals("qwen3.5-9b", response.model)

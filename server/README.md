@@ -154,6 +154,7 @@ Content-Type: application/json
   "sourceLanguage": "ja",
   "targetLanguage": "zh-Hant-TW",
   "model": "qwen3.5-9b",
+  "cacheMode": "persistent",
   "items": [
     { "id": "p-001", "text": "原文第一段" },
     { "id": "p-002", "text": "原文第二段" }
@@ -161,7 +162,7 @@ Content-Type: application/json
 }
 ```
 
-`provider` 可為 `local_server`、`gemini`、`openai`、`grok` 或 `chatgpt_web`；省略時為 `local_server`。`model` 可省略；本機模式使用 `TRANSLATION_MODEL`，API 模式使用各 provider 預設模型，ChatGPT Web 使用 `chatgpt-web`。不同 provider 或模型會使用不同的伺服器與 App 快取 namespace。
+`provider` 可為 `local_server`、`gemini`、`openai`、`grok` 或 `chatgpt_web`；省略時為 `local_server`。`model` 可省略；本機模式使用 `TRANSLATION_MODEL`，API 模式使用各 provider 預設模型，ChatGPT Web 使用 `chatgpt-web`。`cacheMode` 預設為 `persistent`；設為 `ephemeral` 時略過伺服器譯文快取並強制術語脈絡為當次 session，不會寫入 SQLite 譯文或詞表。不同 provider 或模型會使用不同的伺服器與 App 快取 namespace。
 
 回應順序與輸入一致：
 

@@ -52,8 +52,10 @@ from .models import (
     ProviderCredentialRequest,
     ProviderCredentialStatus,
     ReadyResponse,
+    RetentionPolicy,
     TranslateRequest,
     TranslateResponse,
+    TranslationCacheMode,
     TranslationItem,
     TranslationModel,
     TranslationProvider,
@@ -612,9 +614,14 @@ def create_app(
             if provider is TranslationProvider.LOCAL_SERVER
             else f"{provider.value}:{selected_model}"
         )
+        request_context = payload.context
+        if payload.cache_mode is TranslationCacheMode.EPHEMERAL and request_context:
+            request_context = request_context.model_copy(
+                update={"retention": RetentionPolicy.SESSION}
+            )
         resolved_context, matched_terms = (
             await request.app.state.glossary.resolve_context_and_matching_terms(
-                payload.context,
+                request_context,
                 payload.target_language,
                 [item.text for item in payload.items],
             )
@@ -639,8 +646,15 @@ def create_app(
             )
             for item in payload.items
         ]
-        cached_values = await request.app.state.cache.get_many(
-            [identity.key for identity in identities]
+        use_persistent_cache = (
+            payload.cache_mode is TranslationCacheMode.PERSISTENT
+        )
+        cached_values = (
+            await request.app.state.cache.get_many(
+                [identity.key for identity in identities]
+            )
+            if use_persistent_cache
+            else {}
         )
 
         unique_missing: dict[str, CacheIdentity] = {}
@@ -664,7 +678,7 @@ def create_app(
         term_candidates = []
         candidate_analysis_succeeded = False
         if translatable:
-            collect_term_candidates = (
+            collect_term_candidates = use_persistent_cache and (
                 await request.app.state.glossary.should_collect_candidate_analysis(
                     resolved_context,
                     payload.chapter_key,
@@ -728,7 +742,8 @@ def create_app(
                     )
                 )
 
-        await request.app.state.cache.put_many([*blank_writes, *translated_writes])
+        if use_persistent_cache:
+            await request.app.state.cache.put_many([*blank_writes, *translated_writes])
         if candidate_analysis_succeeded and term_candidates:
             await request.app.state.glossary.record_candidates(
                 resolved_context,

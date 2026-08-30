@@ -1,5 +1,7 @@
 package tw.luitl.noveltranslator.translation
 
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
 import java.net.URI
 import java.security.MessageDigest
 import java.text.Normalizer
@@ -44,6 +46,15 @@ enum class TranslationDisplayMode {
     TRANSLATION,
 }
 
+@Serializable
+enum class TranslationCacheMode {
+    @SerialName("persistent")
+    PERSISTENT,
+
+    @SerialName("ephemeral")
+    EPHEMERAL,
+}
+
 fun TranslationDisplayMode.includesOriginalText(): Boolean =
     this != TranslationDisplayMode.TRANSLATION
 
@@ -62,6 +73,8 @@ data class TranslationOptions(
     val novelTerminologyMemoryEnabled: Boolean = true,
     /** Optional work or document author used to disambiguate a persistent scope. */
     val author: String? = null,
+    /** Whether translations may be read from or written to persistent caches. */
+    val cacheMode: TranslationCacheMode = TranslationCacheMode.PERSISTENT,
 )
 
 data class PageParagraph(

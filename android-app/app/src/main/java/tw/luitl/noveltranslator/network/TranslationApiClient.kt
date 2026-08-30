@@ -23,6 +23,7 @@ import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import tw.luitl.noveltranslator.translation.DEFAULT_TRANSLATION_MODEL
+import tw.luitl.noveltranslator.translation.TranslationCacheMode
 import tw.luitl.noveltranslator.translation.TranslationProvider
 
 @Serializable
@@ -34,6 +35,7 @@ data class TranslationRequest(
     val model: String = DEFAULT_TRANSLATION_MODEL,
     val provider: String = TranslationProvider.LOCAL_SERVER.wireName,
     val context: TranslationRequestContext? = null,
+    val cacheMode: TranslationCacheMode? = null,
 )
 
 /**

@@ -210,14 +210,6 @@ private fun BrowserScreen(
     }
 
     fun openTranslationSettings() {
-        if (state.browsingMode == BrowsingMode.PRIVATE) {
-            viewModel.reportInputError(
-                IllegalStateException(
-                    "隱密瀏覽不會傳送或保存頁面內容；請切換至開放瀏覽後再翻譯",
-                ),
-            )
-            return
-        }
         showTranslationSettings = true
         viewModel.onTranslationSettingsOpened()
     }
@@ -889,17 +881,17 @@ private fun AddressBar(
                         .size(48.dp)
                         .semantics {
                             contentDescription = if (privateBrowsing) {
-                                "隱密瀏覽已開啟；翻譯功能已停用"
+                                "翻譯目前頁面；隱密瀏覽不寫入持久化翻譯快取"
                             } else {
                                 "翻譯目前頁面；長按或按住向上滑開啟翻譯設定"
                             }
                         }
                         .openTranslationSettingsOnSwipeUp(
-                            enabled = !isClearingCache && !privateBrowsing,
+                            enabled = !isClearingCache,
                             onOpen = onTranslationSettings,
                         )
                         .combinedClickable(
-                            enabled = !isClearingCache && !privateBrowsing,
+                            enabled = !isClearingCache,
                             role = Role.Button,
                             onClickLabel = "翻譯目前頁面",
                             onLongClickLabel = "長按或按住向上滑開啟翻譯設定",
@@ -907,14 +899,14 @@ private fun AddressBar(
                             onClick = onTranslate,
                         ),
                     shape = CircleShape,
-                    color = if (privateBrowsing) Color.Black.copy(alpha = 0.48f)
+                    color = if (privateBrowsing && !active) Color.Black.copy(alpha = 0.48f)
                     else translationColor,
                     border = BorderStroke(
                         0.75.dp,
-                        if (privateBrowsing) {
-                            Color.White.copy(alpha = 0.22f)
-                        } else if (active) {
+                        if (active) {
                             MaterialTheme.colorScheme.primary
+                        } else if (privateBrowsing) {
+                            Color.White.copy(alpha = 0.22f)
                         } else if (currentUrl.isBlank()) {
                             Color.White.copy(alpha = 0.2f)
                         } else {
@@ -931,10 +923,10 @@ private fun AddressBar(
                                 color = MaterialTheme.colorScheme.onPrimary,
                             )
                         } else {
-                            val glyphTint = if (privateBrowsing) {
-                                Color.White.copy(alpha = 0.58f)
-                            } else if (active) {
+                            val glyphTint = if (active) {
                                 MaterialTheme.colorScheme.onPrimary
+                            } else if (privateBrowsing) {
+                                Color.White.copy(alpha = 0.58f)
                             } else if (currentUrl.isBlank()) {
                                 Color.White
                             } else {

@@ -163,6 +163,27 @@ def test_translate_preserves_order_and_persists_cache(tmp_path: Path) -> None:
     assert len(calls) == 1
 
 
+def test_ephemeral_translation_never_reads_or_writes_server_cache(tmp_path: Path) -> None:
+    calls: list[list[dict[str, str]]] = []
+    app = create_app(make_settings(tmp_path), lm_transport=translation_transport(calls))
+    ephemeral_body = {**request_body(), "cacheMode": "ephemeral"}
+
+    with TestClient(app) as client:
+        first = client.post("/v1/translate", json=ephemeral_body)
+        second = client.post("/v1/translate", json=ephemeral_body)
+        persistent = client.post("/v1/translate", json=request_body())
+        cached = client.post("/v1/translate", json=request_body())
+
+    assert first.status_code == 200
+    assert second.status_code == 200
+    assert persistent.status_code == 200
+    assert all(not item["cached"] for item in first.json()["translations"])
+    assert all(not item["cached"] for item in second.json()["translations"])
+    assert all(not item["cached"] for item in persistent.json()["translations"])
+    assert all(item["cached"] for item in cached.json()["translations"])
+    assert len(calls) == 3
+
+
 def test_translate_model_override_changes_response_and_cache_namespace(
     tmp_path: Path,
 ) -> None:

@@ -20,6 +20,7 @@ class TranslationEngine(
     private val clock: () -> Long = System::currentTimeMillis,
 ) {
     private val confirmedNamespaces = mutableMapOf<String, ConfirmedNamespace>()
+    private val ephemeralTranslations = linkedMapOf<String, MutableMap<String, String>>()
 
     suspend fun restoreCached(
         snapshot: PageSnapshot,
@@ -28,6 +29,9 @@ class TranslationEngine(
         options: TranslationOptions = TranslationOptions(),
         render: suspend (List<RenderedTranslation>) -> Boolean,
     ): TranslationRunResult {
+        if (options.cacheMode == TranslationCacheMode.EPHEMERAL) {
+            return TranslationRunResult(0, 0, 0)
+        }
         val cached = matchingCache(snapshot, baseUrl, apiToken, options)
         val rendered = snapshot.paragraphs.mapNotNull { paragraph ->
             cached[sha256(paragraph.text)]?.let { entry ->
@@ -83,16 +87,26 @@ class TranslationEngine(
         onProgress: (completed: Int, total: Int) -> Unit,
     ): TranslationRunResult {
         val requestContext = translationRequestContextFor(snapshot, options)
-        val scope = resolveCacheScope(
-            baseUrl,
-            apiToken,
-            options,
-            contextStateKeyFor(snapshot, requestContext),
-        )
-        val cacheByKey = matchingCache(snapshot, scope).toMutableMap()
+        val scope = if (options.cacheMode == TranslationCacheMode.PERSISTENT) {
+            resolveCacheScope(
+                baseUrl,
+                apiToken,
+                options,
+                contextStateKeyFor(snapshot, requestContext),
+            )
+        } else {
+            null
+        }
+        val cacheByKey: MutableMap<String, String> = if (scope != null) {
+            matchingCache(snapshot, scope)
+                .mapValues { (_, entry) -> entry.translatedText }
+                .toMutableMap()
+        } else {
+            ephemeralCacheFor(ephemeralCacheKey(snapshot, baseUrl, options, requestContext))
+        }
         val restored = snapshot.paragraphs.mapNotNull { paragraph ->
-            cacheByKey[sha256(paragraph.text)]?.let { entry ->
-                RenderedTranslation(paragraph.id, entry.translatedText)
+            cacheByKey[sha256(paragraph.text)]?.let { translatedText ->
+                RenderedTranslation(paragraph.id, translatedText)
             }
         }
         if (restored.isNotEmpty() && !render(restored)) {
@@ -100,7 +114,7 @@ class TranslationEngine(
                 restoredCount = 0,
                 translatedCount = 0,
                 candidateCount = 0,
-                deferredRenderCount = restored.size,
+                deferredRenderCount = if (scope != null) restored.size else 0,
             )
         }
 
@@ -114,7 +128,7 @@ class TranslationEngine(
         var completed = 0
         var deferredRenderCount = 0
         var cacheWarning: String? = null
-        var expectedNamespace = scope.namespace
+        var expectedNamespace = scope?.namespace
         onProgress(completed, candidates.size)
         for (batch in batchParagraphs(candidates, batchSize, maxBatchChars)) {
             val payload = TranslationRequest(
@@ -125,37 +139,46 @@ class TranslationEngine(
                 model = options.model,
                 provider = options.provider.wireName,
                 context = requestContext,
+                cacheMode = options.cacheMode.takeIf {
+                    it == TranslationCacheMode.EPHEMERAL
+                },
             )
             val response = translateWithContextFallback(
                 baseUrl = baseUrl,
                 apiToken = apiToken,
                 payload = payload,
             )
-            if (expectedNamespace != null && response.cacheNamespace != expectedNamespace) {
+            if (scope != null && expectedNamespace != null &&
+                response.cacheNamespace != expectedNamespace
+            ) {
                 // A POST response is authoritative even when /health failed and the scope came
                 // from offline Room data. Remember it so the retry cannot mix old and new scopes.
                 confirmNamespace(scope.namespaceStateKey, response.cacheNamespace)
                 throw CacheNamespaceChangedException()
             }
-            expectedNamespace = response.cacheNamespace
-            cacheWarning = confirmNamespace(scope.namespaceStateKey, response.cacheNamespace)
-                ?: cacheWarning
-            val sourcesById = batch.associateBy(PageParagraph::id)
-            val cacheEntries = response.translations.map { translated ->
-                val source = sourcesById[translated.id]
-                    ?: throw TranslationApiException(
-                        "翻譯伺服器回傳目前批次不存在的段落 ID：${translated.id}",
-                    )
-                CachedTranslationEntity(
-                    serverBaseKey = scope.serverBaseKey,
-                    serverNamespace = response.cacheNamespace,
-                    chapterKey = snapshot.chapterKey,
-                    sourceHash = sha256(source.text),
-                    targetLanguage = scope.languageCacheKey,
-                    translatedText = translated.text,
-                    updatedAtEpochMillis = clock(),
-                )
+            if (scope != null) {
+                expectedNamespace = response.cacheNamespace
+                cacheWarning = confirmNamespace(scope.namespaceStateKey, response.cacheNamespace)
+                    ?: cacheWarning
             }
+            val sourcesById = batch.associateBy(PageParagraph::id)
+            if (response.translations.any { translated -> translated.id !in sourcesById }) {
+                throw TranslationApiException("翻譯伺服器回傳目前批次不存在的段落 ID")
+            }
+            val cacheEntries = scope?.let { cacheScope ->
+                response.translations.map { translated ->
+                    val source = sourcesById.getValue(translated.id)
+                    CachedTranslationEntity(
+                        serverBaseKey = cacheScope.serverBaseKey,
+                        serverNamespace = response.cacheNamespace,
+                        chapterKey = snapshot.chapterKey,
+                        sourceHash = sha256(source.text),
+                        targetLanguage = cacheScope.languageCacheKey,
+                        translatedText = translated.text,
+                        updatedAtEpochMillis = clock(),
+                    )
+                }
+            }.orEmpty()
 
             val renderedTranslations = response.translations.map { translated ->
                 RenderedTranslation(translated.id, translated.text)
@@ -163,16 +186,23 @@ class TranslationEngine(
             // Prefer showing a successful LLM response immediately. A damaged or full local
             // cache must not make the current page look as though the LLM did not translate it.
             val applied = render(renderedTranslations)
-            val saveWarning = cacheTranslations(cacheEntries)
+            val saveWarning = if (scope != null) cacheTranslations(cacheEntries) else null
             cacheWarning = saveWarning ?: cacheWarning
-            if (saveWarning == null) {
-                cacheEntries.forEach { cacheByKey[it.sourceHash] = it }
+            if (scope != null && saveWarning == null) {
+                cacheEntries.forEach { cacheByKey[it.sourceHash] = it.translatedText }
+            } else if (scope == null) {
+                response.translations.forEach { translated ->
+                    val source = sourcesById.getValue(translated.id)
+                    cacheByKey[sha256(source.text)] = translated.text
+                }
             }
             if (!applied) {
-                if (saveWarning == null) deferredRenderCount += cacheEntries.size
+                if (scope != null && saveWarning == null) {
+                    deferredRenderCount += cacheEntries.size
+                }
                 break
             }
-            completed += cacheEntries.size
+            completed += response.translations.size
             onProgress(completed, candidates.size)
         }
 
@@ -187,7 +217,12 @@ class TranslationEngine(
 
     suspend fun clearCache() {
         confirmedNamespaces.clear()
+        ephemeralTranslations.clear()
         cache.clear()
+    }
+
+    fun clearEphemeralCache() {
+        ephemeralTranslations.clear()
     }
 
     suspend fun fetchModelCatalog(
@@ -359,8 +394,10 @@ class TranslationEngine(
         options: TranslationOptions,
     ): TranslationRequestContext {
         val contentType = contextContentTypeFor(options.contentType)
-        val retention = if (
-            !options.novelTerminologyMemoryEnabled && contentType in setOf("auto", "novel")
+        val retention = if (options.cacheMode == TranslationCacheMode.EPHEMERAL) {
+            "session"
+        } else if (!options.novelTerminologyMemoryEnabled &&
+            contentType in setOf("auto", "novel")
         ) {
             "session"
         } else {
@@ -388,6 +425,36 @@ class TranslationEngine(
         author = context.author,
     )
 
+    private fun ephemeralCacheKey(
+        snapshot: PageSnapshot,
+        baseUrl: String,
+        options: TranslationOptions,
+        context: TranslationRequestContext,
+    ): String {
+        val identity = listOf(
+            serverBaseKeyFor(baseUrl),
+            options.provider.wireName,
+            options.model,
+            options.sourceLanguage,
+            options.targetLanguage,
+            snapshot.chapterKey,
+            context.contentType,
+            context.scopeId.orEmpty(),
+            context.sourceUrl.orEmpty(),
+            context.title.orEmpty(),
+            context.author.orEmpty(),
+        ).joinToString("\u0000")
+        return "ephemeral:${sha256(identity)}"
+    }
+
+    private fun ephemeralCacheFor(cacheKey: String): MutableMap<String, String> =
+        ephemeralTranslations[cacheKey] ?: mutableMapOf<String, String>().also { entries ->
+            while (ephemeralTranslations.size >= MAX_EPHEMERAL_CACHE_SCOPES) {
+                ephemeralTranslations.remove(ephemeralTranslations.keys.first())
+            }
+            ephemeralTranslations[cacheKey] = entries
+        }
+
     private suspend fun cacheTranslations(entries: List<CachedTranslationEntity>): String? = try {
         cache.save(entries)
         null
@@ -414,6 +481,7 @@ class TranslationEngine(
 
     companion object {
         private const val NAMESPACE_TTL_MILLIS = 30_000L
+        private const val MAX_EPHEMERAL_CACHE_SCOPES = 8
     }
 }
 

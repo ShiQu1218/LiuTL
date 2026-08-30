@@ -210,6 +210,80 @@ class TranslationEngineTest {
     }
 
     @Test
+    fun `ephemeral translations bypass Room cache and force session retention`() = runTest {
+        val namespace = "sha256:${"e".repeat(64)}"
+        server.enqueue(
+            MockResponse().setBody(
+                """{"translations":[{"id":"p1","text":"即時譯文","cached":false}],"model":"qwen3.5-9b","cacheNamespace":"$namespace"}""",
+            ),
+        )
+        val baseUrl = server.url("/").toString()
+        val snapshot = PageSnapshot(
+            generation = 1,
+            pageUrl = "https://novel.example/books/private/chapter/1",
+            title = "Private — Chapter 1",
+            paragraphs = listOf(PageParagraph("p1", "source", 0, isVisible = true)),
+        )
+        val cache = MemoryTranslationCache().apply {
+            entries += CachedTranslationEntity(
+                serverBaseKey = serverBaseKeyFor(baseUrl),
+                serverNamespace = namespace,
+                chapterKey = snapshot.chapterKey,
+                sourceHash = sha256("source"),
+                targetLanguage = TARGET_LANGUAGE,
+                translatedText = "舊快取譯文",
+                updatedAtEpochMillis = 1L,
+            )
+        }
+        val rendered = mutableListOf<RenderedTranslation>()
+
+        val engine = TranslationEngine(
+            apiClient = TranslationApiClient(OkHttpClient()),
+            cache = cache,
+        )
+        val result = engine.translateViewport(
+            snapshot = snapshot,
+            baseUrl = baseUrl,
+            apiToken = "",
+            options = TranslationOptions(
+                contentType = "technical",
+                retention = "scope",
+                cacheMode = TranslationCacheMode.EPHEMERAL,
+            ),
+            render = { translations ->
+                rendered += translations
+                true
+            },
+        )
+
+        assertEquals(1, result.translatedCount)
+        assertEquals(listOf("即時譯文"), rendered.map { it.translatedText })
+        assertEquals(listOf("舊快取譯文"), cache.entries.map { it.translatedText })
+        val body = server.takeRequest().body.readUtf8()
+        assertTrue(body.contains("\"cacheMode\":\"ephemeral\""))
+        assertTrue(body.contains("\"retention\":\"session\""))
+
+        val restored = engine.translateViewport(
+            snapshot = snapshot,
+            baseUrl = baseUrl,
+            apiToken = "",
+            options = TranslationOptions(
+                contentType = "technical",
+                retention = "scope",
+                cacheMode = TranslationCacheMode.EPHEMERAL,
+            ),
+            render = { translations ->
+                rendered += translations
+                true
+            },
+        )
+
+        assertEquals(1, restored.restoredCount)
+        assertEquals(0, restored.translatedCount)
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test
     fun `falls back when an older server rejects the optional context field`() = runTest {
         val namespace = "sha256:${"d".repeat(64)}"
         server.enqueue(
