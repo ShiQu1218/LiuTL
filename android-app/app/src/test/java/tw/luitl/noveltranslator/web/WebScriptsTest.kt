@@ -36,6 +36,26 @@ class WebScriptsTest {
     }
 
     @Test
+    fun `paragraph extraction marks source hyperlinks for translation`() {
+        val script = WebScripts.extractParagraphs
+
+        assertTrue(script.contains("clone.querySelectorAll('a[href]')"))
+        assertTrue(script.contains("'[[NT_LINK_' + index + '_START]]'"))
+        assertTrue(script.contains("'[[NT_LINK_' + index + '_END]]'"))
+    }
+
+    @Test
+    fun `translation rendering recreates links from source attributes`() {
+        val script = WebScripts.renderTranslations("W10=")
+
+        assertTrue(script.contains("const completeLink"))
+        assertTrue(script.contains("source.querySelectorAll('a[href]')"))
+        assertTrue(script.contains("document.createElement('a')"))
+        assertTrue(script.contains("link.textContent = text"))
+        assertFalse(script.contains("translated.innerHTML"))
+    }
+
+    @Test
     fun `paragraph extraction caps work and batches layout reads after writes`() {
         val script = WebScripts.extractParagraphs
 

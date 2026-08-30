@@ -65,17 +65,29 @@ internal object WebScripts {
           };
 
           const blocked = 'nav,header,footer,aside,form,[hidden],[aria-hidden="true"]';
+          const normalizeText = (value) => (value || '')
+            .replace(/\u00a0/g, ' ')
+            .replace(/[ \t]+/g, ' ')
+            .replace(/\n{3,}/g, '\n\n')
+            .trim();
+          const textForTranslation = (node) => {
+            if (!node.querySelector('a[href]')) {
+              return normalizeText(node.innerText || node.textContent || '');
+            }
+            const clone = node.cloneNode(true);
+            clone.querySelectorAll('a[href]').forEach((link, index) => {
+              link.before(document.createTextNode('[[NT_LINK_' + index + '_START]]'));
+              link.after(document.createTextNode('[[NT_LINK_' + index + '_END]]'));
+            });
+            return normalizeText(clone.innerText || clone.textContent || '');
+          };
           const prepared = [];
           const seenIds = new Set();
           for (const node of nodes) {
             if (prepared.length >= 800) break;
             if (node.closest(blocked)) continue;
             if (node.classList.contains('nt-translation') || node.closest('.nt-translation')) continue;
-            const text = (node.innerText || node.textContent || '')
-              .replace(/\u00a0/g, ' ')
-              .replace(/[ \t]+/g, ' ')
-              .replace(/\n{3,}/g, '\n\n')
-              .trim();
+            const text = textForTranslation(node);
             if (text.length < 2 || text.length > 12000) continue;
             let id = node.getAttribute('data-nt-paragraph-id');
             if (!id || !validParagraphId.test(id) || seenIds.has(id) ||
@@ -183,6 +195,51 @@ internal object WebScripts {
               document.documentElement.dataset.ntDisplayMode = 'bilingual';
             }
 
+            const completeLink = /\[\[NT_LINK_(\d+)_START\]\]([\s\S]*?)\[\[NT_LINK_\1_END\]\]/g;
+            const stripLinkMarkers = (text) => text.replace(
+              /\[\[NT_LINK_\d+_(?:START|END)\]\]/g,
+              ''
+            );
+            const appendText = (target, text) => {
+              const visibleText = stripLinkMarkers(text);
+              if (visibleText) target.appendChild(document.createTextNode(visibleText));
+            };
+            const createSourceLink = (sourceLink, text) => {
+              const link = document.createElement('a');
+              for (const attribute of ['href', 'target', 'rel', 'title', 'class']) {
+                const value = sourceLink.getAttribute(attribute);
+                if (value !== null) link.setAttribute(attribute, value);
+              }
+              link.textContent = text;
+              return link;
+            };
+            const renderTranslatedText = (target, text, source) => {
+              const sourceLinks = Array.from(source.querySelectorAll('a[href]'));
+              if (sourceLinks.length === 0) {
+                target.textContent = text;
+                return;
+              }
+              target.textContent = '';
+              completeLink.lastIndex = 0;
+              let offset = 0;
+              let match;
+              const renderedLinks = new Set();
+              while ((match = completeLink.exec(text)) !== null) {
+                appendText(target, text.slice(offset, match.index));
+                const index = Number(match[1]);
+                const sourceLink = sourceLinks[index];
+                const linkText = stripLinkMarkers(match[2]);
+                if (sourceLink && !renderedLinks.has(index)) {
+                  target.appendChild(createSourceLink(sourceLink, linkText));
+                  renderedLinks.add(index);
+                } else {
+                  appendText(target, linkText);
+                }
+                offset = completeLink.lastIndex;
+              }
+              appendText(target, text.slice(offset));
+            };
+
             let applied = 0;
             const sourcesById = new Map();
             document.querySelectorAll('[data-nt-paragraph-id]').forEach(source => {
@@ -202,7 +259,7 @@ internal object WebScripts {
                 translated.setAttribute('data-nt-for', item.id);
                 source.insertAdjacentElement('afterend', translated);
               }
-              translated.textContent = item.text;
+              renderTranslatedText(translated, item.text, source);
               applied += 1;
             }
             return applied;
