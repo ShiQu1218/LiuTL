@@ -4,6 +4,7 @@ import asyncio
 import time
 from collections.abc import AsyncIterator
 from pathlib import Path
+from urllib.parse import parse_qs, urlparse
 
 from playwright.async_api import (
     BrowserContext,
@@ -46,6 +47,7 @@ class PlaywrightChatGPTBrowser:
         self._playwright: Playwright | None = None
         self._context: BrowserContext | None = None
         self._page: Page | None = None
+        self._temporary_chat_ready = False
 
     async def start(self) -> None:
         if self._context is not None:
@@ -71,12 +73,14 @@ class PlaywrightChatGPTBrowser:
             self.settings.navigation_timeout_seconds * 1_000
         )
         self._page = await self._select_page()
+        self._temporary_chat_ready = False
 
     async def close(self) -> None:
         context, playwright = self._context, self._playwright
         self._context = None
         self._playwright = None
         self._page = None
+        self._temporary_chat_ready = False
         if context is not None:
             await context.close()
         if playwright is not None:
@@ -94,6 +98,9 @@ class PlaywrightChatGPTBrowser:
                     candidate
                 ):
                     self._page = candidate
+                    self._temporary_chat_ready = self._is_temporary_chat_page(
+                        candidate
+                    )
                     return
             await asyncio.sleep(0.25)
         raise BridgeWorkerError(
@@ -150,6 +157,9 @@ class PlaywrightChatGPTBrowser:
         await self._raise_page_error(page)
         baseline = await page.locator(ASSISTANT_TURN_SELECTOR).count()
         await composer.fill(prompt)
+        # A temporary chat can only service one translation.  Mark it consumed as
+        # soon as the prompt reaches the composer so the next turn gets a clean tab.
+        self._temporary_chat_ready = False
         send_button = page.locator(SEND_BUTTON_SELECTOR).last
         if await send_button.is_visible() and await send_button.is_enabled():
             await send_button.click()
@@ -214,9 +224,22 @@ class PlaywrightChatGPTBrowser:
 
     async def _prepare_temporary_chat(self) -> Page:
         page = self._require_page()
+        if self._temporary_chat_ready and self._is_temporary_chat_page(page):
+            return page
+        self._temporary_chat_ready = False
         await self._navigate_to_temporary_chat(page)
         await self._dismiss_temporary_chat_onboarding(page)
+        self._temporary_chat_ready = self._is_temporary_chat_page(page)
         return page
+
+    @staticmethod
+    def _is_temporary_chat_page(page: Page) -> bool:
+        url = urlparse(page.url)
+        return (
+            url.scheme == "https"
+            and url.netloc == "chatgpt.com"
+            and "true" in parse_qs(url.query).get("temporary-chat", ())
+        )
 
     async def _navigate_to_temporary_chat(self, page: Page) -> None:
         try:

@@ -143,6 +143,50 @@ def test_bridge_model_catalog_requires_a_persisted_login(tmp_path: Path) -> None
     assert response.json()["error"]["code"] == "chatgpt_web_authentication_required"
 
 
+def test_browser_reuses_a_prepared_temporary_chat(tmp_path: Path) -> None:
+    pytest.importorskip("playwright.async_api")
+    from app.chatgpt_web_bridge.browser import PlaywrightChatGPTBrowser
+    from app.chatgpt_web_bridge.selectors import CHATGPT_TEMPORARY_CHAT_URL
+
+    class FakePage:
+        def __init__(self) -> None:
+            self.url = CHATGPT_TEMPORARY_CHAT_URL
+
+        def is_closed(self) -> bool:
+            return False
+
+    async def scenario() -> None:
+        browser = PlaywrightChatGPTBrowser(
+            BridgeSettings(profile_dir=tmp_path / "profile")
+        )
+        page = FakePage()
+        browser._page = page  # type: ignore[assignment]
+        navigation_count = 0
+
+        async def navigate(candidate: FakePage) -> None:
+            nonlocal navigation_count
+            navigation_count += 1
+            candidate.url = CHATGPT_TEMPORARY_CHAT_URL
+
+        async def dismiss(_: FakePage) -> None:
+            return None
+
+        browser._navigate_to_temporary_chat = navigate  # type: ignore[method-assign]
+        browser._dismiss_temporary_chat_onboarding = dismiss  # type: ignore[method-assign]
+
+        await browser._prepare_temporary_chat()
+        await browser._prepare_temporary_chat()
+
+        assert navigation_count == 1
+
+        browser._temporary_chat_ready = False
+        await browser._prepare_temporary_chat()
+
+        assert navigation_count == 2
+
+    asyncio.run(scenario())
+
+
 def test_worker_cancel_stops_an_active_browser_turn() -> None:
     async def scenario() -> None:
         started = asyncio.Event()
