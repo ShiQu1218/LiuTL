@@ -36,7 +36,7 @@ WARNING: non-loopback HTTP listeners require a bearer token and must be placed b
 
 ### ChatGPT Web Browser Bridge
 
-Bridge 與後端需直接在同一台主機執行。它只監聽 `127.0.0.1:8765`，使用外部持久化 browser profile 保存登入狀態，並以 SSE 將累積回覆串流給 `ChatGPTWebProvider`。翻譯取消或逾時時，provider 會呼叫 cancel endpoint，worker 會停止目前 ChatGPT 回覆。
+Bridge 與後端需直接在同一台主機執行。它只監聽 `127.0.0.1:8765`，使用外部持久化 browser profile 保存登入狀態，並以 SSE 將累積回覆串流給 `ChatGPTWebProvider`。翻譯取消或逾時時，provider 會呼叫 cancel endpoint，worker 會停止目前 ChatGPT 回覆。Bridge 預設使用系統安裝的 Google Chrome channel；profile 與一般 Chrome 瀏覽資料分離。
 
 ```powershell
 cd server
@@ -48,7 +48,14 @@ python -m app.chatgpt_web_bridge login
 python -m app.chatgpt_web_bridge serve
 ```
 
-macOS／Linux 將虛擬環境執行檔路徑換成 `.venv/bin/python`。預設 profile 位於 Windows 的 `%LOCALAPPDATA%\NovelTranslator\chatgpt-web-profile`，其他平台位於 `$XDG_DATA_HOME/NovelTranslator/chatgpt-web-profile` 或 `~/.local/share/NovelTranslator/chatgpt-web-profile`。可用 `CHATGPT_WEB_PROFILE_DIR` 指定其他 repository 外路徑。使用者只在開啟的瀏覽器登入；bridge 不接收或另存密碼。
+若 Google OAuth 顯示「這個瀏覽器或應用程式可能有安全疑慮」，改以一般 Chrome 直接開啟同一個 bridge profile 完成登入，關閉該視窗後再啟動 bridge：
+
+```powershell
+$profile = "$env:LOCALAPPDATA\NovelTranslator\chatgpt-web-profile"
+& "$env:ProgramFiles\Google\Chrome\Application\chrome.exe" "--user-data-dir=$profile" --new-window "https://chatgpt.com/"
+```
+
+macOS／Linux 將虛擬環境執行檔路徑換成 `.venv/bin/python`。預設 profile 位於 Windows 的 `%LOCALAPPDATA%\NovelTranslator\chatgpt-web-profile`，其他平台位於 `$XDG_DATA_HOME/NovelTranslator/chatgpt-web-profile` 或 `~/.local/share/NovelTranslator/chatgpt-web-profile`。可用 `CHATGPT_WEB_PROFILE_DIR` 指定其他 repository 外路徑。使用者只在開啟的瀏覽器登入；bridge 不接收或另存密碼。若主機改用 Edge，可在啟動時加入 `--browser-channel msedge`；`--browser-channel chromium` 則使用 Playwright Chromium。
 
 此 provider 使用 direct-host 後端；Docker 部署仍可使用既有本機 LLM 與 API Provider。ChatGPT UI 改版時，只需維護 `app/chatgpt_web_bridge/selectors.py` 與封裝的 browser automation。
 

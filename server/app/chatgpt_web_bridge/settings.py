@@ -5,6 +5,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
+SUPPORTED_BROWSER_CHANNELS = frozenset({"chrome", "msedge", "chromium"})
+
 
 def default_profile_dir(env: Mapping[str, str] | None = None) -> Path:
     values = os.environ if env is None else env
@@ -24,6 +26,7 @@ class BridgeSettings:
     host: str = "127.0.0.1"
     port: int = 8765
     profile_dir: Path = field(default_factory=default_profile_dir)
+    browser_channel: str = "chrome"
     headless: bool = False
     navigation_timeout_seconds: float = 60.0
     completion_settle_seconds: float = 1.0
@@ -35,6 +38,7 @@ class BridgeSettings:
         *,
         port: int | None = None,
         profile_dir: Path | None = None,
+        browser_channel: str | None = None,
         headless: bool | None = None,
         navigation_timeout_seconds: float | None = None,
         completion_settle_seconds: float | None = None,
@@ -45,6 +49,9 @@ class BridgeSettings:
             values.get("CHATGPT_WEB_PROFILE_DIR") or default_profile_dir(values)
         )
         configured_headless = _boolean(values.get("CHATGPT_WEB_HEADLESS"), False)
+        configured_browser_channel = (
+            (values.get("CHATGPT_WEB_BROWSER_CHANNEL") or "chrome").strip().lower()
+        )
         configured_navigation_timeout = _number(
             values.get("CHATGPT_WEB_NAVIGATION_TIMEOUT_SECONDS"),
             60.0,
@@ -56,6 +63,11 @@ class BridgeSettings:
         settings = cls(
             port=configured_port if port is None else port,
             profile_dir=configured_profile_dir if profile_dir is None else profile_dir,
+            browser_channel=(
+                configured_browser_channel
+                if browser_channel is None
+                else browser_channel.strip().lower()
+            ),
             headless=configured_headless if headless is None else headless,
             navigation_timeout_seconds=(
                 configured_navigation_timeout
@@ -76,6 +88,9 @@ class BridgeSettings:
             raise ValueError("The ChatGPT Web bridge host must remain 127.0.0.1")
         if not 1 <= self.port <= 65_535:
             raise ValueError("CHATGPT_WEB_BRIDGE_PORT must be between 1 and 65535")
+        if self.browser_channel not in SUPPORTED_BROWSER_CHANNELS:
+            channels = ", ".join(sorted(SUPPORTED_BROWSER_CHANNELS))
+            raise ValueError(f"CHATGPT_WEB_BROWSER_CHANNEL must be one of: {channels}")
         if self.navigation_timeout_seconds <= 0:
             raise ValueError("CHATGPT_WEB_NAVIGATION_TIMEOUT_SECONDS must be positive")
         if self.completion_settle_seconds <= 0:

@@ -55,6 +55,11 @@ class PlaywrightChatGPTBrowser:
         try:
             self._context = await self._playwright.chromium.launch_persistent_context(
                 user_data_dir=str(self._profile_dir),
+                channel=(
+                    None
+                    if self.settings.browser_channel == "chromium"
+                    else self.settings.browser_channel
+                ),
                 headless=self.settings.headless,
                 args=["--no-first-run", "--no-default-browser-check"],
             )

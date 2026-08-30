@@ -81,6 +81,17 @@ def test_bridge_defaults_to_loopback_and_external_persistent_profile(
     assert settings.host == "127.0.0.1"
     assert settings.profile_dir == default_profile_dir(env)
     assert settings.profile_dir.name == "chatgpt-web-profile"
+    assert settings.browser_channel == "chrome"
+
+
+def test_bridge_rejects_an_unsupported_browser_channel(tmp_path: Path) -> None:
+    settings = BridgeSettings(
+        profile_dir=tmp_path / "profile",
+        browser_channel="firefox",
+    )
+
+    with pytest.raises(ValueError, match="CHATGPT_WEB_BROWSER_CHANNEL"):
+        settings.validate()
 
 
 def test_bridge_rejects_a_non_loopback_listener(tmp_path: Path) -> None:

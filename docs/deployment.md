@@ -143,6 +143,13 @@ python -m app.chatgpt_web_bridge serve
 
 登入 profile 預設在 `%LOCALAPPDATA%\NovelTranslator\chatgpt-web-profile`，位於 repository 外。不要將 profile、cookie 或登入資料複製到專案。後端 `server/.env` 的 `CHATGPT_WEB_BRIDGE_URL` 保持 `http://127.0.0.1:8765`。
 
+若 Google OAuth 顯示不受支援瀏覽器訊息，先以一般 Chrome 開啟相同 profile 完成登入，關閉 Chrome 視窗後再執行 `serve`：
+
+```powershell
+$profile = "$env:LOCALAPPDATA\NovelTranslator\chatgpt-web-profile"
+& "$env:ProgramFiles\Google\Chrome\Application\chrome.exe" "--user-data-dir=$profile" --new-window "https://chatgpt.com/"
+```
+
 也可從專案根目錄直接執行 `快速啟動伺服器.bat`。啟動器與 `python -m app` 都會讀取 `server/.env`，列出 backend bind 與 TLS 部署提醒；設定為非 loopback 時，缺少至少 32 字元的 token 會在 Uvicorn 啟動前停止。
 
 直接執行的安全預設是 `127.0.0.1:8787`；VPN 手機要連線時，維持此 backend bind，並以 TLS 反向代理提供 HTTPS。反向代理必須驗證 API 憑證名稱、僅將流量轉送至 loopback，且外部存取一律設定至少 32 字元的 bearer token。
