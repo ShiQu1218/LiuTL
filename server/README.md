@@ -34,6 +34,8 @@ WARNING: non-loopback HTTP listeners require a bearer token and must be placed b
 
 輸出必須與 listener 及 App 設定一致；它不是固定範例。App 只填 TLS proxy 的 HTTPS URL，不填 backend bind 位址。
 
+若要同時管理 API 與 ChatGPT Web Bridge，可雙擊專案根目錄的 `啟動後端控制台.bat`。控制台提供個別啟動／停止、全部啟動／停止、ChatGPT 登入、編輯 `.env` 與即時日誌；關閉控制台時會先停止由它啟動的服務。原本的指令列入口皆保留。
+
 ### ChatGPT Web Browser Bridge
 
 Bridge 與後端需直接在同一台主機執行。它只監聽 `127.0.0.1:8765`，使用外部持久化 browser profile 保存登入狀態，並以 SSE 將累積回覆串流給 `ChatGPTWebProvider`。翻譯取消或逾時時，provider 會呼叫 cancel endpoint，worker 會停止目前 ChatGPT 回覆。Bridge 預設使用系統安裝的 Google Chrome channel；profile 與一般 Chrome 瀏覽資料分離。

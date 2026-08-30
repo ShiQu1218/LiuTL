@@ -7,8 +7,10 @@ set "ROOT_DIR=%~dp0"
 set "SERVER_DIR=%ROOT_DIR%server"
 set "VENV_PY=%SERVER_DIR%\.venv\Scripts\python.exe"
 set "CHECK_ONLY=0"
+set "GUI_MODE=0"
 
 if /I "%~1"=="--check" set "CHECK_ONLY=1"
+if /I "%~1"=="--gui" set "GUI_MODE=1"
 
 if not exist "%SERVER_DIR%\pyproject.toml" (
     echo [ERROR] server\pyproject.toml was not found.
@@ -50,7 +52,11 @@ if errorlevel 1 (
 )
 
 echo Checking server dependencies...
-"%VENV_PY%" -m pip install --disable-pip-version-check --quiet -e .
+if "%GUI_MODE%"=="1" (
+    "%VENV_PY%" -m pip install --disable-pip-version-check --quiet -e ".[chatgpt-web]"
+) else (
+    "%VENV_PY%" -m pip install --disable-pip-version-check --quiet -e .
+)
 if errorlevel 1 goto :failed_popd
 
 if not exist ".env" (
@@ -65,6 +71,14 @@ if "%CHECK_ONLY%"=="1" (
     "%VENV_PY%" -c "from app.config import Settings; from app.startup_diagnostics import require_bind_host_available,startup_diagnostics; s=Settings(); print(*startup_diagnostics(s.app_host,s.app_port),sep='\n'); require_bind_host_available(s.app_host)"
     if errorlevel 1 goto :failed_popd
     echo Startup prerequisites are ready.
+    goto :done_popd
+)
+
+if "%GUI_MODE%"=="1" (
+    set "VENV_PYW=%SERVER_DIR%\.venv\Scripts\pythonw.exe"
+    if not exist "!VENV_PYW!" set "VENV_PYW=%VENV_PY%"
+    start "" "!VENV_PYW!" -m app.backend_control
+    if errorlevel 1 goto :failed_popd
     goto :done_popd
 )
 

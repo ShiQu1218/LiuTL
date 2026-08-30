@@ -65,7 +65,7 @@ flowchart LR
 雲端 API 也需要下列翻譯伺服器與 WireGuard／HTTPS 連線：App 只把服務商金鑰送至翻譯伺服器加密保存，之後由伺服器代理服務商 HTTPS API。只有本機 LLM 模式需要 LM Studio。
 
 1. 在 LM Studio 載入 `qwen3.5-9b` 或其他要使用的模型，啟動 OpenAI-compatible local server。使用 Compose 時需開啟 **Serve on Local Network** 與 **Require Authentication**，並把 LM Studio token 填入 `server/.env` 的 `LM_STUDIO_API_KEY`；直接在 host 執行 API 時，讓 LM Studio 保持 loopback-only。
-2. Windows 不使用 Docker 時，執行根目錄的 `快速啟動伺服器.bat`。首次會建立 `server/.venv`、安裝 runtime dependencies，並從範本建立 `server/.env`。後端維持 `127.0.0.1:8787`；手機存取前，設定至少 32 字元的 `API_BEARER_TOKEN`，並以 TLS 反向代理提供 HTTPS 位址。要使用 Gemini／OpenAI／xAI，另設定一次 `CREDENTIAL_ENCRYPTION_KEY`。
+2. Windows 不使用 Docker 時，可雙擊根目錄的 `啟動後端控制台.bat`，從 GUI 分別開關翻譯 API、ChatGPT Web Bridge、開啟登入視窗及查看即時日誌；原本的 `快速啟動伺服器.bat` 仍可直接啟動 API。首次會建立 `server/.venv`、安裝 runtime dependencies，並從範本建立 `server/.env`。後端維持 `127.0.0.1:8787`；手機存取前，設定至少 32 字元的 `API_BEARER_TOKEN`，並以 TLS 反向代理提供 HTTPS 位址。要使用 Gemini／OpenAI／xAI，另設定一次 `CREDENTIAL_ENCRYPTION_KEY`。
 3. 使用 Docker 時，建立 server 設定並啟動翻譯 API：
 
    ```powershell
