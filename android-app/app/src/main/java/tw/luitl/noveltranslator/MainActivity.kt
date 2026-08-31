@@ -2879,7 +2879,6 @@ private fun SafariTabsOverview(
                         SafariTabCard(
                             tab = tab,
                             selected = tab.id == activeTabId,
-                            canClose = tabs.size > 1 || browsingMode == BrowsingMode.PRIVATE,
                             privateBrowsing = browsingMode == BrowsingMode.PRIVATE,
                             onSelect = { onSelect(tab.id) },
                             onClose = { onClose(tab.id) },
@@ -2997,7 +2996,6 @@ private fun SafariBrowsingModeSegment(
 private fun SafariTabCard(
     tab: BrowserTabUi,
     selected: Boolean,
-    canClose: Boolean,
     privateBrowsing: Boolean,
     onSelect: () -> Unit,
     onClose: () -> Unit,
@@ -3081,25 +3079,23 @@ private fun SafariTabCard(
                         }
                     }
                 }
-                if (canClose) {
-                    Surface(
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(7.dp),
-                        shape = CircleShape,
-                        color = Color.Black.copy(alpha = 0.72f),
+                Surface(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(7.dp),
+                    shape = CircleShape,
+                    color = Color.Black.copy(alpha = 0.72f),
+                ) {
+                    IconButton(
+                        onClick = onClose,
+                        modifier = Modifier.size(32.dp),
                     ) {
-                        IconButton(
-                            onClick = onClose,
-                            modifier = Modifier.size(32.dp),
-                        ) {
-                            Icon(
-                                painter = painterResource(R.drawable.ic_close_24),
-                                contentDescription = "關閉 $displayTitle",
-                                modifier = Modifier.size(15.dp),
-                                tint = Color.White,
-                            )
-                        }
+                        Icon(
+                            painter = painterResource(R.drawable.ic_close_24),
+                            contentDescription = "關閉 $displayTitle",
+                            modifier = Modifier.size(15.dp),
+                            tint = Color.White,
+                        )
                     }
                 }
             }
