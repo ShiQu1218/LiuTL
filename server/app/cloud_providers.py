@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Iterable
 from typing import Any
 from urllib.parse import quote
@@ -22,6 +23,9 @@ from .prompts import build_translation_system_prompt, translation_response_schem
 GEMINI_API_BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
 OPENAI_API_BASE_URL = "https://api.openai.com/v1"
 GROK_API_BASE_URL = "https://api.x.ai/v1"
+OPENROUTER_API_BASE_URL = "https://openrouter.ai/api/v1"
+
+_CLOUD_MODEL_ID_PATTERN = re.compile(r"^[A-Za-z0-9~][A-Za-z0-9._~:/-]{0,255}$")
 
 CLOUD_TRANSLATION_PROMPT = build_translation_system_prompt(
     TranslationContentType.GENERIC,
@@ -71,6 +75,9 @@ CLOUD_PROVIDER_MODELS: dict[TranslationProvider, tuple[str, ...]] = {
         "grok-4.20-0309-non-reasoning",
         "grok-4.20-multi-agent-0309",
     ),
+    # OpenRouter exposes a very large, fast-changing catalogue. Its app UI accepts
+    # a manually entered model identifier instead of attempting to mirror it.
+    TranslationProvider.OPENROUTER: ("openrouter/auto",),
 }
 
 
@@ -95,7 +102,34 @@ def cloud_builtin_models(provider: TranslationProvider) -> list[str]:
 
 def accepts_cloud_model(provider: TranslationProvider, model_id: str) -> bool:
     model = model_id.strip().lower()
-    if not model or len(model) > 256 or "/" in model or "\\" in model:
+    if not provider.is_cloud or not _CLOUD_MODEL_ID_PATTERN.fullmatch(model):
+        return False
+
+    if provider is TranslationProvider.OPENROUTER:
+        return "/" in model
+
+    accepted_prefixes = {
+        TranslationProvider.GEMINI: ("gemini-",),
+        TranslationProvider.OPENAI: ("gpt-", "chatgpt-"),
+        TranslationProvider.GROK: ("grok-",),
+    }
+    prefixes = accepted_prefixes.get(provider, ())
+    return model.startswith(prefixes) or (
+        provider is TranslationProvider.OPENAI
+        and len(model) > 1
+        and model[0] == "o"
+        and model[1].isdigit()
+    )
+
+
+def accepts_discovered_cloud_model(
+    provider: TranslationProvider,
+    model_id: str,
+) -> bool:
+    """Keep automatic catalogues focused on known text-translation models."""
+
+    model = model_id.strip().lower()
+    if not accepts_cloud_model(provider, model):
         return False
     excluded_terms = {
         TranslationProvider.GEMINI: (
@@ -127,16 +161,10 @@ def accepts_cloud_model(provider: TranslationProvider, model_id: str) -> bool:
             "voice",
         ),
     }
-    prefixes = {
-        TranslationProvider.GEMINI: "gemini-",
-        TranslationProvider.OPENAI: "gpt-",
-        TranslationProvider.GROK: "grok-",
-    }
-    prefix = prefixes.get(provider)
     excluded = excluded_terms.get(provider)
-    if prefix is None or excluded is None:
+    if excluded is None:
         return False
-    return model.startswith(prefix) and not any(term in model for term in excluded)
+    return not any(term in model for term in excluded)
 
 
 class CloudProviderClient:
@@ -161,8 +189,11 @@ class CloudProviderClient:
 
     async def list_models(self, provider: TranslationProvider) -> list[str]:
         self._require_cloud_provider(provider)
-        api_key = await self._credential_for(provider, required=False)
         builtins = cloud_builtin_models(provider)
+        if provider is TranslationProvider.OPENROUTER:
+            return builtins
+
+        api_key = await self._credential_for(provider, required=False)
         if api_key is None:
             return builtins
 
@@ -193,7 +224,7 @@ class CloudProviderClient:
         selectable_models = [
             *builtins,
             *filter(
-                lambda model: accepts_cloud_model(provider, model),
+                lambda model: accepts_discovered_cloud_model(provider, model),
                 discovered,
             ),
         ]
@@ -274,20 +305,37 @@ class CloudProviderClient:
                 ),
             )
             content = _extract_openai_responses_text(payload)
-        else:
+        elif provider is TranslationProvider.GROK:
             payload = await self._request_json(
                 provider,
                 "POST",
                 f"{GROK_API_BASE_URL}/chat/completions",
                 api_key,
-                json_body=_grok_chat_request_body(
+                json_body=_chat_completions_request_body(
                     model,
                     prompt_input,
                     system_prompt=system_prompt,
                     collect_term_candidates=collect_term_candidates,
                 ),
             )
-            content = _extract_chat_completions_text(payload)
+            content = _extract_chat_completions_text(payload, provider_name="xAI")
+        else:
+            payload = await self._request_json(
+                provider,
+                "POST",
+                f"{OPENROUTER_API_BASE_URL}/chat/completions",
+                api_key,
+                json_body=_chat_completions_request_body(
+                    model,
+                    prompt_input,
+                    system_prompt=system_prompt,
+                    collect_term_candidates=collect_term_candidates,
+                ),
+            )
+            content = _extract_chat_completions_text(
+                payload,
+                provider_name="OpenRouter",
+            )
 
         try:
             return parse_translation_result(
@@ -457,7 +505,7 @@ def _openai_responses_request_body(
     }
 
 
-def _grok_chat_request_body(
+def _chat_completions_request_body(
     model: str,
     prompt_input: str,
     *,
@@ -585,14 +633,14 @@ def _extract_openai_responses_text(payload: Any) -> str:
     return text
 
 
-def _extract_chat_completions_text(payload: Any) -> str:
+def _extract_chat_completions_text(payload: Any, *, provider_name: str) -> str:
     try:
         content = payload["choices"][0]["message"]["content"]
     except (KeyError, IndexError, TypeError) as exc:
         raise CloudProviderError(
             502,
             "invalid_cloud_provider_response",
-            "Grok did not return assistant content",
+            f"{provider_name} did not return assistant content",
         ) from exc
     if isinstance(content, str) and content.strip():
         return content
@@ -607,5 +655,5 @@ def _extract_chat_completions_text(payload: Any) -> str:
     raise CloudProviderError(
         502,
         "invalid_cloud_provider_response",
-        "Grok returned empty assistant content",
+        f"{provider_name} returned empty assistant content",
     )

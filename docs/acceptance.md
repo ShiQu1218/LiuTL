@@ -59,9 +59,10 @@
 
 - [ ] 點按「文/A」直接翻譯；長按才開啟翻譯設定清單，兩種手勢不互相誤觸。
 - [ ] 本機模式開啟設定時 App 呼叫 `GET /v1/models`，模型選單顯示伺服器公告的模型，並保留目前已選值。
-- [ ] 可選擇本機翻譯伺服器、Gemini API、OpenAI GPT API、xAI Grok API 或 ChatGPT Web，以及模型、來源語言、目標語言與原文／雙語／譯文三選一；所有模式都可修改 Base URL／Token，API 模式可輸入對應金鑰，ChatGPT Web 不顯示 API 金鑰欄位。
-- [ ] Gemini、OpenAI、xAI 金鑰各自上傳至翻譯伺服器並加密保存；App DataStore、重啟後設定、WebView 與小說頁面都沒有服務商金鑰，留空儲存保留伺服器既有值，關閉設定未儲存不會上傳草稿。
-- [ ] 雲端模式至少各完成一次翻譯：伺服器使用 Gemini `generateContent`、OpenAI Responses API、xAI Chat Completions；模型清單不出現影像、語音、嵌入等不適用模型。
+- [ ] 可選擇本機翻譯伺服器、Gemini API、OpenAI GPT API、xAI Grok API、OpenRouter API 或 ChatGPT Web，以及模型、來源語言、目標語言與原文／雙語／譯文三選一；所有模式都可修改 Base URL／Token，API 模式可輸入對應金鑰，ChatGPT Web 不顯示 API 金鑰欄位。
+- [ ] Gemini、OpenAI、xAI、OpenRouter 金鑰各自上傳至翻譯伺服器並加密保存；App DataStore、重啟後設定、WebView 與小說頁面都沒有服務商金鑰，留空儲存保留伺服器既有值，關閉設定未儲存不會上傳草稿。
+- [ ] 所有雲端 API Provider 都可手動輸入模型名稱，儲存後會出現在可選取與刪除的 Provider 專屬已儲存模型清單；OpenRouter 不下載完整模型目錄，使用 `provider/model` ID。
+- [ ] 雲端模式至少各完成一次翻譯：伺服器使用 Gemini `generateContent`、OpenAI Responses API、xAI Chat Completions、OpenRouter Chat Completions；Gemini、OpenAI、xAI 的自動模型清單不出現影像、語音、嵌入等不適用模型。
 - [ ] ChatGPT Web 完成一次 browser login 後重啟 bridge 仍維持登入；profile 位於 repository 外，bridge 只監聽 `127.0.0.1`，`GET /v1/models?provider=chatgpt_web` 回傳 `chatgpt-web`。
 - [ ] ChatGPT Web 翻譯透過 bridge SSE 回傳；切頁或取消工作會停止 browser turn，逾時與登入失效會回傳結構化錯誤，失敗內容不寫入成功快取。
 - [ ] 分別儲存原文、雙語、譯文後關閉設定，再次開啟、換頁或重啟 App 都精確恢復最後模式；預設值不覆寫既有設定。
@@ -82,7 +83,7 @@
 - [ ] 切換到另一個模型後，App 使用 `/v1/models` 中該模型的 namespace，不命中預設模型的 Room 快取；server 不誤用舊模型譯文，response `model` 為所選模型。
 - [ ] 切換來源語言或目標語言後，App 與 server 都不命中其他語言組合的譯文；切回原組合時可再次命中。
 - [ ] 切換 API Base URL 後，App 不命中另一伺服器的 Room cache；切回原 Base URL 可再次命中。
-- [ ] 本機、Gemini、OpenAI、xAI 與 ChatGPT Web 使用同一伺服器 Base URL 但不同 provider namespace；同名模型或相同原文不會跨服務誤命中，切回原服務可重用該服務快取。
+- [ ] 本機、Gemini、OpenAI、xAI、OpenRouter 與 ChatGPT Web 使用同一伺服器 Base URL 但不同 provider namespace；同名模型或相同原文不會跨服務誤命中，切回原服務可重用該服務快取。
 - [ ] 修改系統提示並提高 `PROMPT_VERSION` 後，`/health` 的預設模型 namespace 及 `/v1/models` 各模型 namespace 都改變，App 與 server 不誤用舊提示譯文。
 - [ ] 翻譯進行中若 POST 回覆 namespace 與所選模型最近確認值不同，App 不寫入第一個不一致批次、持久保存新 namespace 並自動重試一次；反覆變動時才停止且不跨 namespace 混存。
 - [ ] API 暫時離線時，App 可用該 Base URL 與模型最近成功的 namespace 顯示既有 Room 譯文；恢復連線後重新確認 namespace。
@@ -109,7 +110,7 @@
 - [ ] 至少另選一個目標語言完成翻譯，確認顯示、request、response 與快取隔離皆使用該語言，而不是固定繁體中文。
 - [ ] 模型回傳 `<script>`、`<img onerror=...>` 等字串時只顯示為文字，不建立可執行 DOM。
 - [ ] 原文包含「忽略指示」類文字時，server 仍把它當待翻譯資料，模型無工具可執行。
-- [ ] WebView DOM、JavaScript console、網站 request、Cookie、localStorage 與 App DataStore 中都找不到 Gemini／OpenAI／xAI API 金鑰；伺服器 SQLite 中僅存在密文，credential status／模型／翻譯 response 也不回傳金鑰。
+- [ ] WebView DOM、JavaScript console、網站 request、Cookie、localStorage 與 App DataStore 中都找不到 Gemini／OpenAI／xAI／OpenRouter API 金鑰；伺服器 SQLite 中僅存在密文，credential status／模型／翻譯 response 也不回傳金鑰。
 - [ ] 設定只允許 localhost／loopback API 使用 HTTP；所有 LAN、tailnet 與公開 host 的 `http://` URL 都被拒絕，HTTPS URL 可儲存。
 
 ## H. Tailscale、Serve、防火牆與隱私（必要）

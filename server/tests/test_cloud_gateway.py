@@ -94,6 +94,7 @@ def test_cloud_credential_requires_gateway_token_and_is_encrypted_at_rest(
             {"provider": "gemini", "configured": True},
             {"provider": "openai", "configured": False},
             {"provider": "grok", "configured": False},
+            {"provider": "openrouter", "configured": False},
         ]
     }
     assert "gemini-secret" not in statuses.text
@@ -194,6 +195,37 @@ def test_grok_model_catalog_includes_builtin_text_models_without_credential(
     ]
 
 
+def test_openrouter_catalog_does_not_fetch_its_large_remote_model_list(
+    tmp_path: Path,
+) -> None:
+    requests: list[httpx.Request] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(500)
+
+    app = create_app(
+        make_settings(tmp_path),
+        cloud_transport=httpx.MockTransport(handler),
+    )
+    headers = {"Authorization": "Bearer gateway-token"}
+    with TestClient(app) as client:
+        saved = client.put(
+            "/v1/providers/openrouter/credential",
+            json={"apiKey": "openrouter-secret"},
+            headers=headers,
+        )
+        catalog = client.get("/v1/models?provider=openrouter", headers=headers)
+
+    assert saved.status_code == 200
+    assert catalog.status_code == 200
+    assert catalog.json()["defaultModel"] == "openrouter/auto"
+    assert [item["id"] for item in catalog.json()["models"]] == [
+        "openrouter/auto",
+    ]
+    assert requests == []
+
+
 def test_openai_translation_is_proxied_and_cached_without_returning_its_key(
     tmp_path: Path,
 ) -> None:
@@ -256,6 +288,71 @@ def test_openai_translation_is_proxied_and_cached_without_returning_its_key(
     assert second.json()["translations"][0]["cached"] is True
     assert len(requests) == 1
     assert "openai-secret" not in first.text
+
+
+def test_openrouter_translation_accepts_a_manually_entered_model_name(
+    tmp_path: Path,
+) -> None:
+    requests: list[httpx.Request] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        assert request.url == httpx.URL(
+            "https://openrouter.ai/api/v1/chat/completions"
+        )
+        assert request.headers["authorization"] == "Bearer openrouter-secret"
+        body = json.loads(request.content)
+        assert body["model"] == "anthropic/claude-sonnet-4.6"
+        assert body["response_format"]["type"] == "json_schema"
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "message": {
+                            "content": json.dumps(
+                                {
+                                    "translations": [
+                                        {"id": "segment-0", "text": "OpenRouter 譯文"},
+                                    ]
+                                },
+                                ensure_ascii=False,
+                            )
+                        }
+                    }
+                ]
+            },
+        )
+
+    app = create_app(
+        make_settings(tmp_path),
+        cloud_transport=httpx.MockTransport(handler),
+    )
+    headers = {"Authorization": "Bearer gateway-token"}
+    payload = {
+        "chapterKey": "openrouter-chapter",
+        "provider": "openrouter",
+        "model": "anthropic/claude-sonnet-4.6",
+        "items": [{"id": "p-1", "text": "source"}],
+    }
+    with TestClient(app) as client:
+        saved = client.put(
+            "/v1/providers/openrouter/credential",
+            json={"apiKey": "openrouter-secret"},
+            headers=headers,
+        )
+        first = client.post("/v1/translate", json=payload, headers=headers)
+        second = client.post("/v1/translate", json=payload, headers=headers)
+
+    assert saved.status_code == 200
+    assert first.status_code == 200
+    assert first.json()["translations"] == [
+        {"id": "p-1", "text": "OpenRouter 譯文", "cached": False}
+    ]
+    assert first.json()["model"] == "anthropic/claude-sonnet-4.6"
+    assert second.json()["translations"][0]["cached"] is True
+    assert len(requests) == 1
+    assert "openrouter-secret" not in first.text
 
 
 def test_local_model_id_cannot_collide_with_a_cloud_cache_identity(

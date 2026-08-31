@@ -25,7 +25,23 @@ class TranslationModelsTest {
         assertEquals(false, TranslationProvider.CHATGPT_WEB.usesCloudProvider)
         assertEquals(
             true,
-            TranslationProvider.CHATGPT_WEB.acceptsDiscoveredModel("chatgpt-web"),
+            TranslationProvider.CHATGPT_WEB.acceptsModelName("chatgpt-web"),
+        )
+    }
+
+    @Test
+    fun `OpenRouter uses manual model names without fetching its full catalogue`() {
+        assertEquals(true, TranslationProvider.OPENROUTER.usesCloudProvider)
+        assertEquals(false, TranslationProvider.OPENROUTER.supportsModelCatalog)
+        assertEquals(
+            true,
+            TranslationProvider.OPENROUTER.acceptsModelName(
+                "anthropic/claude-sonnet-4.6",
+            ),
+        )
+        assertEquals(
+            false,
+            TranslationProvider.OPENROUTER.acceptsModelName("claude-sonnet-4.6"),
         )
     }
 

@@ -4,6 +4,7 @@ package tw.luitl.noveltranslator.translation
 enum class TranslationProvider(
     val defaultModel: String,
     val builtInModels: List<String>,
+    val supportsModelCatalog: Boolean = true,
 ) {
     LOCAL_SERVER(
         defaultModel = DEFAULT_TRANSLATION_MODEL,
@@ -61,6 +62,11 @@ enum class TranslationProvider(
             "grok-4.20-multi-agent-0309",
         ),
     ),
+    OPENROUTER(
+        defaultModel = "openrouter/auto",
+        builtInModels = emptyList(),
+        supportsModelCatalog = false,
+    ),
     CHATGPT_WEB(
         defaultModel = "chatgpt-web",
         builtInModels = listOf("chatgpt-web"),
@@ -68,7 +74,7 @@ enum class TranslationProvider(
     ;
 
     val usesCloudProvider: Boolean
-        get() = this == GEMINI || this == OPENAI || this == GROK
+        get() = this == GEMINI || this == OPENAI || this == GROK || this == OPENROUTER
 
     val usesGatewayProvider: Boolean
         get() = this != LOCAL_SERVER
@@ -83,39 +89,25 @@ enum class TranslationProvider(
     }
 }
 
-internal fun TranslationProvider.acceptsDiscoveredModel(modelId: String): Boolean {
+private val CLOUD_MODEL_ID_PATTERN = Regex("^[A-Za-z0-9~][A-Za-z0-9._~:/-]{0,255}$")
+
+/** Validates a manually entered cloud model identifier before it reaches the gateway. */
+internal fun TranslationProvider.acceptsModelName(modelId: String): Boolean {
     val id = modelId.trim().lowercase()
     if (id.isEmpty() || id.length > 256) return false
     return when (this) {
         TranslationProvider.LOCAL_SERVER -> true
-        TranslationProvider.GEMINI -> id.startsWith("gemini-") && listOf(
-            "audio",
-            "embedding",
-            "image",
-            "live",
-            "omni",
-            "robotics",
-            "transcribe",
-            "tts",
-        ).none(id::contains)
-        TranslationProvider.OPENAI -> id.startsWith("gpt-") && listOf(
-            "audio",
-            "chat",
-            "codex",
-            "cyber",
-            "image",
-            "realtime",
-            "search",
-            "transcribe",
-            "tts",
-        ).none(id::contains)
-        TranslationProvider.GROK -> id.startsWith("grok-") && listOf(
-            "audio",
-            "image",
-            "imagine",
-            "video",
-            "voice",
-        ).none(id::contains)
+        TranslationProvider.GEMINI ->
+            CLOUD_MODEL_ID_PATTERN.matches(id) && id.startsWith("gemini-")
+        TranslationProvider.OPENAI -> CLOUD_MODEL_ID_PATTERN.matches(id) && (
+            id.startsWith("gpt-") ||
+                id.startsWith("chatgpt-") ||
+                (id.length > 1 && id[0] == 'o' && id[1].isDigit())
+            )
+        TranslationProvider.GROK ->
+            CLOUD_MODEL_ID_PATTERN.matches(id) && id.startsWith("grok-")
+        TranslationProvider.OPENROUTER ->
+            CLOUD_MODEL_ID_PATTERN.matches(id) && '/' in id
         TranslationProvider.CHATGPT_WEB -> id == "chatgpt-web"
     }
 }

@@ -188,6 +188,25 @@ class TranslationApiClientTest {
         assertEquals("{\"apiKey\":\"gemini-key\"}", request.body.readUtf8())
     }
 
+    @Test
+    fun `sends an OpenRouter credential only to the translation server`() = runTest {
+        server.enqueue(
+            MockResponse().setBody("""{"provider":"openrouter","configured":true}"""),
+        )
+
+        TranslationApiClient(OkHttpClient()).saveProviderCredential(
+            baseUrl = server.url("/").toString(),
+            apiToken = "gateway-token",
+            provider = tw.luitl.noveltranslator.translation.TranslationProvider.OPENROUTER,
+            apiKey = "openrouter-key",
+        )
+
+        val request = server.takeRequest()
+        assertEquals("/v1/providers/openrouter/credential", request.path)
+        assertEquals("Bearer gateway-token", request.getHeader("Authorization"))
+        assertEquals("{\"apiKey\":\"openrouter-key\"}", request.body.readUtf8())
+    }
+
     @Test(expected = TranslationApiException::class)
     fun `rejects response from a different model`() = runTest {
         server.enqueue(

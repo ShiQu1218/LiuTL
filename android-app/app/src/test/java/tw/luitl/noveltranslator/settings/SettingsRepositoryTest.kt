@@ -201,6 +201,50 @@ class SettingsRepositoryTest {
     }
 
     @Test
+    fun `manually entered cloud models persist per provider and can be removed`() = runTest {
+        val store = MemorySettingsStore()
+        val repository = SettingsRepository(store)
+        val savedModelNames = savedModelNamesWith(
+            savedModelNames = mapOf(
+                TranslationProvider.GROK to listOf("grok-4.6"),
+            ),
+            provider = TranslationProvider.OPENROUTER,
+            modelName = " anthropic/claude-sonnet-4.6 ",
+        )
+
+        repository.save(
+            AppSettings(
+                apiToken = "gateway-token",
+                translationProvider = TranslationProvider.OPENROUTER,
+                translationModel = "anthropic/claude-sonnet-4.6",
+                savedModelNames = savedModelNames,
+            ),
+        )
+
+        val reloaded = SettingsRepository(store).settings.first()
+        assertEquals(
+            listOf("anthropic/claude-sonnet-4.6"),
+            reloaded.savedModelNames[TranslationProvider.OPENROUTER],
+        )
+        assertEquals(
+            listOf("grok-4.6"),
+            reloaded.savedModelNames[TranslationProvider.GROK],
+        )
+
+        repository.save(
+            reloaded.copy(
+                savedModelNames = reloaded.savedModelNames - TranslationProvider.OPENROUTER,
+            ),
+        )
+
+        assertEquals(
+            null,
+            SettingsRepository(store).settings.first()
+                .savedModelNames[TranslationProvider.OPENROUTER],
+        )
+    }
+
+    @Test
     fun `selected cloud API provider requires a gateway token`() = runTest {
         val repository = SettingsRepository(MemorySettingsStore())
 

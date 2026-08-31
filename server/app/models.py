@@ -18,6 +18,7 @@ class TranslationProvider(str, Enum):
     GEMINI = "gemini"
     OPENAI = "openai"
     GROK = "grok"
+    OPENROUTER = "openrouter"
     CHATGPT_WEB = "chatgpt_web"
 
     @property
@@ -26,6 +27,7 @@ class TranslationProvider(str, Enum):
             TranslationProvider.GEMINI,
             TranslationProvider.OPENAI,
             TranslationProvider.GROK,
+            TranslationProvider.OPENROUTER,
         }
 
     @property
@@ -164,7 +166,7 @@ class TranslateRequest(BaseModel):
         return value
 
     @model_validator(mode="after")
-    def reject_duplicate_item_ids(self) -> "TranslateRequest":
+    def reject_duplicate_item_ids(self) -> TranslateRequest:
         ids = [item.id for item in self.items]
         if len(ids) != len(set(ids)):
             raise ValueError("item ids must be unique within a request")

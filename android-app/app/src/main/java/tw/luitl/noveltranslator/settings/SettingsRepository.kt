@@ -12,10 +12,14 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.decodeFromString
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.io.IOException
 import tw.luitl.noveltranslator.translation.TranslationProvider
-import tw.luitl.noveltranslator.translation.acceptsDiscoveredModel
+import tw.luitl.noveltranslator.translation.acceptsModelName
 
 // Tailscale Serve provides the private HTTPS endpoint for this deployment.
 const val DEFAULT_SERVER_BASE_URL = "https://luis.tail640157.ts.net/"
@@ -28,6 +32,7 @@ private val LEGACY_SERVER_BASE_URLS = setOf(
 const val DEFAULT_TRANSLATION_MODEL = "qwen3.5-9b"
 const val DEFAULT_SOURCE_LANGUAGE = "auto"
 const val DEFAULT_TARGET_LANGUAGE = "zh-Hant-TW"
+private const val MAX_SAVED_MODEL_NAMES_PER_PROVIDER = 50
 
 enum class TranslationDisplayPreference {
     ORIGINAL,
@@ -45,7 +50,19 @@ data class AppSettings(
     val translationProvider: TranslationProvider = TranslationProvider.LOCAL_SERVER,
     /** Enables scoped novel terminology lookup and candidate retention. */
     val novelTerminologyMemoryEnabled: Boolean = true,
+    /** Manually entered cloud model identifiers, scoped to their selected provider. */
+    val savedModelNames: Map<TranslationProvider, List<String>> = emptyMap(),
 )
+
+@Serializable
+private data class StoredModelName(
+    val provider: String,
+    val model: String,
+)
+
+private val savedModelNamesJson = Json {
+    ignoreUnknownKeys = true
+}
 
 private val Context.dataStore by preferencesDataStore(name = "app_settings")
 
@@ -66,6 +83,7 @@ private class DataStoreSettingsStore(context: Context) : SettingsStore {
         val showOriginal = booleanPreferencesKey("show_original")
         val translationProvider = stringPreferencesKey("translation_provider")
         val novelTerminologyMemoryEnabled = booleanPreferencesKey("novel_terminology_memory_enabled")
+        val savedModelNames = stringPreferencesKey("saved_model_names")
         // Version 0.2.4 stored cloud API keys in the app. Remove these legacy keys as
         // soon as settings are opened; cloud credentials now live only on the server.
         val legacyGeminiApiKey = stringPreferencesKey("gemini_api_key")
@@ -132,6 +150,9 @@ private class DataStoreSettingsStore(context: Context) : SettingsStore {
                 novelTerminologyMemoryEnabled = runCatching {
                     preferences[Keys.novelTerminologyMemoryEnabled]
                 }.getOrNull() ?: true,
+                savedModelNames = decodeSavedModelNames(
+                    runCatching { preferences[Keys.savedModelNames] }.getOrNull(),
+                ),
             )
         }
 
@@ -146,6 +167,12 @@ private class DataStoreSettingsStore(context: Context) : SettingsStore {
             preferences[Keys.displayMode] = settings.displayMode.name
             preferences[Keys.translationProvider] = settings.translationProvider.name
             preferences[Keys.novelTerminologyMemoryEnabled] = settings.novelTerminologyMemoryEnabled
+            val savedModelNames = encodeSavedModelNames(settings.savedModelNames)
+            if (savedModelNames == null) {
+                preferences.remove(Keys.savedModelNames)
+            } else {
+                preferences[Keys.savedModelNames] = savedModelNames
+            }
             preferences.remove(Keys.legacyGeminiApiKey)
             preferences.remove(Keys.legacyOpenAiApiKey)
             preferences.remove(Keys.legacyGrokApiKey)
@@ -255,12 +282,13 @@ class SettingsRepository private constructor(
 
 private fun validateSettings(settings: AppSettings): AppSettings {
     val model = settings.translationModel.trim()
+    val savedModelNames = normalizeSavedModelNames(settings.savedModelNames)
     val sourceLanguage = settings.sourceLanguage.trim()
     val targetLanguage = settings.targetLanguage.trim()
     require(model.isNotEmpty()) { "請選擇翻譯模型" }
     require(
         settings.translationProvider == TranslationProvider.LOCAL_SERVER ||
-            settings.translationProvider.acceptsDiscoveredModel(model),
+            settings.translationProvider.acceptsModelName(model),
     ) { "所選模型不適用於目前的翻譯服務" }
     require(sourceLanguage.isNotEmpty()) { "請選擇來源語言" }
     require(targetLanguage.isNotEmpty()) { "請選擇目標語言" }
@@ -275,15 +303,17 @@ private fun validateSettings(settings: AppSettings): AppSettings {
         translationModel = model,
         sourceLanguage = sourceLanguage,
         targetLanguage = targetLanguage,
+        savedModelNames = savedModelNames,
     )
 }
 
 internal fun sanitizeStoredSettings(settings: AppSettings): AppSettings {
     val storedModel = settings.translationModel.trim()
+    val savedModelNames = normalizeSavedModelNames(settings.savedModelNames)
     val model = storedModel.takeIf { value ->
         value.isNotEmpty() && (
             settings.translationProvider == TranslationProvider.LOCAL_SERVER ||
-                settings.translationProvider.acceptsDiscoveredModel(value)
+                settings.translationProvider.acceptsModelName(value)
             )
     } ?: settings.translationProvider.defaultModel
     return settings.copy(
@@ -295,7 +325,76 @@ internal fun sanitizeStoredSettings(settings: AppSettings): AppSettings {
             .ifEmpty { DEFAULT_SOURCE_LANGUAGE },
         targetLanguage = settings.targetLanguage.trim()
             .ifEmpty { DEFAULT_TARGET_LANGUAGE },
+        savedModelNames = savedModelNames,
     )
+}
+
+/** Adds a manually entered model at the top of its provider-specific saved list. */
+internal fun savedModelNamesWith(
+    savedModelNames: Map<TranslationProvider, List<String>>,
+    provider: TranslationProvider,
+    modelName: String,
+): Map<TranslationProvider, List<String>> {
+    val normalized = normalizeSavedModelNames(savedModelNames)
+    val model = modelName.trim()
+    if (!provider.usesCloudProvider || !provider.acceptsModelName(model)) {
+        return normalized
+    }
+    val models = listOf(model) + normalized[provider].orEmpty().filterNot {
+        it.equals(model, ignoreCase = true)
+    }
+    return normalized + (provider to models.take(MAX_SAVED_MODEL_NAMES_PER_PROVIDER))
+}
+
+internal fun normalizeSavedModelNames(
+    savedModelNames: Map<TranslationProvider, List<String>>,
+): Map<TranslationProvider, List<String>> {
+    val normalized = linkedMapOf<TranslationProvider, List<String>>()
+    savedModelNames.forEach { (provider, models) ->
+        if (!provider.usesCloudProvider) return@forEach
+        val accepted = models.asSequence()
+            .map(String::trim)
+            .filter(provider::acceptsModelName)
+            .distinctBy(String::lowercase)
+            .take(MAX_SAVED_MODEL_NAMES_PER_PROVIDER)
+            .toList()
+        if (accepted.isNotEmpty()) {
+            normalized[provider] = accepted
+        }
+    }
+    return normalized
+}
+
+private fun decodeSavedModelNames(
+    storedValue: String?,
+): Map<TranslationProvider, List<String>> {
+    val entries = storedValue?.takeIf(String::isNotBlank)?.let { value ->
+        runCatching {
+            savedModelNamesJson.decodeFromString<List<StoredModelName>>(value)
+        }.getOrDefault(emptyList())
+    }.orEmpty()
+    val savedModelNames = linkedMapOf<TranslationProvider, MutableList<String>>()
+    entries.forEach { entry ->
+        val provider = TranslationProvider.entries.firstOrNull {
+            it.wireName == entry.provider.trim().lowercase()
+        } ?: return@forEach
+        savedModelNames.getOrPut(provider) { mutableListOf() }.add(entry.model)
+    }
+    return normalizeSavedModelNames(savedModelNames)
+}
+
+private fun encodeSavedModelNames(
+    savedModelNames: Map<TranslationProvider, List<String>>,
+): String? {
+    val entries = normalizeSavedModelNames(savedModelNames)
+        .flatMap { (provider, models) ->
+            models.map { model ->
+                StoredModelName(provider = provider.wireName, model = model)
+            }
+        }
+    return entries.takeIf { it.isNotEmpty() }?.let {
+        savedModelNamesJson.encodeToString(it)
+    }
 }
 
 fun normalizeBaseUrl(value: String): String {

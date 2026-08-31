@@ -29,6 +29,7 @@ import tw.luitl.noveltranslator.settings.AppSettings
 import tw.luitl.noveltranslator.settings.DEFAULT_SERVER_BASE_URL
 import tw.luitl.noveltranslator.settings.SettingsRepository
 import tw.luitl.noveltranslator.settings.TranslationDisplayPreference
+import tw.luitl.noveltranslator.settings.savedModelNamesWith
 import tw.luitl.noveltranslator.translation.TranslationCacheMode
 import tw.luitl.noveltranslator.translation.TranslationEngine
 import tw.luitl.noveltranslator.translation.TranslationOptions
@@ -88,6 +89,9 @@ data class NovelUiState(
     val providerApiKeyDraft: String = "",
     val configuredCloudProviders: Set<TranslationProvider> = emptySet(),
     val modelName: String = AppSettings().translationModel,
+    val savedModelNames: Map<TranslationProvider, List<String>> = emptyMap(),
+    /** True only while the settings sheet contains a newly typed cloud model name. */
+    val isModelNameManuallyEntered: Boolean = false,
     val sourceLanguage: String = AppSettings().sourceLanguage,
     val targetLanguage: String = AppSettings().targetLanguage,
     val novelTerminologyMemoryEnabled: Boolean = AppSettings().novelTerminologyMemoryEnabled,
@@ -161,11 +165,15 @@ class NovelViewModel(
                         apiToken = settings.apiToken,
                         translationProvider = settings.translationProvider,
                         modelName = settings.translationModel,
+                        savedModelNames = settings.savedModelNames,
+                        isModelNameManuallyEntered = false,
                         sourceLanguage = settings.sourceLanguage,
                         targetLanguage = settings.targetLanguage,
                         novelTerminologyMemoryEnabled = settings.novelTerminologyMemoryEnabled,
                         availableModels = (
-                            settings.translationProvider.builtInModels + settings.translationModel
+                            settings.translationProvider.builtInModels +
+                                settings.savedModelNames[settings.translationProvider].orEmpty() +
+                                settings.translationModel
                             ).distinct(),
                         displayMode = if (isInitialLoad) {
                             settings.displayMode.toDisplayMode()
@@ -252,8 +260,13 @@ class NovelViewModel(
             state.copy(
                 translationProvider = provider,
                 modelName = model,
-                availableModels = (provider.builtInModels + model).distinct(),
+                availableModels = (
+                    provider.builtInModels +
+                        state.savedModelNames[provider].orEmpty() +
+                        model
+                    ).distinct(),
                 providerApiKeyDraft = "",
+                isModelNameManuallyEntered = false,
                 isModelListLoading = false,
                 errorMessage = null,
                 translationSettingsError = null,
@@ -269,6 +282,42 @@ class NovelViewModel(
         _uiState.update {
             it.copy(
                 modelName = value,
+                isModelNameManuallyEntered = false,
+                translationSettingsError = null,
+            )
+        }
+    }
+
+    fun onManualModelNameChanged(value: String) {
+        _uiState.update {
+            it.copy(
+                modelName = value,
+                isModelNameManuallyEntered = true,
+                translationSettingsError = null,
+            )
+        }
+    }
+
+    fun onSavedModelNameRemoved(value: String) {
+        val model = value.trim()
+        if (model.isEmpty()) return
+        _uiState.update { state ->
+            val provider = state.translationProvider
+            val remaining = state.savedModelNames[provider].orEmpty().filterNot {
+                it.equals(model, ignoreCase = true)
+            }
+            val savedModelNames = state.savedModelNames.toMutableMap().apply {
+                if (remaining.isEmpty()) {
+                    remove(provider)
+                } else {
+                    put(provider, remaining)
+                }
+            }
+            state.copy(
+                savedModelNames = savedModelNames,
+                availableModels = (
+                    provider.builtInModels + remaining + state.modelName
+                    ).distinct(),
                 translationSettingsError = null,
             )
         }
@@ -322,6 +371,24 @@ class NovelViewModel(
         modelCatalogJob?.cancel()
         val snapshot = _uiState.value
         if (snapshot.translationProvider != provider) return
+        if (!provider.supportsModelCatalog) {
+            _uiState.update { state ->
+                if (state.translationProvider != provider) {
+                    state
+                } else {
+                    state.copy(
+                        availableModels = (
+                            provider.builtInModels +
+                                state.savedModelNames[provider].orEmpty() +
+                                state.modelName
+                            ).distinct(),
+                        isModelListLoading = false,
+                        translationSettingsError = null,
+                    )
+                }
+            }
+            return
+        }
         val shouldLoad =
             provider == TranslationProvider.LOCAL_SERVER || snapshot.apiToken.isNotBlank()
         _uiState.update { state ->
@@ -330,7 +397,9 @@ class NovelViewModel(
             } else {
                 state.copy(
                     availableModels = (
-                        provider.builtInModels + state.modelName
+                        provider.builtInModels +
+                            state.savedModelNames[provider].orEmpty() +
+                            state.modelName
                         ).distinct(),
                     isModelListLoading = shouldLoad,
                     translationSettingsError = null,
@@ -354,6 +423,7 @@ class NovelViewModel(
                         state.copy(
                             availableModels = (
                                 provider.builtInModels +
+                                    state.savedModelNames[provider].orEmpty() +
                                     catalog.models.map { model -> model.id } +
                                     state.modelName
                                 ).distinct(),
@@ -426,8 +496,12 @@ class NovelViewModel(
                 translationProvider = settings.translationProvider,
                 providerApiKeyDraft = "",
                 modelName = settings.translationModel,
+                savedModelNames = settings.savedModelNames,
+                isModelNameManuallyEntered = false,
                 availableModels = (
-                    settings.translationProvider.builtInModels + settings.translationModel
+                    settings.translationProvider.builtInModels +
+                        settings.savedModelNames[settings.translationProvider].orEmpty() +
+                        settings.translationModel
                     ).distinct(),
                 sourceLanguage = settings.sourceLanguage,
                 targetLanguage = settings.targetLanguage,
@@ -454,6 +528,15 @@ class NovelViewModel(
         }
         viewModelScope.launch {
             runCatching {
+                val savedModelNames = if (draft.isModelNameManuallyEntered) {
+                    savedModelNamesWith(
+                        draft.savedModelNames,
+                        draft.translationProvider,
+                        draft.modelName,
+                    )
+                } else {
+                    draft.savedModelNames
+                }
                 val normalized = settingsRepository.normalize(
                     AppSettings(
                         serverBaseUrl = draft.serverBaseUrl,
@@ -464,6 +547,7 @@ class NovelViewModel(
                         targetLanguage = draft.targetLanguage,
                         displayMode = draft.displayMode.toPreference(),
                         novelTerminologyMemoryEnabled = draft.novelTerminologyMemoryEnabled,
+                        savedModelNames = savedModelNames,
                     ),
                 )
                 if (normalized.translationProvider.usesCloudProvider) {
@@ -506,8 +590,12 @@ class NovelViewModel(
                         translationProvider = saved.translationProvider,
                         providerApiKeyDraft = "",
                         modelName = saved.translationModel,
+                        savedModelNames = saved.savedModelNames,
+                        isModelNameManuallyEntered = false,
                         availableModels = (
-                            saved.translationProvider.builtInModels + saved.translationModel
+                            saved.translationProvider.builtInModels +
+                                saved.savedModelNames[saved.translationProvider].orEmpty() +
+                                saved.translationModel
                             ).distinct(),
                         sourceLanguage = saved.sourceLanguage,
                         targetLanguage = saved.targetLanguage,

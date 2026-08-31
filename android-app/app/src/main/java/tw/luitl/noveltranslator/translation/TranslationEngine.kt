@@ -354,7 +354,9 @@ class TranslationEngine(
                 )
             }
 
-        val remoteNamespace = if (contextStateKey.isNotEmpty()) {
+        val remoteNamespace = if (
+            contextStateKey.isNotEmpty() || !options.provider.supportsModelCatalog
+        ) {
             null
         } else if (
             options.provider == TranslationProvider.LOCAL_SERVER &&

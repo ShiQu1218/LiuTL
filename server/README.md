@@ -1,6 +1,6 @@
 # 本地小說翻譯伺服器
 
-Python 3.11+ / FastAPI 服務，透過 LM Studio、Gemini／OpenAI／xAI API 或本機 ChatGPT Web Browser Bridge 翻譯段落，並以 SQLite 持久化逐段快取。相同章節、provider、模型、來源語言、目標語言及原文再次送入時，不會重跑模型。
+Python 3.11+ / FastAPI 服務，透過 LM Studio、Gemini／OpenAI／xAI／OpenRouter API 或本機 ChatGPT Web Browser Bridge 翻譯段落，並以 SQLite 持久化逐段快取。相同章節、provider、模型、來源語言、目標語言及原文再次送入時，不會重跑模型。
 
 ## 本機啟動
 
@@ -85,6 +85,7 @@ macOS／Linux 將虛擬環境執行檔路徑換成 `.venv/bin/python`。預設 p
 - `GET /ready`：確認 SQLite 可讀取、LM Studio `/v1/models` 可連線，且設定的模型 ID 與 LM Studio 公告的 identifier 完全一致；異常時回傳結構化 `503`。此端點在 tailnet／Serve 邊界內保持免 token，會顯示模型 ID 與 `cacheNamespace`。
 - `GET /v1/models`：未指定 provider 時，合併 configured default 與 LM Studio 公告模型、依 ID 去重，並為每個模型回傳獨立的 `cacheNamespace`。configured default 即使暫時未被 LM Studio 公告也會列出；實際可用性由 `/ready` 驗證。此本機模式清單與健康檢查相同，在 tailnet／Serve 邊界內保持免 token。
 - `GET /v1/models?provider=gemini|openai|grok`：回傳該雲端服務的內建文字模型，並在伺服器已有加密憑證時合併帳號可用模型；需要 `API_BEARER_TOKEN`。
+- `GET /v1/models?provider=openrouter`：只回傳 `openrouter/auto` 預設模型，不讀取 OpenRouter 龐大的遠端目錄；其他模型 ID 由 App 手動輸入後透過翻譯請求使用。
 - `GET /v1/models?provider=chatgpt_web`：透過 localhost bridge 驗證登入狀態並回傳 `chatgpt-web`；需要 `API_BEARER_TOKEN`。
 
 健康檢查格式：
@@ -119,7 +120,7 @@ macOS／Linux 將虛擬環境執行檔路徑換成 `.venv/bin/python`。預設 p
 App 將服務商 API 金鑰傳給這兩個受 token 保護的端點；伺服器只回傳「是否已設定」，不會回傳金鑰：
 
 - `GET /v1/providers`
-- `PUT /v1/providers/{gemini|openai|grok}/credential`
+- `PUT /v1/providers/{gemini|openai|grok|openrouter}/credential`
 
 上傳範例：
 
@@ -152,7 +153,7 @@ Content-Type: application/json
 }
 ```
 
-`provider` 可為 `local_server`、`gemini`、`openai`、`grok` 或 `chatgpt_web`；省略時為 `local_server`。`model` 可省略；本機模式使用 `TRANSLATION_MODEL`，API 模式使用各 provider 預設模型，ChatGPT Web 使用 `chatgpt-web`。`cacheMode` 預設為 `persistent`；設為 `ephemeral` 時略過伺服器譯文快取並強制術語脈絡為當次 session，不會寫入 SQLite 譯文或詞表。不同 provider 或模型會使用不同的伺服器與 App 快取 namespace。
+`provider` 可為 `local_server`、`gemini`、`openai`、`grok`、`openrouter` 或 `chatgpt_web`；省略時為 `local_server`。`model` 可省略；本機模式使用 `TRANSLATION_MODEL`，API 模式使用各 provider 預設模型，ChatGPT Web 使用 `chatgpt-web`。Gemini、OpenAI、xAI 與 OpenRouter 的模型名稱都可手動指定；OpenRouter 使用 `provider/model` ID，例如 `anthropic/claude-sonnet-4.6`。`cacheMode` 預設為 `persistent`；設為 `ephemeral` 時略過伺服器譯文快取並強制術語脈絡為當次 session，不會寫入 SQLite 譯文或詞表。不同 provider 或模型會使用不同的伺服器與 App 快取 namespace。
 
 回應順序與輸入一致：
 

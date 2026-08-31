@@ -1,8 +1,8 @@
 # 翻譯劉覽器
 
-「翻譯劉覽器」是以原生 Kotlin／Jetpack Compose 製作的 Android 小說瀏覽器，翻譯可由 Tailscale tailnet 後方的本地 LLM、同一台翻譯伺服器代理的 Gemini／OpenAI GPT／xAI Grok API，或本機已登入的 ChatGPT Web Browser Bridge 完成。App 採 Safari 風格的內容優先版面，提供底部網址列、上一頁／下一頁、WebView Cookie 登入、分頁、書籤，以及原文／雙語／譯文三種顯示模式。進入章節後點按網址列旁的「文/A」，會先翻譯目前 viewport，再預取下方有限段落；已翻譯內容會在手機與伺服器快取，之後開啟相同內容可直接重用。主畫面不放常駐顯示模式列。
+「翻譯劉覽器」是以原生 Kotlin／Jetpack Compose 製作的 Android 小說瀏覽器，翻譯可由 Tailscale tailnet 後方的本地 LLM、同一台翻譯伺服器代理的 Gemini／OpenAI GPT／xAI Grok／OpenRouter API，或本機已登入的 ChatGPT Web Browser Bridge 完成。App 採 Safari 風格的內容優先版面，提供底部網址列、上一頁／下一頁、WebView Cookie 登入、分頁、書籤，以及原文／雙語／譯文三種顯示模式。進入章節後點按網址列旁的「文/A」，會先翻譯目前 viewport，再預取下方有限段落；已翻譯內容會在手機與伺服器快取，之後開啟相同內容可直接重用。主畫面不放常駐顯示模式列。
 
-本機模式預設模型是 `qwen3.5-9b`，預設來源語言為自動偵測、目標語言為台灣繁體中文；長按「文/A」可選擇本機伺服器、Gemini API、OpenAI GPT API、xAI Grok API 或 ChatGPT Web，並調整模型、語言與原文／雙語／譯文顯示模式。API Provider 的金鑰交由翻譯伺服器加密保存；ChatGPT Web 則使用伺服器主機外部的持久化 browser profile。
+本機模式預設模型是 `qwen3.5-9b`，預設來源語言為自動偵測、目標語言為台灣繁體中文；長按「文/A」可選擇本機伺服器、Gemini API、OpenAI GPT API、xAI Grok API、OpenRouter API 或 ChatGPT Web，並調整模型、語言與原文／雙語／譯文顯示模式。所有雲端 API 都可直接輸入模型名稱，輸入並儲存後會加入可管理的 Provider 專屬清單；OpenRouter 僅使用手動模型 ID，不下載完整模型目錄。API Provider 的金鑰交由翻譯伺服器加密保存；ChatGPT Web 則使用伺服器主機外部的持久化 browser profile。
 
 ## 第一版功能
 
@@ -25,7 +25,7 @@
 - backend 維持 `127.0.0.1:8787`，Serve 只在 tailnet 內提供 `443/TCP`；路由器不建立任何 inbound port forwarding。
 - LM Studio 的 `1234/TCP` 與 ChatGPT Web Bridge 的 `8765/TCP` 都維持 loopback-only。
 - App 以原生 HTTPS client 呼叫翻譯伺服器；API token 不會注入小說頁面或 DOM。
-- Gemini、OpenAI 與 xAI 金鑰由 App 一次傳給翻譯伺服器，使用伺服器的 `CREDENTIAL_ENCRYPTION_KEY` 加密後保存；App、WebView、小說頁面與 DOM 都不保存服務商金鑰。
+- Gemini、OpenAI、xAI 與 OpenRouter 金鑰由 App 一次傳給翻譯伺服器，使用伺服器的 `CREDENTIAL_ENCRYPTION_KEY` 加密後保存；App、WebView、小說頁面與 DOM 都不保存服務商金鑰。
 - ChatGPT Web 登入資料只保存在伺服器主機的外部 browser profile；bridge 固定監聽 `127.0.0.1`，repository 不保存密碼、token、cookie 或 profile。
 - App 的遠端翻譯 API 一律使用 HTTPS；HTTP 僅限 loopback 開發用途。HTTP 小說頁仍可由 WebView 顯示。
 
@@ -39,7 +39,7 @@ flowchart LR
     S["翻譯 API<br/>loopback :8787"]
     C[("持久化翻譯快取")]
     L["LM Studio<br/>localhost :1234<br/>預設 qwen3.5-9b"]
-    P["Gemini / OpenAI / xAI<br/>官方 HTTPS API"]
+    P["Gemini / OpenAI / xAI / OpenRouter<br/>官方 HTTPS API"]
     B["ChatGPT Web Bridge<br/>127.0.0.1:8765"]
     G["持久化 Browser Profile<br/>ChatGPT Web"]
 
@@ -53,7 +53,7 @@ flowchart LR
     B -->|"Browser automation"| G
 ```
 
-本機模式透過 `GET /v1/models` 取得伺服器設定的預設模型、LM Studio 公告模型及各模型的 `cacheNamespace`；API 與 ChatGPT Web 模式由同一端點依 provider 回傳可用文字模型。翻譯請求都會明確帶入選定的 provider、模型與語言。詳細資料流與隱私邊界見[系統架構](docs/architecture.md)。
+本機模式透過 `GET /v1/models` 取得伺服器設定的預設模型、LM Studio 公告模型及各模型的 `cacheNamespace`；Gemini、OpenAI、xAI API 可由同一端點取得可用文字模型，OpenRouter 僅接受手動模型 ID。翻譯請求都會明確帶入選定的 provider、模型與語言。詳細資料流與隱私邊界見[系統架構](docs/architecture.md)。
 
 ## 專案目錄
 
@@ -69,7 +69,7 @@ flowchart LR
 雲端 API 也需要下列翻譯伺服器與 Tailscale Serve HTTPS 連線：App 只把服務商金鑰送至翻譯伺服器加密保存，之後由伺服器代理服務商 HTTPS API。只有本機 LLM 模式需要 LM Studio。
 
 1. 在 LM Studio 載入 `qwen3.5-9b` 或其他要使用的模型，啟動 OpenAI-compatible local server。使用 Compose 時需開啟 **Serve on Local Network** 與 **Require Authentication**，並把 LM Studio token 填入 `server/.env` 的 `LM_STUDIO_API_KEY`；直接在 host 執行 API 時，讓 LM Studio 保持 loopback-only。
-2. Windows 不使用 Docker 時，可雙擊根目錄的 `啟動後端控制台.bat`，從 GUI 分別開關 Tailscale Serve、翻譯 API、ChatGPT Web Bridge、開啟登入視窗及查看即時日誌。首次會建立 `server/.venv`、安裝 runtime dependencies，並從範本建立 `server/.env`。後端維持 `127.0.0.1:8787`；設定至少 32 字元的 `API_BEARER_TOKEN`、`API_EXPOSURE_HOST=<MAGICDNS_HOST>` 與 `TAILSCALE_SERVE_ENABLED=true`。要使用 Gemini／OpenAI／xAI，另設定一次 `CREDENTIAL_ENCRYPTION_KEY`。
+2. Windows 不使用 Docker 時，可雙擊根目錄的 `啟動後端控制台.bat`，從 GUI 分別開關 Tailscale Serve、翻譯 API、ChatGPT Web Bridge、開啟登入視窗及查看即時日誌。首次會建立 `server/.venv`、安裝 runtime dependencies，並從範本建立 `server/.env`。後端維持 `127.0.0.1:8787`；設定至少 32 字元的 `API_BEARER_TOKEN`、`API_EXPOSURE_HOST=<MAGICDNS_HOST>` 與 `TAILSCALE_SERVE_ENABLED=true`。要使用 Gemini／OpenAI／xAI／OpenRouter，另設定一次 `CREDENTIAL_ENCRYPTION_KEY`。
 3. 使用 Docker 時，建立 server 設定並啟動翻譯 API：
 
    ```powershell

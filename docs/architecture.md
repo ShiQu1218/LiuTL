@@ -8,7 +8,7 @@
 4. 使用者進入章節後，點按網址列旁的「文/A」才開始送出內容；長按則開啟翻譯服務、伺服器連線、雲端 API 金鑰、模型、來源語言、目標語言及原文／雙語／譯文設定。雲端金鑰只在 App 畫面暫存到伺服器確認加密保存。隱密瀏覽停用書籤，但可用 `cacheMode=ephemeral` 翻譯；App 只使用當次隱密工作階段的記憶體快取，翻譯伺服器不讀寫 SQLite 譯文快取，並將術語脈絡限制於當次 session。內容仍會傳送至所選翻譯服務。
 5. 翻譯先提交可視範圍段落，結果依批次以純文字插入；捲動時重新偵測 viewport，優先處理可視段落並預取其後有限段落。
 6. 使用者可在長按「文/A」的翻譯設定中切換原文、雙語、譯文三種模式；選擇時立即預覽，儲存後精確持久化。主畫面不放常駐模式列。譯文模式只隱藏已取得譯文的原文段落，尚未翻譯的內容仍顯示。
-7. 本機模式依選定模型由 `/health` 或 `/v1/models` 取得不透明 `cacheNamespace`；Gemini、OpenAI、xAI 與 ChatGPT Web 模式也由翻譯伺服器依 provider 與模型回傳 namespace。服務、模型、提示版本、來源語言或目標語言改變後，不會命中其他設定的譯文。
+7. 本機模式依選定模型由 `/health` 或 `/v1/models` 取得不透明 `cacheNamespace`；Gemini、OpenAI、xAI、OpenRouter 與 ChatGPT Web 模式也由翻譯伺服器依 provider 與模型回傳 namespace。OpenRouter 僅接受手動模型 ID，不讀取完整遠端目錄。服務、模型、提示版本、來源語言或目標語言改變後，不會命中其他設定的譯文。
 
 ## 元件與責任
 
@@ -23,7 +23,7 @@
 | Tailscale Serve | 在 tailnet 內終止 HTTPS 並反向代理至 backend loopback | 使用 Funnel 或接受公開流量 |
 | 翻譯 API | 驗證請求、加密保存雲端金鑰、列出模型、切批、快取、限制資源、呼叫 LLM／服務商 API | 瀏覽器控制權、可執行工具的 LLM agent |
 | LM Studio | 公告可用模型並產生翻譯，預設使用 `qwen3.5-9b` | 公網 listener 或路由器 port forwarding |
-| Gemini／OpenAI／xAI API | 由翻譯伺服器列出帳號可用模型並產生結構化翻譯 | 網站 Cookie、WebView 或其他服務的 API 金鑰 |
+| Gemini／OpenAI／xAI／OpenRouter API | 由翻譯伺服器產生結構化翻譯；OpenRouter 只接受手動模型 ID，不抓取完整目錄 | 網站 Cookie、WebView 或其他服務的 API 金鑰 |
 | ChatGPT Web Bridge | 在 `127.0.0.1` 序列化 browser worker、送出 prompt、觀察 DOM 並以 SSE 回傳累積文字；處理 cancel／timeout／UI 錯誤 | 對外 listener、Codex／MCP／tool calling |
 | ChatGPT browser profile | 在 repository 外持久保存使用者自行完成的 ChatGPT 登入狀態 | 專案原始碼、App DataStore、伺服器 SQLite |
 
@@ -87,7 +87,7 @@ sequenceDiagram
 
 `GET /v1/models` 與健康檢查相同，在 tailnet／Serve 邊界內免 API token；非本機 provider 的 `GET /v1/models?provider=...` 與翻譯一律使用 Bearer token，雲端 API 的 credential endpoints 亦同。任何非 loopback exposure 都在啟動時強制要求至少 32 字元 token。App 不把此 token 傳給 WebView。
 
-雲端 API 模式經過 Tailscale Serve HTTPS 到翻譯 API。App 只將所選服務金鑰上傳一次至受 token 保護的 credential endpoint；伺服器以 `CREDENTIAL_ENCRYPTION_KEY` 加密保存，並經官方 HTTPS 呼叫 Gemini `generateContent`、OpenAI Responses API 或 xAI Chat Completions。模型清單由伺服器合併內建文字模型與帳號模型 API 的過濾結果；翻譯回應必須符合結構化 schema 並通過段落 ID／非空白文字驗證才會寫入 Room 與伺服器 SQLite。
+雲端 API 模式經過 Tailscale Serve HTTPS 到翻譯 API。App 只將所選服務金鑰上傳一次至受 token 保護的 credential endpoint；伺服器以 `CREDENTIAL_ENCRYPTION_KEY` 加密保存，並經官方 HTTPS 呼叫 Gemini `generateContent`、OpenAI Responses API、xAI Chat Completions 或 OpenRouter OpenAI-compatible Chat Completions。Gemini、OpenAI 與 xAI 模型清單由伺服器合併內建文字模型與帳號模型 API 的過濾結果；OpenRouter 只接受 App 手動輸入並保存的模型 ID。翻譯回應必須符合結構化 schema 並通過段落 ID／非空白文字驗證才會寫入 Room 與伺服器 SQLite。
 
 ChatGPT Web 模式沿用同一個 `/v1/translate`、context、cache namespace 與 App 批次進度。後端 `ChatGPTWebProvider` 將 provider-neutral prompt 送到 `http://127.0.0.1:8765`；bridge 使用外部持久化 profile 開啟獨立 Temporary Chat、以集中 selector 擷取累積回覆並串流回後端。Client disconnect、切頁或 timeout 會取消 provider task、呼叫 bridge cancel endpoint 並觸發 ChatGPT stop action；只有完整且可解析的翻譯 JSON 會進入原 pipeline。
 
@@ -158,7 +158,7 @@ SHA-256({ version: 2,
 flowchart TB
     subgraph P["公開網路（不受信任）"]
         N["小說網站 / 搜尋引擎"]
-        CP["Gemini / OpenAI / xAI API"]
+        CP["Gemini / OpenAI / xAI / OpenRouter API"]
         CW["ChatGPT Web"]
     end
     subgraph M["手機"]
@@ -189,7 +189,7 @@ flowchart TB
 - 小說網站與搜尋引擎可照常看到 WebView 發出的網站請求；此部署未使用 exit node，Tailscale 不承載一般瀏覽流量。
 - WebView Cookie 可能包含網站登入狀態；分頁 URL、標題與書籤也構成瀏覽紀錄。
 - 本機模式下，被翻譯的章節文字、來源 URL／識別資訊、模型與語言選擇及譯文會經過手機、tailnet 與本地伺服器，並可能保存在手機 Room 與伺服器 SQLite。
-- 雲端 API 模式下，送出的段落文字、語言設定與模型先經翻譯伺服器，再交給所選 Gemini、OpenAI 或 xAI 服務處理；譯文與快取 metadata 會保存在手機 Room 與伺服器 SQLite，服務商 API 金鑰只以加密形式保存於伺服器 SQLite。
+- 雲端 API 模式下，送出的段落文字、語言設定與模型先經翻譯伺服器，再交給所選 Gemini、OpenAI、xAI 或 OpenRouter 服務處理；譯文與快取 metadata 會保存在手機 Room 與伺服器 SQLite，服務商 API 金鑰只以加密形式保存於伺服器 SQLite。
 - ChatGPT Web 模式下，相同翻譯 payload 會經本機 bridge 送到 ChatGPT；登入 cookie 只存在 repository 外 browser profile，段落與譯文仍使用既有 Room／SQLite 快取。
 - LM Studio 在本機執行時，翻譯本文不需送往雲端模型；模型下載、Tailscale control plane 與網站 DNS 仍各自可能產生一般連線中繼資料。
 - 備份檔等同可讀的閱讀紀錄，應放在加密磁碟並限制帳號權限。
@@ -217,5 +217,5 @@ flowchart TB
 - 翻譯 API 不依賴 Windows registry、固定磁碟代號或 shell；路徑、port、預設模型與 LM Studio URL 全部由環境變數控制。
 - 持久資料放在明確掛載的資料目錄，搬機時只需搬快取／設定，不搬容器層。
 - Compose 使用 Docker Desktop 在 Windows 與 macOS 皆可解析的 `host.docker.internal`；若 API 直接在 host 執行則改用 `127.0.0.1`。Docker 是選用部署方式。
-- App 依賴單一翻譯 HTTPS API 契約與 `/v1/models` 公告；伺服器可代理 Gemini、OpenAI、xAI 或同機 ChatGPT Web bridge，不依賴固定模型。
+- App 依賴單一翻譯 HTTPS API 契約與 `/v1/models` 公告；伺服器可代理 Gemini、OpenAI、xAI、OpenRouter 或同機 ChatGPT Web bridge，不依賴固定模型。
 - Android 系統備份已停用，避免 DataStore token、網站／瀏覽狀態與 Room 章節快取自動進入雲端備份；跨手機不搬本機快取時，仍可由 tailnet 後方的伺服器快取重用譯文。

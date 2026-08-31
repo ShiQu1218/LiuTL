@@ -485,6 +485,8 @@ private fun BrowserScreen(
             onDismiss = ::dismissTranslationSettings,
             onProviderChanged = viewModel::onTranslationProviderChanged,
             onModelChanged = viewModel::onModelNameChanged,
+            onManualModelChanged = viewModel::onManualModelNameChanged,
+            onRemoveSavedModel = viewModel::onSavedModelNameRemoved,
             onSourceLanguageChanged = viewModel::onSourceLanguageChanged,
             onTargetLanguageChanged = viewModel::onTargetLanguageChanged,
             onNovelTerminologyMemoryEnabledChanged =
@@ -2427,6 +2429,8 @@ private fun TranslationSettingsSheet(
     onDismiss: () -> Unit,
     onProviderChanged: (TranslationProvider) -> Unit,
     onModelChanged: (String) -> Unit,
+    onManualModelChanged: (String) -> Unit,
+    onRemoveSavedModel: (String) -> Unit,
     onSourceLanguageChanged: (String) -> Unit,
     onTargetLanguageChanged: (String) -> Unit,
     onNovelTerminologyMemoryEnabledChanged: (Boolean) -> Unit,
@@ -2502,12 +2506,15 @@ private fun TranslationSettingsSheet(
                 }
             }
             item {
-                SettingPicker(
-                    label = "翻譯模型",
+                TranslationModelSetting(
+                    provider = state.translationProvider,
                     value = state.modelName,
-                    options = state.availableModels.ifEmpty { listOf(state.modelName) },
+                    availableModels = state.availableModels,
+                    savedModelNames = state.savedModelNames[state.translationProvider].orEmpty(),
                     loading = state.isModelListLoading,
                     onSelected = onModelChanged,
+                    onManualModelChanged = onManualModelChanged,
+                    onRemoveSavedModel = onRemoveSavedModel,
                 )
                 state.translationSettingsError?.let { error ->
                     Text(
@@ -2662,7 +2669,137 @@ private fun providerLabel(provider: TranslationProvider): String = when (provide
     TranslationProvider.GEMINI -> "Gemini API"
     TranslationProvider.OPENAI -> "OpenAI GPT API"
     TranslationProvider.GROK -> "xAI Grok API"
+    TranslationProvider.OPENROUTER -> "OpenRouter API"
     TranslationProvider.CHATGPT_WEB -> "ChatGPT Web"
+}
+
+@Composable
+private fun TranslationModelSetting(
+    provider: TranslationProvider,
+    value: String,
+    availableModels: List<String>,
+    savedModelNames: List<String>,
+    loading: Boolean,
+    onSelected: (String) -> Unit,
+    onManualModelChanged: (String) -> Unit,
+    onRemoveSavedModel: (String) -> Unit,
+) {
+    if (!provider.usesCloudProvider) {
+        SettingPicker(
+            label = "翻譯模型",
+            value = value,
+            options = availableModels.ifEmpty { listOf(value) },
+            loading = loading,
+            onSelected = onSelected,
+        )
+        return
+    }
+
+    var catalogExpanded by remember(provider) { mutableStateOf(false) }
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+            text = "翻譯模型",
+            modifier = Modifier.padding(start = 2.dp),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            style = MaterialTheme.typography.labelMedium,
+        )
+        OutlinedTextField(
+            value = value,
+            onValueChange = onManualModelChanged,
+            modifier = Modifier.fillMaxWidth(),
+            label = { Text("模型名稱") },
+            placeholder = {
+                Text(
+                    if (provider == TranslationProvider.OPENROUTER) {
+                        "例如 anthropic/claude-sonnet-4.6"
+                    } else {
+                        provider.defaultModel
+                    },
+                )
+            },
+            supportingText = {
+                Text(
+                    if (provider == TranslationProvider.OPENROUTER) {
+                        "OpenRouter 模型過多，請手動輸入模型 ID；儲存後會加入下方清單。"
+                    } else {
+                        "可直接輸入模型名稱；儲存後會加入下方清單。"
+                    },
+                )
+            },
+            singleLine = true,
+        )
+        if (provider.supportsModelCatalog) {
+            Box(modifier = Modifier.fillMaxWidth()) {
+                OutlinedButton(
+                    onClick = { if (!loading) catalogExpanded = true },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = if (loading) "正在取得可用模型…" else "從可用模型選擇",
+                        modifier = Modifier.weight(1f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (loading) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                        )
+                    } else {
+                        Text("⌄", fontSize = 18.sp)
+                    }
+                }
+                DropdownMenu(
+                    expanded = catalogExpanded,
+                    onDismissRequest = { catalogExpanded = false },
+                ) {
+                    availableModels.distinct().forEach { model ->
+                        DropdownMenuItem(
+                            text = { Text(model) },
+                            onClick = {
+                                catalogExpanded = false
+                                onSelected(model)
+                            },
+                        )
+                    }
+                }
+            }
+        }
+        if (savedModelNames.isNotEmpty()) {
+            Text(
+                text = "已儲存模型",
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.labelMedium,
+            )
+            savedModelNames.forEach { model ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    TextButton(
+                        onClick = { onSelected(model) },
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text(
+                            text = model,
+                            modifier = Modifier.weight(1f),
+                            textAlign = TextAlign.Start,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    IconButton(
+                        onClick = { onRemoveSavedModel(model) },
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_delete_24),
+                            contentDescription = "刪除已儲存模型 $model",
+                        )
+                    }
+                }
+            }
+        }
+    }
 }
 
 @Composable
