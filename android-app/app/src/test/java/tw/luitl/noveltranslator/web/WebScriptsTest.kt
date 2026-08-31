@@ -86,9 +86,24 @@ class WebScriptsTest {
 
         assertTrue(script.contains("const containedSourceSelector"))
         assertTrue(script.contains("source.classList.add('nt-source-contained')"))
-        assertTrue(script.contains("sourceContent.className = 'nt-source-content'"))
+        assertTrue(script.contains("const wrapDirectSourceText = (source, id) =>"))
         assertTrue(script.contains("source.appendChild(translated)"))
         assertTrue(script.contains("!link.closest('.nt-translation')"))
+        assertFalse(script.contains("nt-source-content"))
+    }
+
+    @Test
+    fun `translation rendering copies effective typography from the original text`() {
+        val script = WebScripts.renderTranslations("W10=")
+
+        assertTrue(script.contains("const typographySource = (source) =>"))
+        assertTrue(script.contains("const captureSourceTypography = (source) =>"))
+        assertTrue(script.contains("const applySourceTypography = (target, typography) =>"))
+        assertTrue(script.contains("window.getComputedStyle(typographySource(source))"))
+        assertTrue(script.contains("'font-size', 'font-weight', 'font-style'"))
+        assertTrue(script.contains("'color', 'font-family'"))
+        assertTrue(script.contains("const typography = captureSourceTypography(source)"))
+        assertTrue(script.contains("target.style.setProperty(property, value)"))
     }
 
     @Test

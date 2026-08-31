@@ -302,6 +302,52 @@ internal object WebScripts {
               }
               appendText(target, text.slice(offset));
             };
+            const typographyProperties = [
+              'color', 'font-family', 'font-size', 'font-weight', 'font-style',
+              'font-variant', 'font-stretch', 'font-kerning', 'font-feature-settings',
+              'font-variation-settings', 'line-height', 'letter-spacing', 'word-spacing',
+              'text-transform', 'text-decoration-line', 'text-decoration-style',
+              'text-decoration-color', 'text-decoration-thickness', 'text-align', 'direction'
+            ];
+            const typographySource = (source) => {
+              let current = source;
+              // A page commonly applies typography to a single span/strong wrapper instead
+              // of its paragraph, heading, or cell. Follow that sole text carrier so the
+              // translated block uses the same effective typography.
+              while (true) {
+                const hasDirectText = Array.from(current.childNodes).some(child =>
+                  child.nodeType === Node.TEXT_NODE && (child.nodeValue || '').trim().length > 0
+                );
+                const contentChildren = Array.from(current.children).filter(child =>
+                  !child.classList.contains('nt-translation') &&
+                  !child.matches('br,script,style,template')
+                );
+                if (hasDirectText || contentChildren.length !== 1) return current;
+                current = contentChildren[0];
+              }
+            };
+            const captureSourceTypography = (source) => {
+              const sourceStyle = window.getComputedStyle(typographySource(source));
+              return typographyProperties.map(property => [
+                property,
+                sourceStyle.getPropertyValue(property)
+              ]);
+            };
+            const applySourceTypography = (target, typography) => {
+              for (const [property, value] of typography) {
+                target.style.setProperty(property, value);
+              }
+            };
+            const wrapDirectSourceText = (source, id) => {
+              for (const child of Array.from(source.childNodes)) {
+                if (child.nodeType !== Node.TEXT_NODE || !(child.nodeValue || '').trim()) continue;
+                const wrapper = document.createElement('span');
+                wrapper.className = 'nt-source-text';
+                wrapper.setAttribute('data-nt-for', id);
+                child.before(wrapper);
+                wrapper.appendChild(child);
+              }
+            };
 
             let applied = 0;
             const containedSourceSelector = [
@@ -319,6 +365,7 @@ internal object WebScripts {
               // for every cached paragraph and does not depend on CSS.escape support.
               const source = sourcesById.get(item.id);
               if (!source) continue;
+              const typography = captureSourceTypography(source);
               source.classList.add('nt-source-translated');
               let translated;
               if (source.matches(containedSourceSelector) ||
@@ -328,20 +375,10 @@ internal object WebScripts {
                   child.classList.contains('nt-translation') &&
                   child.getAttribute('data-nt-for') === item.id
                 );
-                let sourceContent = Array.from(source.children).find(child =>
-                  child.classList.contains('nt-source-content') &&
-                  child.getAttribute('data-nt-for') === item.id
-                );
-                if (!sourceContent) {
-                  sourceContent = document.createElement('div');
-                  sourceContent.className = 'nt-source-content';
-                  sourceContent.setAttribute('data-nt-for', item.id);
-                  for (const child of Array.from(source.childNodes)) {
-                    if (child !== translated) sourceContent.appendChild(child);
-                  }
-                  source.insertBefore(sourceContent, translated || null);
-                }
                 if (!translated) {
+                  // Keep source elements as direct children: wrapping all of them changes
+                  // selectors such as `td > span` and alters the page's original typography.
+                  wrapDirectSourceText(source, item.id);
                   translated = document.createElement('div');
                   translated.className = 'nt-translation';
                   translated.setAttribute('data-nt-for', item.id);
@@ -357,6 +394,7 @@ internal object WebScripts {
                   source.insertAdjacentElement('afterend', translated);
                 }
               }
+              applySourceTypography(translated, typography);
               renderTranslatedText(translated, item.text, source);
               applied += 1;
             }
@@ -393,18 +431,17 @@ internal object WebScripts {
           document.querySelectorAll('.nt-translation[data-nt-for]').forEach((node) => {
             node.remove();
           });
-          document.querySelectorAll('.nt-source-contained > .nt-source-content[data-nt-for]')
-            .forEach((sourceContent) => {
-              const source = sourceContent.parentElement;
-              if (!source) return;
-              while (sourceContent.firstChild) {
-                source.insertBefore(sourceContent.firstChild, sourceContent);
-              }
-              sourceContent.remove();
-              source.classList.remove('nt-source-contained');
-            });
+          document.querySelectorAll('.nt-source-text[data-nt-for]').forEach((sourceText) => {
+            const source = sourceText.parentElement;
+            if (!source) return;
+            while (sourceText.firstChild) {
+              source.insertBefore(sourceText.firstChild, sourceText);
+            }
+            sourceText.remove();
+          });
           document.querySelectorAll('[data-nt-paragraph-id].nt-source-translated').forEach((node) => {
             node.classList.remove('nt-source-translated');
+            node.classList.remove('nt-source-contained');
           });
           return true;
         })();
@@ -426,7 +463,7 @@ internal object WebScripts {
           display: none !important;
         }
         html[data-nt-display-mode="translation"]
-          [data-nt-paragraph-id].nt-source-contained > .nt-source-content {
+          [data-nt-paragraph-id].nt-source-contained > :not(.nt-translation) {
           display: none !important;
         }
         html[data-nt-display-mode="translation"] .nt-translation {
