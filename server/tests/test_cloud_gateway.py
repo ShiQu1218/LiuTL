@@ -301,6 +301,7 @@ def test_openrouter_translation_accepts_a_manually_entered_model_name(
             "https://openrouter.ai/api/v1/chat/completions"
         )
         assert request.headers["authorization"] == "Bearer openrouter-secret"
+        assert request.extensions["timeout"]["read"] == 600.0
         body = json.loads(request.content)
         assert body["model"] == "anthropic/claude-sonnet-4.6"
         assert body["response_format"]["type"] == "json_schema"

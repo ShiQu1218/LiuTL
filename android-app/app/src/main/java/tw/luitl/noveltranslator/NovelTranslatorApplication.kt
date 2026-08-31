@@ -32,9 +32,13 @@ class NovelTranslatorApplication : Application() {
 
         val httpClient = OkHttpClient.Builder()
             .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(150, TimeUnit.SECONDS)
+            // The gateway may wait up to 10 minutes for a non-streaming cloud
+            // response. Keep this longer than CLOUD_API_TIMEOUT_SECONDS so a
+            // provider timeout reaches the UI as an HTTP error instead of a
+            // client-side connection timeout.
+            .readTimeout(11, TimeUnit.MINUTES)
             .writeTimeout(30, TimeUnit.SECONDS)
-            .callTimeout(180, TimeUnit.SECONDS)
+            .callTimeout(12, TimeUnit.MINUTES)
             .retryOnConnectionFailure(true)
             .build()
 

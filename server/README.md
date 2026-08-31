@@ -196,7 +196,7 @@ Authorization: Bearer <token>
 | `SQLITE_PATH` | `./data/translations.db` | SQLite 檔案位置 |
 | `API_BEARER_TOKEN` | 空 | 雲端與非 loopback 部署必填；遠端至少 32 字元 |
 | `CREDENTIAL_ENCRYPTION_KEY` | 空 | 雲端 provider 憑證的 Fernet 加密 key；啟用雲端 API 時必填 |
-| `CLOUD_API_TIMEOUT_SECONDS` | `180` | 雲端翻譯請求逾時秒數 |
+| `CLOUD_API_TIMEOUT_SECONDS` | `600` | 雲端翻譯請求逾時秒數；Android App 會保留額外緩衝以接收逾時回應 |
 | `CLOUD_MODELS_TIMEOUT_SECONDS` | `15` | 雲端模型清單請求逾時秒數 |
 | `CHATGPT_WEB_BRIDGE_URL` | `http://127.0.0.1:8765` | ChatGPT Web bridge；只接受明確 IPv4 loopback URL |
 | `CHATGPT_WEB_TIMEOUT_SECONDS` | `180` | Browser translation 與 bridge stream 逾時秒數 |

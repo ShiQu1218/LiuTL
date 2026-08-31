@@ -311,7 +311,7 @@ class TranslationApiClient(
                     401 -> "Token 驗證失敗"
                     413 -> "翻譯批次超過伺服器限制"
                     503 -> "本地 LLM 目前未就緒"
-                    504 -> "本地 LLM 翻譯逾時"
+                    504 -> translationTimeoutStatusHint(payload.provider)
                     else -> "翻譯請求失敗"
                 }
                 val errorCode = apiError?.code?.takeIf(String::isNotBlank)
@@ -427,6 +427,15 @@ private fun addBearerToken(requestBuilder: Request.Builder, apiToken: String) {
     apiToken.trim().takeIf(String::isNotEmpty)?.let { token ->
         requestBuilder.header("Authorization", "Bearer $token")
     }
+}
+
+private fun translationTimeoutStatusHint(provider: String): String = when (provider) {
+    TranslationProvider.GEMINI.wireName -> "Gemini API 翻譯逾時"
+    TranslationProvider.OPENAI.wireName -> "OpenAI GPT API 翻譯逾時"
+    TranslationProvider.GROK.wireName -> "xAI Grok API 翻譯逾時"
+    TranslationProvider.OPENROUTER.wireName -> "OpenRouter API 翻譯逾時"
+    TranslationProvider.CHATGPT_WEB.wireName -> "ChatGPT Web 翻譯逾時"
+    else -> "本機翻譯伺服器逾時"
 }
 
 private fun resolveEndpoint(baseUrl: String, relativePath: String): HttpUrl {

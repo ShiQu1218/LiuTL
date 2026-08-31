@@ -26,6 +26,7 @@ import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Executors
+import tw.luitl.noveltranslator.translation.TranslationProvider
 
 class TranslationApiClientTest {
     private lateinit var server: MockWebServer
@@ -268,6 +269,35 @@ class TranslationApiClientTest {
 
         assertTrue(error is IllegalArgumentException)
         assertEquals(0, server.requestCount)
+    }
+
+    @Test
+    fun `cloud timeout identifies the selected provider`() = runTest {
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(504)
+                .setBody(
+                    """{"error":{"code":"cloud_provider_timeout","message":"timed out"}}""",
+                ),
+        )
+
+        val error = runCatching {
+            TranslationApiClient(OkHttpClient()).translate(
+                baseUrl = server.url("/").toString(),
+                apiToken = "gateway-token",
+                payload = TranslationRequest(
+                    chapterKey = "chapter",
+                    sourceLanguage = "auto",
+                    targetLanguage = "zh-Hant-TW",
+                    items = listOf(TranslationRequestItem("p1", "source")),
+                    model = "anthropic/claude-sonnet-4.6",
+                    provider = TranslationProvider.OPENROUTER.wireName,
+                ),
+            )
+        }.exceptionOrNull()
+
+        assertTrue(error is TranslationApiException)
+        assertTrue(error?.message.orEmpty().contains("OpenRouter API 翻譯逾時"))
     }
 
     @Test

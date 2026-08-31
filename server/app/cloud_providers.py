@@ -380,13 +380,17 @@ class CloudProviderClient:
             headers["x-goog-api-key"] = api_key
         else:
             headers["Authorization"] = f"Bearer {api_key}"
+        request_options: dict[str, Any] = {
+            "headers": headers,
+            "json": json_body,
+        }
+        if timeout is not None:
+            request_options["timeout"] = timeout
         try:
             response = await self._client.request(
                 method,
                 url,
-                headers=headers,
-                json=json_body,
-                timeout=timeout,
+                **request_options,
             )
         except httpx.TimeoutException as exc:
             raise CloudProviderError(

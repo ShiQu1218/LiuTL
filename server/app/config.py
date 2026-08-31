@@ -43,7 +43,10 @@ class Settings(BaseSettings):
     sqlite_path: Path = Path("data/translations.db")
     api_bearer_token: str | None = None
     credential_encryption_key: str | None = None
-    cloud_api_timeout_seconds: float = Field(default=180.0, gt=0, le=600)
+    # Cloud models can take several minutes to return a non-streaming structured
+    # translation for a large viewport batch. Keep this below the app transport
+    # timeout so the client receives a structured 504 instead of disconnecting.
+    cloud_api_timeout_seconds: float = Field(default=600.0, gt=0, le=600)
     cloud_models_timeout_seconds: float = Field(default=15.0, gt=0, le=60)
     chatgpt_web_bridge_url: str = "http://127.0.0.1:8765"
     chatgpt_web_timeout_seconds: float = Field(default=180.0, gt=0, le=600)

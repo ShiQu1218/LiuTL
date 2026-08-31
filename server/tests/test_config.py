@@ -6,6 +6,12 @@ from pydantic import ValidationError
 from app.config import MIN_REMOTE_BEARER_TOKEN_LENGTH, Settings
 
 
+def test_cloud_translation_timeout_allows_slow_non_streaming_responses() -> None:
+    settings = Settings(_env_file=None)
+
+    assert settings.cloud_api_timeout_seconds == 600
+
+
 def test_non_loopback_direct_bind_requires_a_bearer_token() -> None:
     with pytest.raises(ValidationError, match="API_BEARER_TOKEN is required"):
         Settings(_env_file=None, app_host="10.0.0.10")
