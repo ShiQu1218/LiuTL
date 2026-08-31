@@ -6,6 +6,7 @@ import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -881,6 +882,64 @@ class TranslationEngineTest {
         assertEquals("/v1/translate", translationRequest.path)
         assertEquals("Bearer gateway-token", translationRequest.getHeader("Authorization"))
         assertTrue(translationRequest.body.readUtf8().contains("\"provider\":\"openai\""))
+        assertEquals(2, server.requestCount)
+    }
+
+    @Test
+    fun `cloud translation limits the first request and prefetches only two paragraphs`() = runTest {
+        val namespace = "sha256:${"d".repeat(64)}"
+        val model = "anthropic/claude-sonnet-4.6"
+        server.enqueue(
+            MockResponse().setBody(
+                """{"translations":[{"id":"p0","text":"譯文 0","cached":false},{"id":"p1","text":"譯文 1","cached":false}],"model":"$model","cacheNamespace":"$namespace"}""",
+            ),
+        )
+        server.enqueue(
+            MockResponse().setBody(
+                """{"translations":[{"id":"p2","text":"譯文 2","cached":false}],"model":"$model","cacheNamespace":"$namespace"}""",
+            ),
+        )
+        val engine = TranslationEngine(
+            apiClient = TranslationApiClient(OkHttpClient()),
+            cache = MemoryTranslationCache(),
+        )
+        val rendered = mutableListOf<RenderedTranslation>()
+
+        val result = engine.translateViewport(
+            snapshot = PageSnapshot(
+                generation = 1,
+                pageUrl = "https://novel.example/chapter/cloud-batch",
+                title = "Cloud batch",
+                paragraphs = (0..3).map { index ->
+                    PageParagraph(
+                        id = "p$index",
+                        text = "source $index",
+                        index = index,
+                        isVisible = index == 0,
+                    )
+                },
+            ),
+            baseUrl = server.url("/").toString(),
+            apiToken = "gateway-token",
+            options = TranslationOptions(
+                provider = TranslationProvider.OPENROUTER,
+                model = model,
+            ),
+            render = { translations ->
+                rendered += translations
+                true
+            },
+        )
+
+        assertEquals(3, result.candidateCount)
+        assertEquals(3, result.translatedCount)
+        assertEquals(listOf("p0", "p1", "p2"), rendered.map(RenderedTranslation::paragraphId))
+        val firstRequest = server.takeRequest().body.readUtf8()
+        val secondRequest = server.takeRequest().body.readUtf8()
+        assertTrue(firstRequest.contains("\"id\":\"p0\""))
+        assertTrue(firstRequest.contains("\"id\":\"p1\""))
+        assertFalse(firstRequest.contains("\"id\":\"p2\""))
+        assertTrue(secondRequest.contains("\"id\":\"p2\""))
         assertEquals(2, server.requestCount)
     }
 }

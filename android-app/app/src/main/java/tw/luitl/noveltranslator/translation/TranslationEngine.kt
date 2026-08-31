@@ -11,6 +11,10 @@ import tw.luitl.noveltranslator.network.TranslationRequestContext
 import tw.luitl.noveltranslator.network.TranslationRequestItem
 import tw.luitl.noveltranslator.network.TranslationResponse
 
+private const val CLOUD_PREFETCH_COUNT = 2
+private const val CLOUD_BATCH_SIZE = 2
+private const val CLOUD_MAX_BATCH_CHARS = 14_000
+
 class TranslationEngine(
     private val apiClient: TranslationApiClient,
     private val cache: TranslationCache,
@@ -139,8 +143,16 @@ class TranslationEngine(
             )
         }
 
+        val isCloudProvider = options.provider.usesCloudProvider
         val selectedCandidates = ParagraphPrioritizer
-            .select(snapshot.paragraphs, prefetchCount)
+            .select(
+                snapshot.paragraphs,
+                if (isCloudProvider) {
+                    minOf(prefetchCount, CLOUD_PREFETCH_COUNT)
+                } else {
+                    prefetchCount
+                },
+            )
             .filterNot { paragraph ->
                 sourceHashesById.getValue(paragraph.id) in cacheByKey
             }
@@ -160,7 +172,17 @@ class TranslationEngine(
         var cacheWarning: String? = null
         var expectedNamespace = scope?.namespace
         onProgress(completed, selectedCandidates.size)
-        for (batch in batchParagraphs(candidates, batchSize, maxBatchChars)) {
+        val effectiveBatchSize = if (isCloudProvider) {
+            minOf(batchSize, CLOUD_BATCH_SIZE)
+        } else {
+            batchSize
+        }
+        val effectiveMaxBatchChars = if (isCloudProvider) {
+            minOf(maxBatchChars, CLOUD_MAX_BATCH_CHARS)
+        } else {
+            maxBatchChars
+        }
+        for (batch in batchParagraphs(candidates, effectiveBatchSize, effectiveMaxBatchChars)) {
             val payload = TranslationRequest(
                 chapterKey = snapshot.chapterKey,
                 sourceLanguage = options.sourceLanguage,
