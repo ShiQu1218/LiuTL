@@ -11,22 +11,63 @@ internal object WebScripts {
         (() => {
           const unique = (items) => Array.from(new Set(items));
           const query = (selector) => Array.from(document.querySelectorAll(selector));
-          let nodes = unique([
-            ...query('article p'),
-            ...query('main p'),
-            ...query('[class*="chapter-content"] p'),
-            ...query('[id*="chapter-content"] p'),
-            ...query('[class*="read-content"] p'),
-            ...query('[class*="entry-content"] p')
+          const blockSelector = [
+            'p', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'blockquote',
+            'li', 'dt', 'dd', 'figcaption', 'caption', 'th', 'td',
+            '[role="heading"]', '[role="cell"]', '[role="gridcell"]',
+            '[role="columnheader"]', '[role="rowheader"]'
+          ].join(',');
+          const contentRootSelector = [
+            'article', 'main', '[role="main"]',
+            '[class*="chapter-content"]', '[id*="chapter-content"]',
+            '[class*="read-content"]', '[class*="entry-content"]',
+            '[class*="article-content"]', '[class*="post-content"]'
+          ].join(',');
+          const roots = query(contentRootSelector);
+          const genericContainerSelector = 'div,section';
+          const genericSearchRoots = roots.length > 0
+            ? roots
+            : (document.body ? [document.body] : []);
+          const genericLeafNodes = unique(genericSearchRoots.flatMap(root => [
+            ...(root.matches(genericContainerSelector) ? [root] : []),
+            ...Array.from(root.querySelectorAll(genericContainerSelector))
+          ])).filter(node =>
+            !node.closest('.nt-translation,.nt-source-content') &&
+            !node.querySelector(
+              blockSelector + ',div,section,article,main,table,ul,ol,dl,figure'
+            ) &&
+            (node.textContent || '').trim().length > 0
+          );
+          const genericLeafSet = new Set(genericLeafNodes);
+          let nodes = unique(roots.flatMap(root => [
+            ...(root.matches(blockSelector) ? [root] : []),
+            ...Array.from(root.querySelectorAll(blockSelector))
+          ]));
+          if (nodes.length < 3) nodes = query(blockSelector);
+          nodes = unique([
+            ...nodes,
+            ...genericLeafNodes,
+            ...query('[data-nt-paragraph-id]')
           ]);
-          if (nodes.length < 3) nodes = query('p');
-          if (nodes.length === 0) {
-            nodes = unique([
-              ...query('[class*="chapter-content"] > div'),
-              ...query('[id*="chapter-content"] > div'),
-              ...query('[class*="read-content"] > div')
-            ]);
+
+          // Prefer the innermost text block. A cell, list item, or generic layout
+          // container with nested candidates must not be translated again as one block.
+          const candidateSet = new Set(nodes);
+          const ancestorsWithCandidates = new Set();
+          for (const node of nodes) {
+            let ancestor = node.parentElement;
+            while (ancestor) {
+              if (candidateSet.has(ancestor)) ancestorsWithCandidates.add(ancestor);
+              ancestor = ancestor.parentElement;
+            }
           }
+          nodes = nodes.filter(node => !ancestorsWithCandidates.has(node));
+          nodes.sort((left, right) => {
+            if (left === right) return 0;
+            return left.compareDocumentPosition(right) & Node.DOCUMENT_POSITION_PRECEDING
+              ? 1
+              : -1;
+          });
 
           const validParagraphId = /^nt-p-(?:[0-9a-f]{32}|f(?:0|[1-9]\d{0,9}))$/;
           const allocatedIds = new Set();
@@ -64,17 +105,24 @@ internal object WebScripts {
             return candidate;
           };
 
-          const blocked = 'nav,header,footer,aside,form,[hidden],[aria-hidden="true"]';
+          const blocked = [
+            'nav', 'footer', 'aside', 'form', 'dialog', 'menu', 'template',
+            '[hidden]', '[aria-hidden="true"]',
+            '[role="navigation"]', '[role="banner"]', '[role="contentinfo"]',
+            '[role="complementary"]', '[role="dialog"]', '[role="menu"]',
+            '[role="menubar"]', '[role="tablist"]', '[role="toolbar"]'
+          ].join(',');
           const normalizeText = (value) => (value || '')
             .replace(/\u00a0/g, ' ')
             .replace(/[ \t]+/g, ' ')
             .replace(/\n{3,}/g, '\n\n')
             .trim();
           const textForTranslation = (node) => {
-            if (!node.querySelector('a[href]')) {
+            if (!node.querySelector('a[href], .nt-translation')) {
               return normalizeText(node.innerText || node.textContent || '');
             }
             const clone = node.cloneNode(true);
+            clone.querySelectorAll('.nt-translation').forEach(translated => translated.remove());
             clone.querySelectorAll('a[href]').forEach((link, index) => {
               link.before(document.createTextNode('[[NT_LINK_' + index + '_START]]'));
               link.after(document.createTextNode('[[NT_LINK_' + index + '_END]]'));
@@ -86,17 +134,23 @@ internal object WebScripts {
           for (const node of nodes) {
             if (prepared.length >= 800) break;
             if (node.closest(blocked)) continue;
+            const containingHeader = node.closest('header');
+            if (containingHeader && !containingHeader.closest(contentRootSelector)) continue;
+            if (node.closest('button,[role="button"],[contenteditable="true"]')) continue;
             if (node.classList.contains('nt-translation') || node.closest('.nt-translation')) continue;
             const text = textForTranslation(node);
-            if (text.length < 2 || text.length > 12000) continue;
+            if (text.length === 0 || text.length > 12000) continue;
             let id = node.getAttribute('data-nt-paragraph-id');
             if (!id || !validParagraphId.test(id) || seenIds.has(id) ||
                 assignedIdCounts.get(id) !== 1) {
               id = allocateParagraphId();
               node.setAttribute('data-nt-paragraph-id', id);
             }
+            if (genericLeafSet.has(node)) {
+              node.setAttribute('data-nt-contained-source', 'true');
+            }
             seenIds.add(id);
-            prepared.push({ node, id, text, index: prepared.length });
+            prepared.push({ node, id, text });
           }
 
           // Finish all DOM writes before reading layout. Interleaving setAttribute with
@@ -104,17 +158,25 @@ internal object WebScripts {
           const paragraphs = [];
           for (const item of prepared) {
             const node = item.node;
-            const renderedNode =
-              document.documentElement.dataset.ntDisplayMode === 'translation' &&
-              node.classList.contains('nt-source-translated') &&
-              node.nextElementSibling?.classList.contains('nt-translation')
-                ? node.nextElementSibling
+            if (node.getClientRects().length === 0) continue;
+            const containedTranslation = Array.from(node.children).find(child =>
+              child.classList.contains('nt-translation') &&
+              child.getAttribute('data-nt-for') === item.id
+            );
+            const possibleSibling = node.nextElementSibling;
+            const siblingTranslation = possibleSibling?.classList.contains('nt-translation') &&
+              possibleSibling.getAttribute('data-nt-for') === item.id
+              ? possibleSibling
+              : null;
+            const renderedNode = document.documentElement.dataset.ntDisplayMode === 'translation' &&
+              node.classList.contains('nt-source-translated')
+                ? (containedTranslation || siblingTranslation || node)
                 : node;
             const rect = renderedNode.getBoundingClientRect();
             paragraphs.push({
               id: item.id,
               text: item.text,
-              index: item.index,
+              index: paragraphs.length,
               visible: rect.bottom > 0 && rect.top < window.innerHeight
             });
           }
@@ -214,7 +276,8 @@ internal object WebScripts {
               return link;
             };
             const renderTranslatedText = (target, text, source) => {
-              const sourceLinks = Array.from(source.querySelectorAll('a[href]'));
+              const sourceLinks = Array.from(source.querySelectorAll('a[href]'))
+                .filter(link => !link.closest('.nt-translation'));
               if (sourceLinks.length === 0) {
                 target.textContent = text;
                 return;
@@ -241,6 +304,11 @@ internal object WebScripts {
             };
 
             let applied = 0;
+            const containedSourceSelector = [
+              'li', 'dt', 'dd', 'figcaption', 'caption', 'th', 'td',
+              '[role="cell"]', '[role="gridcell"]',
+              '[role="columnheader"]', '[role="rowheader"]'
+            ].join(',');
             const sourcesById = new Map();
             document.querySelectorAll('[data-nt-paragraph-id]').forEach(source => {
               const id = source.getAttribute('data-nt-paragraph-id');
@@ -252,12 +320,42 @@ internal object WebScripts {
               const source = sourcesById.get(item.id);
               if (!source) continue;
               source.classList.add('nt-source-translated');
-              let translated = source.nextElementSibling;
-              if (!translated || !translated.classList.contains('nt-translation')) {
-                translated = document.createElement('div');
-                translated.className = 'nt-translation';
-                translated.setAttribute('data-nt-for', item.id);
-                source.insertAdjacentElement('afterend', translated);
+              let translated;
+              if (source.matches(containedSourceSelector) ||
+                  source.getAttribute('data-nt-contained-source') === 'true') {
+                source.classList.add('nt-source-contained');
+                translated = Array.from(source.children).find(child =>
+                  child.classList.contains('nt-translation') &&
+                  child.getAttribute('data-nt-for') === item.id
+                );
+                let sourceContent = Array.from(source.children).find(child =>
+                  child.classList.contains('nt-source-content') &&
+                  child.getAttribute('data-nt-for') === item.id
+                );
+                if (!sourceContent) {
+                  sourceContent = document.createElement('div');
+                  sourceContent.className = 'nt-source-content';
+                  sourceContent.setAttribute('data-nt-for', item.id);
+                  for (const child of Array.from(source.childNodes)) {
+                    if (child !== translated) sourceContent.appendChild(child);
+                  }
+                  source.insertBefore(sourceContent, translated || null);
+                }
+                if (!translated) {
+                  translated = document.createElement('div');
+                  translated.className = 'nt-translation';
+                  translated.setAttribute('data-nt-for', item.id);
+                  source.appendChild(translated);
+                }
+              } else {
+                translated = source.nextElementSibling;
+                if (!translated || !translated.classList.contains('nt-translation') ||
+                    translated.getAttribute('data-nt-for') !== item.id) {
+                  translated = document.createElement('div');
+                  translated.className = 'nt-translation';
+                  translated.setAttribute('data-nt-for', item.id);
+                  source.insertAdjacentElement('afterend', translated);
+                }
               }
               renderTranslatedText(translated, item.text, source);
               applied += 1;
@@ -295,6 +393,16 @@ internal object WebScripts {
           document.querySelectorAll('.nt-translation[data-nt-for]').forEach((node) => {
             node.remove();
           });
+          document.querySelectorAll('.nt-source-contained > .nt-source-content[data-nt-for]')
+            .forEach((sourceContent) => {
+              const source = sourceContent.parentElement;
+              if (!source) return;
+              while (sourceContent.firstChild) {
+                source.insertBefore(sourceContent.firstChild, sourceContent);
+              }
+              sourceContent.remove();
+              source.classList.remove('nt-source-contained');
+            });
           document.querySelectorAll('[data-nt-paragraph-id].nt-source-translated').forEach((node) => {
             node.classList.remove('nt-source-translated');
           });
@@ -313,7 +421,12 @@ internal object WebScripts {
         html[data-nt-display-mode="original"] .nt-translation {
           display: none !important;
         }
-        html[data-nt-display-mode="translation"] [data-nt-paragraph-id].nt-source-translated {
+        html[data-nt-display-mode="translation"]
+          [data-nt-paragraph-id].nt-source-translated:not(.nt-source-contained) {
+          display: none !important;
+        }
+        html[data-nt-display-mode="translation"]
+          [data-nt-paragraph-id].nt-source-contained > .nt-source-content {
           display: none !important;
         }
         html[data-nt-display-mode="translation"] .nt-translation {

@@ -45,6 +45,31 @@ class WebScriptsTest {
     }
 
     @Test
+    fun `content extraction includes semantic headings tables lists and captions`() {
+        val script = WebScripts.extractParagraphs
+
+        assertTrue(script.contains("'h1', 'h2', 'h3', 'h4', 'h5', 'h6'"))
+        assertTrue(script.contains("'li', 'dt', 'dd', 'figcaption', 'caption', 'th', 'td'"))
+        assertTrue(script.contains("'[role=\"heading\"]'"))
+        assertTrue(script.contains("'[role=\"gridcell\"]'"))
+        assertTrue(script.contains("const genericContainerSelector = 'div,section'"))
+        assertTrue(script.contains("data-nt-contained-source"))
+        assertTrue(script.contains("const candidateSet = new Set(nodes)"))
+        assertTrue(script.contains("const ancestorsWithCandidates = new Set()"))
+        assertTrue(script.contains("ancestorsWithCandidates.has(node)"))
+    }
+
+    @Test
+    fun `content extraction excludes chrome and css hidden blocks`() {
+        val script = WebScripts.extractParagraphs
+
+        assertTrue(script.contains("'[role=\"navigation\"]'"))
+        assertTrue(script.contains("'[role=\"toolbar\"]'"))
+        assertTrue(script.contains("containingHeader.closest(contentRootSelector)"))
+        assertTrue(script.contains("node.getClientRects().length === 0"))
+    }
+
+    @Test
     fun `translation rendering recreates links from source attributes`() {
         val script = WebScripts.renderTranslations("W10=")
 
@@ -53,6 +78,17 @@ class WebScriptsTest {
         assertTrue(script.contains("document.createElement('a')"))
         assertTrue(script.contains("link.textContent = text"))
         assertFalse(script.contains("translated.innerHTML"))
+    }
+
+    @Test
+    fun `structural blocks keep translations inside their source container`() {
+        val script = WebScripts.renderTranslations("W10=")
+
+        assertTrue(script.contains("const containedSourceSelector"))
+        assertTrue(script.contains("source.classList.add('nt-source-contained')"))
+        assertTrue(script.contains("sourceContent.className = 'nt-source-content'"))
+        assertTrue(script.contains("source.appendChild(translated)"))
+        assertTrue(script.contains("!link.closest('.nt-translation')"))
     }
 
     @Test
