@@ -198,11 +198,50 @@ def test_browser_authentication_probe_waits_for_headless_bootstrap(
         async def login_required(_: Page) -> bool:
             return False
 
+        async def no_page_error(_: Page) -> None:
+            return None
+
         browser._prepare_temporary_chat = prepare  # type: ignore[method-assign]
         browser._login_required = login_required  # type: ignore[method-assign]
+        browser._raise_page_error = no_page_error  # type: ignore[method-assign]
 
         assert await browser.authenticated() is True
         assert page.composer.wait_timeout == AUTHENTICATION_PROBE_TIMEOUT_SECONDS * 1_000
+
+    asyncio.run(scenario())
+
+
+def test_browser_reports_interactive_verification_before_authentication_probe(
+    tmp_path: Path,
+) -> None:
+    pytest.importorskip("playwright.async_api")
+    from app.chatgpt_web_bridge.browser import PlaywrightChatGPTBrowser
+
+    class Page:
+        url = (
+            "https://chatgpt.com/?temporary-chat=true"
+            "&__cf_chl_rt_tk=VERIFICATION_TOKEN"
+        )
+
+        def locator(self, _: str) -> None:
+            raise AssertionError("verification URL should fail before querying the DOM")
+
+    async def scenario() -> None:
+        browser = PlaywrightChatGPTBrowser(
+            BridgeSettings(profile_dir=tmp_path / "profile", headless=True)
+        )
+        page = Page()
+
+        async def prepare() -> Page:
+            return page
+
+        browser._prepare_temporary_chat = prepare  # type: ignore[method-assign]
+
+        with pytest.raises(BridgeWorkerError) as raised:
+            await browser.authenticated()
+
+        assert raised.value.status_code == 503
+        assert raised.value.code == "chatgpt_web_browser_verification_required"
 
     asyncio.run(scenario())
 

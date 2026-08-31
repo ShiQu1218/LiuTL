@@ -73,7 +73,7 @@ $profile = "$env:LOCALAPPDATA\NovelTranslator\chatgpt-web-profile"
 & "$env:ProgramFiles\Google\Chrome\Application\chrome.exe" "--user-data-dir=$profile" --new-window "https://chatgpt.com/"
 ```
 
-macOS／Linux 將虛擬環境執行檔路徑換成 `.venv/bin/python`。預設 profile 位於 Windows 的 `%LOCALAPPDATA%\NovelTranslator\chatgpt-web-profile`，其他平台位於 `$XDG_DATA_HOME/NovelTranslator/chatgpt-web-profile` 或 `~/.local/share/NovelTranslator/chatgpt-web-profile`。可用 `CHATGPT_WEB_PROFILE_DIR` 指定其他 repository 外路徑。使用者只在開啟的瀏覽器登入；bridge 不接收或另存密碼。若主機改用 Edge，可在啟動時加入 `--browser-channel msedge`；`--browser-channel chromium` 則使用 Playwright Chromium。完成登入後可於 `.env` 設定 `CHATGPT_WEB_HEADLESS=true`，重啟 Bridge 後 Chrome 不會顯示視窗，但 Bridge 與其背景 browser process 仍需保持執行才能接收翻譯請求。
+macOS／Linux 將虛擬環境執行檔路徑換成 `.venv/bin/python`。預設 profile 位於 Windows 的 `%LOCALAPPDATA%\NovelTranslator\chatgpt-web-profile`，其他平台位於 `$XDG_DATA_HOME/NovelTranslator/chatgpt-web-profile` 或 `~/.local/share/NovelTranslator/chatgpt-web-profile`。可用 `CHATGPT_WEB_PROFILE_DIR` 指定其他 repository 外路徑。使用者只在開啟的瀏覽器登入；bridge 不接收或另存密碼。若主機改用 Edge，可在啟動時加入 `--browser-channel msedge`；`--browser-channel chromium` 則使用 Playwright Chromium。完成登入後可於 `.env` 設定 `CHATGPT_WEB_HEADLESS=true`，重啟 Bridge 後 Chrome 不會顯示視窗，但 Bridge 與其背景 browser process 仍需保持執行才能接收翻譯請求。若回傳 `chatgpt_web_browser_verification_required`，請將此設定改回 `false`、重啟 Bridge，並在可見的瀏覽器完成互動式驗證。
 
 此 provider 使用 direct-host 後端；Docker 部署仍可使用既有本機 LLM 與 API Provider。ChatGPT UI 改版時，只需維護 `app/chatgpt_web_bridge/selectors.py` 與封裝的 browser automation。
 

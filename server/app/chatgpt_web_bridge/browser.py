@@ -33,6 +33,7 @@ from .selectors import (
     TEMPORARY_CHAT_CONTINUE_SELECTOR,
     TEMPORARY_CHAT_DIALOG_SELECTOR,
     TEMPORARY_CHAT_DIALOG_TEXT_PATTERN,
+    VERIFICATION_CHALLENGE_SELECTOR,
 )
 from .settings import BridgeSettings
 from .worker import BridgeWorkerError
@@ -114,6 +115,7 @@ class PlaywrightChatGPTBrowser:
 
     async def authenticated(self) -> bool:
         page = await self._prepare_temporary_chat()
+        await self._raise_page_error(page)
         if await self._login_required(page):
             return False
         try:
@@ -144,6 +146,7 @@ class PlaywrightChatGPTBrowser:
         cancel_event: asyncio.Event,
     ) -> AsyncIterator[str]:
         page = await self._prepare_temporary_chat()
+        await self._raise_page_error(page)
         if await self._login_required(page):
             raise BridgeWorkerError(
                 401,
@@ -308,6 +311,17 @@ class PlaywrightChatGPTBrowser:
         await dialog.wait_for(state="hidden", timeout=10_000)
 
     async def _raise_page_error(self, page: Page) -> None:
+        url = urlparse(page.url)
+        verification_required = "__cf_chl_rt_tk" in parse_qs(url.query)
+        if not verification_required:
+            verification = page.locator(VERIFICATION_CHALLENGE_SELECTOR).last
+            verification_required = await verification.is_visible()
+        if verification_required:
+            raise BridgeWorkerError(
+                503,
+                "chatgpt_web_browser_verification_required",
+                "ChatGPT Web requires interactive browser verification; restart the bridge with CHATGPT_WEB_HEADLESS=false and complete the verification",
+            )
         alerts = page.locator(ALERT_SELECTOR)
         texts: list[str] = []
         for index in range(await alerts.count()):

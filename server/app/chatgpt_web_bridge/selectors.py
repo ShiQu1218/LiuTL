@@ -37,6 +37,13 @@ LOGIN_REQUIRED_SELECTOR = ", ".join(
         'button[data-testid="login-button"]',
     )
 )
+VERIFICATION_CHALLENGE_SELECTOR = ", ".join(
+    (
+        "#challenge-running",
+        "#challenge-stage",
+        "form#challenge-form",
+    )
+)
 TEMPORARY_CHAT_DIALOG_SELECTOR = '[role="dialog"]'
 TEMPORARY_CHAT_DIALOG_TEXT_PATTERN = re.compile(
     r"not in history|temporary chat|記錄|记录|暫時聊天|临时聊天",
