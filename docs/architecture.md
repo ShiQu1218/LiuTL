@@ -19,7 +19,8 @@
 | Android 原生層 | 正規化網址／搜尋、導覽協調、翻譯排程、呼叫翻譯 API、把譯文以文字寫回頁面 | 將 token／金鑰放入 JavaScript／DOM |
 | Android DataStore | 翻譯服務、伺服器 Token 與翻譯偏好、分頁目前 URL／標題、目前分頁、書籤 | 雲端 API 金鑰、完整章節譯文、WebView 歷史堆疊 |
 | Android Room | 逐段譯文、模型 namespace metadata | 網站帳密、API token |
-| WireGuard / PiVPN | 驗證 peer、加密手機到家用網路的流量、路由私有網段 | 對外公開翻譯 API |
+| Tailscale | 驗證裝置身分、建立加密 tailnet、提供 MagicDNS 與 access grants | 將翻譯 API 發布到公開網際網路 |
+| Tailscale Serve | 在 tailnet 內終止 HTTPS 並反向代理至 backend loopback | 使用 Funnel 或接受公開流量 |
 | 翻譯 API | 驗證請求、加密保存雲端金鑰、列出模型、切批、快取、限制資源、呼叫 LLM／服務商 API | 瀏覽器控制權、可執行工具的 LLM agent |
 | LM Studio | 公告可用模型並產生翻譯，預設使用 `qwen3.5-9b` | 公網 listener 或路由器 port forwarding |
 | Gemini／OpenAI／xAI API | 由翻譯伺服器列出帳號可用模型並產生結構化翻譯 | 網站 Cookie、WebView 或其他服務的 API 金鑰 |
@@ -34,8 +35,8 @@ sequenceDiagram
     participant A as Android 原生層
     participant W as WebView
     participant D as DataStore / Room
-    participant V as WireGuard
-    participant P as TLS 反向代理
+    participant V as Tailscale
+    participant P as Tailscale Serve
     participant S as 翻譯 API
     participant C as 伺服器 SQLite
     participant L as LM Studio
@@ -49,7 +50,7 @@ sequenceDiagram
 
     U->>A: 長按文/A 開啟翻譯設定
     A->>V: HTTPS GET /v1/models
-    V->>P: TLS proxy
+    V->>P: 加密 tailnet 路由
     P->>S: loopback HTTP
     S->>L: GET /v1/models
     L-->>S: LM Studio 公告的模型 ID
@@ -62,14 +63,14 @@ sequenceDiagram
     U->>A: 點按文/A 翻譯目前頁面
     W->>A: 段落文字、順序、viewport、頁面識別資訊
     A->>V: HTTPS GET /health 或 GET /v1/models
-    V->>P: TLS proxy
+    V->>P: 加密 tailnet 路由
     P->>S: 取得所選模型 cacheNamespace
     S-->>A: 不透明 cacheNamespace
     A->>D: 依 server + model namespace + language 查 Room
     D-->>A: 已命中譯文
     A-->>W: 依目前顯示模式立即套用
     A->>V: HTTPS 未命中段落與所選 model / sourceLanguage / targetLanguage
-    V->>P: TLS proxy
+    V->>P: 加密 tailnet 路由
     P->>S: loopback API :8787
     S->>C: 查詢內容雜湊、模型、語言與提示版本
     C-->>S: 已命中譯文
@@ -84,9 +85,9 @@ sequenceDiagram
     A->>V: 預取後續有限批次
 ```
 
-`GET /v1/models` 與健康檢查相同，在 VPN 邊界內免 API token；非本機 provider 的 `GET /v1/models?provider=...` 與翻譯一律使用 Bearer token，雲端 API 的 credential endpoints 亦同。任何非 loopback 部署都在啟動時強制要求至少 32 字元 token。App 不把此 token 傳給 WebView。
+`GET /v1/models` 與健康檢查相同，在 tailnet／Serve 邊界內免 API token；非本機 provider 的 `GET /v1/models?provider=...` 與翻譯一律使用 Bearer token，雲端 API 的 credential endpoints 亦同。任何非 loopback exposure 都在啟動時強制要求至少 32 字元 token。App 不把此 token 傳給 WebView。
 
-雲端 API 模式經過 WireGuard 與 TLS proxy 的 HTTPS 到翻譯 API。App 只將所選服務金鑰上傳一次至受 token 保護的 credential endpoint；伺服器以 `CREDENTIAL_ENCRYPTION_KEY` 加密保存，並經官方 HTTPS 呼叫 Gemini `generateContent`、OpenAI Responses API 或 xAI Chat Completions。模型清單由伺服器合併內建文字模型與帳號模型 API 的過濾結果；翻譯回應必須符合結構化 schema 並通過段落 ID／非空白文字驗證才會寫入 Room 與伺服器 SQLite。
+雲端 API 模式經過 Tailscale Serve HTTPS 到翻譯 API。App 只將所選服務金鑰上傳一次至受 token 保護的 credential endpoint；伺服器以 `CREDENTIAL_ENCRYPTION_KEY` 加密保存，並經官方 HTTPS 呼叫 Gemini `generateContent`、OpenAI Responses API 或 xAI Chat Completions。模型清單由伺服器合併內建文字模型與帳號模型 API 的過濾結果；翻譯回應必須符合結構化 schema 並通過段落 ID／非空白文字驗證才會寫入 Room 與伺服器 SQLite。
 
 ChatGPT Web 模式沿用同一個 `/v1/translate`、context、cache namespace 與 App 批次進度。後端 `ChatGPTWebProvider` 將 provider-neutral prompt 送到 `http://127.0.0.1:8765`；bridge 使用外部持久化 profile 開啟獨立 Temporary Chat、以集中 selector 擷取累積回覆並串流回後端。Client disconnect、切頁或 timeout 會取消 provider task、呼叫 bridge cancel endpoint 並觸發 ChatGPT stop action；只有完整且可解析的翻譯 JSON 會進入原 pipeline。
 
@@ -112,10 +113,10 @@ ChatGPT Web 模式沿用同一個 `/v1/translate`、context、cache namespace �
 
 ## API 位址與設定遷移
 
-- 目前部署 profile 的 Windows 翻譯主機 WireGuard 位址是 `10.119.214.6`，因此 App 預設 Base URL 為 `http://10.119.214.6:8787/`；它不是 PiVPN gateway 或公開 DuckDNS endpoint。
-- 升級時，只有缺少新版「使用者已明確設定」標記且值仍為舊假設 `http://10.6.0.1:8787/` 的資料會遷移到新預設。新版儲存任一合法 URL 時會同時寫入標記，之後不再自動覆寫。
-- 伺服器 `APP_HOST` 必須是執行 API 的主機實際持有位址。啟動診斷會顯示有效 bind 與 App URL；loopback 會警告手機不可達，未指派位址會在啟動 listener 前終止。
-- 搬到 Mac、更換 VPN 網段或改用 LAN IP 時，只替換 App Base URL、`APP_HOST` 與防火牆目的位址；HTTP API 契約與 DuckDNS WireGuard endpoint 不需綁定到固定主機位址。
+- 目前部署 profile 的翻譯主機 MagicDNS 是 `luis.tail640157.ts.net`，App 預設 Base URL 為 `https://luis.tail640157.ts.net/`。
+- 升級時，已知的舊私有 IP、placeholder 與 DuckDNS Base URL 都會遷移並持久重寫為目前 MagicDNS URL；其他使用者明確設定的 HTTPS server 保持原值。
+- 伺服器 `APP_HOST` 維持 `127.0.0.1`；`API_EXPOSURE_HOST` 是完整 `.ts.net` MagicDNS hostname。啟動驗證要求兩者分工正確並強制長 Bearer Token。
+- 搬到其他主機時，只替換 App Base URL 與 `API_EXPOSURE_HOST`，重新建立 Serve；HTTP API 契約與資料庫保持不變。
 
 ## 快取身分與失效
 
@@ -157,7 +158,6 @@ SHA-256({ version: 2,
 flowchart TB
     subgraph P["公開網路（不受信任）"]
         N["小說網站 / 搜尋引擎"]
-        D["DuckDNS 名稱與 UDP 51820"]
         CP["Gemini / OpenAI / xAI API"]
         CW["ChatGPT Web"]
     end
@@ -165,8 +165,9 @@ flowchart TB
         WV["不受信任網站內容 / WebView / Cookie"]
         AN["受控原生層、DataStore 與 Room"]
     end
-    subgraph H["WireGuard 後方私有網路"]
-        API["翻譯 API :8787"]
+    subgraph H["Tailscale tailnet 與翻譯主機"]
+        TS["Tailscale Serve<br/>MagicDNS HTTPS :443"]
+        API["翻譯 API<br/>127.0.0.1:8787"]
         DB[("翻譯快取")]
         LM["LM Studio :1234"]
         BR["ChatGPT Bridge :8765<br/>外部 browser profile"]
@@ -174,37 +175,37 @@ flowchart TB
 
     N --> WV
     WV -->|"最小化文字擷取介面"| AN
-    AN -->|"WireGuard 加密"| API
+    AN -->|"Tailscale 加密"| TS
+    TS -->|"loopback HTTP"| API
     API -->|"服務商 HTTPS API"| CP
     API -->|"loopback SSE"| BR
     BR -->|"已登入 browser session"| CW
     API --> DB
     API --> LM
-    D -.->|"只定位 VPN peer"| AN
 ```
 
 ### 會保存或傳輸的資料
 
-- 小說網站與搜尋引擎可照常看到 WebView 發出的網站請求；WireGuard 不會替代網站本身的 HTTPS。
+- 小說網站與搜尋引擎可照常看到 WebView 發出的網站請求；此部署未使用 exit node，Tailscale 不承載一般瀏覽流量。
 - WebView Cookie 可能包含網站登入狀態；分頁 URL、標題與書籤也構成瀏覽紀錄。
-- 本機模式下，被翻譯的章節文字、來源 URL／識別資訊、模型與語言選擇及譯文會經過手機、VPN 與本地伺服器，並可能保存在手機 Room 與伺服器 SQLite。
+- 本機模式下，被翻譯的章節文字、來源 URL／識別資訊、模型與語言選擇及譯文會經過手機、tailnet 與本地伺服器，並可能保存在手機 Room 與伺服器 SQLite。
 - 雲端 API 模式下，送出的段落文字、語言設定與模型先經翻譯伺服器，再交給所選 Gemini、OpenAI 或 xAI 服務處理；譯文與快取 metadata 會保存在手機 Room 與伺服器 SQLite，服務商 API 金鑰只以加密形式保存於伺服器 SQLite。
 - ChatGPT Web 模式下，相同翻譯 payload 會經本機 bridge 送到 ChatGPT；登入 cookie 只存在 repository 外 browser profile，段落與譯文仍使用既有 Room／SQLite 快取。
-- LM Studio 在本機執行時，翻譯本文不需送往雲端模型；模型下載、DuckDNS 與網站 DNS 仍各自可能產生一般連線中繼資料。
+- LM Studio 在本機執行時，翻譯本文不需送往雲端模型；模型下載、Tailscale control plane 與網站 DNS 仍各自可能產生一般連線中繼資料。
 - 備份檔等同可讀的閱讀紀錄，應放在加密磁碟並限制帳號權限。
 
 ## 主要威脅與控制
 
 | 威脅 | 控制 | 驗證方式 |
 | --- | --- | --- |
-| 把 DuckDNS 端點誤當 HTTP API | UI 與文件分開標示 peer endpoint 與 API Base URL | VPN 關閉時私有 API不可達 |
-| TCP `8000/8787` 或 `1234` 暴露公網 | 路由器僅轉送 UDP `51820`；主機防火牆限制來源 | 由外部網路探測這些 TCP port 皆關閉／逾時 |
-| 免 token 的模型清單洩露模型 ID | `/v1/models` 只配置在 WireGuard／私有網路邊界 | VPN 外無法取得模型清單 |
+| MagicDNS URL、backend port 混淆 | App 預設只使用完整 `.ts.net` HTTPS URL；backend 固定 loopback | `:8787` 從手機與 LAN 均不可達 |
+| TCP `8000/8787` 或 `1234` 暴露公網 | host 只發布 loopback；Serve 僅在 tailnet 提供 `443` | 公開網路探測這些 port 皆關閉／逾時 |
+| 免 token 的模型清單洩露模型 ID | `/v1/models` 只配置在 tailnet／Serve 邊界 | Tailscale 關閉時無法取得模型清單 |
 | 惡意網站讀取 token 或呼叫本機 API | token 僅在原生 DataStore；原生 HTTPS client 發送；不提供 JavaScript bridge | 檢查 DOM、DevTools、網站 request 不含 token |
 | 惡意網站讀取雲端 API 金鑰或跨服務誤送 | 金鑰只在 App 畫面暫存，受 server bearer 保護後以 Fernet 加密保存；只有伺服器加入固定服務商 HTTPS endpoint；不提供 JavaScript bridge | 檢查小說 request／DOM／DataStore 不含金鑰，API 測試驗證 SQLite 為密文與 provider header |
 | ChatGPT profile 洩漏或 bridge 被遠端呼叫 | profile 強制位於 repository 外；bridge 固定 bind `127.0.0.1`，後端只接受明確 loopback URL；App 仍需 server bearer | 檢查 listener、Git status、profile 路徑與未帶 token request |
 | 惡意網站濫用視窗或非 Web URL | 只接受使用者手勢的新視窗，僅把首個 HTTP(S) URL 導回目前 WebView；其他 scheme 主頁導覽被阻擋 | 測試自動 popup、`file:`、`intent:` 與 `javascript:` 連結 |
-| 設錯 cleartext API | 設定層只允許 loopback 使用 HTTP；任何遠端 hostname、LAN 或 VPN IP 都強制 HTTPS | 儲存 `http://<PRIVATE_OR_PUBLIC_HOST>/` 應被拒絕 |
+| 設錯 cleartext API | 設定層只允許 loopback 使用 HTTP；任何遠端 hostname、LAN 或 tailnet IP 都強制 HTTPS | 儲存 `http://<PRIVATE_OR_PUBLIC_HOST>/` 應被拒絕 |
 | 譯文帶入 HTML／script | 模型輸出只以純文字節點插入 | 用 `<img onerror=...>` 測試字串驗證不執行 |
 | 小說內容對模型做 prompt injection | 內容以清楚界定的 data 欄位傳入；模型不具工具；輸出只取結構化翻譯 | 測試含「忽略前文」段落仍只回翻譯 |
 | 大章節、未驗證 request 或多使用者耗盡資源 | API 在 JSON 解析前驗證 bearer 並套用 body 位元組上限；App 使用單一優先工作佇列；request 段數／字元與 LM timeout 亦設上限；多使用者另在反向代理限制 rate／concurrency | 未帶 token 的異常 body 先回 401；超限回 413；單一 App 同時最多一個翻譯 HTTP request |
@@ -217,4 +218,4 @@ flowchart TB
 - 持久資料放在明確掛載的資料目錄，搬機時只需搬快取／設定，不搬容器層。
 - Compose 使用 Docker Desktop 在 Windows 與 macOS 皆可解析的 `host.docker.internal`；若 API 直接在 host 執行則改用 `127.0.0.1`。Docker 是選用部署方式。
 - App 依賴單一翻譯 HTTPS API 契約與 `/v1/models` 公告；伺服器可代理 Gemini、OpenAI、xAI 或同機 ChatGPT Web bridge，不依賴固定模型。
-- Android 系統備份已停用，避免 DataStore token、網站／瀏覽狀態與 Room 章節快取自動進入雲端備份；跨手機不搬本機快取時，仍可由 VPN 後方的伺服器快取重用譯文。
+- Android 系統備份已停用，避免 DataStore token、網站／瀏覽狀態與 Room 章節快取自動進入雲端備份；跨手機不搬本機快取時，仍可由 tailnet 後方的伺服器快取重用譯文。

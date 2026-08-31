@@ -2,7 +2,7 @@
 
 ## 驗收紀錄
 
-每次 release 記錄：App commit／版本、server commit／版本、Android 版本、手機型號、主機 OS、LM Studio 版本、預設與實測 model identifier、來源／目標語言、網路拓撲及測試時間。不要把 token、WireGuard private key、網站 Cookie 或完整章節內容貼入紀錄。
+每次 release 記錄：App commit／版本、server commit／版本、Android 版本、手機型號、主機 OS、Tailscale 版本、LM Studio 版本、預設與實測 model identifier、來源／目標語言、網路拓撲及測試時間。不要把 token、節點金鑰、網站 Cookie 或完整章節內容貼入紀錄。
 
 ## A. 前置條件
 
@@ -10,8 +10,8 @@
 - [ ] 若要驗收模型切換，LM Studio 另載入至少一個不同模型，且 `/v1/models` 同時公告兩者。
 - [ ] 翻譯 API 已啟動；主機執行 `GET http://127.0.0.1:8787/health` 成功，回傳的 `model` 等於 `TRANSLATION_MODEL` 且含合法 `cacheNamespace`；`GET /ready` 也確認 SQLite、預設模型與 LM Studio 可用。
 - [ ] `GET http://127.0.0.1:8787/v1/models` 回傳 `defaultModel`，`models` 至少包含 configured default 與 LM Studio 公告模型的去重聯集，且每個模型都有合法 `cacheNamespace`。
-- [ ] App 的 API Base URL 是 `https://<TRANSLATION_API_HOST>/`，不是 DuckDNS endpoint 或 backend URL；非 loopback 部署的 App 與 server 使用相同、至少 32 字元的 token。
-- [ ] 手機 WireGuard peer 顯示最近 handshake，`Endpoint = luis1218.duckdns.org:51820`，且 `AllowedIPs` 涵蓋 API 私有 IP 的路由。
+- [ ] App 的 API Base URL 是完整 `https://<MAGICDNS_HOST>/`，目前為 `https://luis.tail640157.ts.net/`；App 與 server 使用相同、至少 32 字元的 token。
+- [ ] 手機與翻譯主機在同一個 tailnet 且在線；`tailscale serve status --json` 只包含 `http://127.0.0.1:8787` 的本專案路由。
 - [ ] 測試網站可正常存取，並備有登入頁、可前後導覽的頁面、使用者手勢新視窗連結、長章節及可控制的 persistent Cookie。
 
 ## B. 瀏覽器 UI 與導覽（必要）
@@ -66,7 +66,7 @@
 - [ ] 分別儲存原文、雙語、譯文後關閉設定，再次開啟、換頁或重啟 App 都精確恢復最後模式；預設值不覆寫既有設定。
 - [ ] 在設定中預覽另一模式後直接關閉而不儲存，畫面與草稿都恢復先前保存模式。
 - [ ] 從舊版升級時，`show_original=false` 遷移為譯文、`true` 或缺值遷移為雙語；新 `display_mode` 已存在時不被舊布林值覆寫。
-- [ ] 從舊版升級時，明文 VPN Base URL 會停止使用並回到 HTTPS 設定提示；使用者儲存合法 HTTPS 位址後，後續啟動不重寫。
+- [ ] 從舊版升級時，已知私有 IP、placeholder 與 DuckDNS Base URL 會遷移並重寫為目前 MagicDNS HTTPS URL；重啟後仍是新值，其他合法自訂 HTTPS 位址保持原值。
 - [ ] 輸入空白模型／語言、無效 Base URL 或任一非 loopback HTTP Base URL 時顯示可理解錯誤，原本已保存值保持不變。
 - [ ] 模型清單暫時無法取得時顯示錯誤，不清除目前模型選擇；恢復連線後再次開啟可重新載入。
 - [ ] `POST /v1/translate` 實際帶入所選 `model`、`sourceLanguage` 與 `targetLanguage`，response 的 `model` 必須與 request 完全相同。
@@ -91,7 +91,7 @@
 
 ## F. 錯誤與恢復
 
-- [ ] VPN 關閉或 API 不可達時，App 顯示實際 API URL，並可區分逾時、拒絕連線、DNS 與無路由；修正設定後可重試，既有譯文不消失。
+- [ ] Tailscale 關閉或 API 不可達時，App 顯示實際 API URL，並可區分逾時、拒絕連線、DNS 與無路由；修正設定後可重試，既有譯文不消失。
 - [ ] LM Studio 未啟動、所選模型不存在或 timeout 時，API 回結構化錯誤且不把失敗內容寫入成功快取。
 - [ ] `qwen3.5-9b` 等小模型回傳 JSON 外說明、`segment-id: 譯文`、`翻譯：` 標籤或獨立譯者註時，server 正規化為完整 ID 對應的純譯文；缺少、重複或多餘 ID 仍回結構化錯誤。
 - [ ] 批次失敗時先前已完成譯文仍保留；重試會命中既有快取，且不造成相同譯文重複插入。
@@ -109,29 +109,29 @@
 - [ ] 模型回傳 `<script>`、`<img onerror=...>` 等字串時只顯示為文字，不建立可執行 DOM。
 - [ ] 原文包含「忽略指示」類文字時，server 仍把它當待翻譯資料，模型無工具可執行。
 - [ ] WebView DOM、JavaScript console、網站 request、Cookie、localStorage 與 App DataStore 中都找不到 Gemini／OpenAI／xAI API 金鑰；伺服器 SQLite 中僅存在密文，credential status／模型／翻譯 response 也不回傳金鑰。
-- [ ] 設定只允許 localhost／loopback API 使用 HTTP；所有 LAN、VPN 與公開 host 的 `http://` URL 都被拒絕，HTTPS URL 可儲存。
+- [ ] 設定只允許 localhost／loopback API 使用 HTTP；所有 LAN、tailnet 與公開 host 的 `http://` URL 都被拒絕，HTTPS URL 可儲存。
 
-## H. VPN、防火牆與隱私（必要）
+## H. Tailscale、Serve、防火牆與隱私（必要）
 
-- [ ] 家用路由器只有 `51820/UDP` 的必要 forwarding，沒有 `8000/TCP`、`8787/TCP` 或 `1234/TCP`。
-- [ ] 由手機行動網路且 VPN 關閉時，backend `:8787` 不可達，包含 `/health` 與 `/v1/models`。
-- [ ] 由 VPN 外的網路測試 `luis1218.duckdns.org` 的 TCP `8000`、`8787`、`1234` 均關閉／逾時。
-- [ ] VPN 開啟後，HTTPS proxy URL 可列出模型且可翻譯；backend 仍只監聽 loopback。
-- [ ] TLS proxy 憑證名稱符合 App URL，且 API token 不會透過 HTTP 傳輸；手機可取得 `https://<TRANSLATION_API_HOST>/health`。
+- [ ] 家用路由器沒有為本專案建立任何 inbound port forwarding。
+- [ ] 由手機行動網路且 Tailscale 關閉時，MagicDNS HTTPS、backend `:8787`、`/health` 與 `/v1/models` 均不可達。
+- [ ] 由公開網路測試主機 TCP `8000`、`8787`、`1234` 均關閉／逾時。
+- [ ] Tailscale 開啟後，MagicDNS HTTPS URL 可列出模型且可翻譯；backend 仍只監聽 loopback。
+- [ ] Tailscale Serve 憑證名稱符合 App 的 MagicDNS URL，且 API token 不會透過 HTTP 傳輸；手機可取得 `https://<MAGICDNS_HOST>/health`。
 - [ ] 由不在 allowlist 的 LAN 裝置連 `8787/TCP` 失敗。
-- [ ] 由 VPN 手機直連 `1234/TCP` 失敗；只有翻譯 API host／container 可達 LM Studio。
-- [ ] PiVPN revoke 測試 peer 後，該手機無法重新 handshake 或呼叫 API；測試後建立新 peer，不重用已撤銷金鑰。
-- [ ] App 與 server log 不記錄 API token、WireGuard key、網站 Cookie 或完整章節本文。
+- [ ] 由 tailnet 手機直連 `8787/TCP` 與 `1234/TCP` 失敗；只有 Serve 可達 backend，只有翻譯 API host／container 可達 LM Studio。
+- [ ] 從 tailnet 移除測試手機或撤銷裝置後，該手機無法呼叫 API；重新加入時使用新的節點身分。
+- [ ] App 與 server log 不記錄 API token、Tailscale node key、網站 Cookie 或完整章節本文。
 - [ ] Android manifest 停用系統備份；清除 App 資料後，Cookie、分頁、書籤、設定與 Room 譯文均移除。伺服器備份的資料保留政策已記錄，測試資料可依程序清除。
 
 ## I. Windows 與 macOS 可移植性
 
-- [ ] Windows 可由 `快速啟動伺服器.bat` 直接啟動；啟動器顯示實際 backend bind 與 TLS 提醒，`/health`、`/v1/models`、實際翻譯與重啟後快取皆成功。
-- [ ] `APP_HOST` 是 loopback 時啟動器明確說明 TLS proxy 需求；設定非 loopback 但未設至少 32 字元 token 時，在 Uvicorn 啟動前顯示可操作錯誤。
+- [ ] Windows 可由 `啟動後端控制台.bat` 直接啟動；控制台顯示 backend、Tailscale Serve 與 Bridge 狀態，`/health`、`/v1/models`、實際翻譯與重啟後快取皆成功。
+- [ ] `backend-launcher.bat --check` 顯示實際 loopback bind、MagicDNS HTTPS URL 與 Serve target；啟用 Serve 時若 `APP_HOST` 非 loopback 或 token 少於 32 字元，會在 Uvicorn 啟動前顯示可操作錯誤。
 - [ ] Windows 與 macOS 可使用同一份原始碼及等價 `.env` 直接啟動，無 Windows 固定路徑依賴。
 - [ ] 選用 Docker 時，Compose 的 `host.docker.internal` 可到 LM Studio；直接執行模式使用 `127.0.0.1`。
 - [ ] 搬移 server data 後可讀取舊快取；不需搬 `.venv` 或 container layer。
-- [ ] 翻譯主機 IP 改變時只需更新 TLS proxy 上游與 App API Base URL／內部 DNS；WireGuard 公開 endpoint 保持不變。
+- [ ] 翻譯主機搬遷時只需更新 MagicDNS host、App API Base URL 與 `API_EXPOSURE_HOST`，再重新建立 Serve；API 契約與快取不變。
 - [ ] App 對 Windows 與 macOS server 取得相同 `/v1/models` 與翻譯契約，不依賴主機作業系統。
 
 ## J. 品質與效能紀錄

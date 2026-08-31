@@ -433,7 +433,7 @@ private fun resolveEndpoint(baseUrl: String, relativePath: String): HttpUrl {
     val parsed = baseUrl.trim().toHttpUrlOrNull()
         ?: throw IllegalArgumentException(
             if (baseUrl.isBlank()) {
-                "尚未設定翻譯伺服器 URL；請在翻譯設定輸入實際翻譯主機的 VPN／LAN 位址"
+                "尚未設定翻譯伺服器 URL；請輸入翻譯主機的 Tailscale Serve HTTPS 位址"
             } else {
                 "翻譯伺服器網址格式不正確；請輸入完整的 HTTP 或 HTTPS API URL"
             },
@@ -463,13 +463,14 @@ internal fun describeConnectionFailure(
     val reason = when (error) {
         is SocketTimeoutException -> "連線逾時"
         is UnknownHostException -> "找不到主機"
-        is NoRouteToHostException -> "VPN／網路沒有通往該主機的路由"
+        is NoRouteToHostException -> "Tailscale／網路沒有通往該主機的路由"
         is ConnectException -> "連線遭拒"
         else -> "網路連線失敗"
     }
     return TranslationApiException(
-        "$reason：$serverUrl 請確認 URL 是實際執行翻譯 API 的主機位址，而非僅作為閘道的 PiVPN；" +
-            "伺服器需監聽該 VPN／LAN IP，且主機防火牆需允許 VPN 網段連入 TCP ${endpoint.port}。",
+        "$reason：$serverUrl 請確認手機 Tailscale 已連線、MagicDNS 主機名稱正確，" +
+            "且翻譯主機的 Tailscale Serve 正在將 HTTPS 轉送至 loopback API；" +
+            "目標連線埠為 TCP ${endpoint.port}。",
         error,
     )
 }

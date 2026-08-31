@@ -22,8 +22,9 @@ docker compose stop translator-server
 $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
 Compress-Archive -Path server\data -DestinationPath "translator-cache-$stamp.zip"
 docker compose start translator-server
-curl.exe http://<TRANSLATION_SERVER_PRIVATE_IP>:8787/health
-curl.exe http://<TRANSLATION_SERVER_PRIVATE_IP>:8787/ready
+curl.exe http://127.0.0.1:8787/health
+curl.exe http://127.0.0.1:8787/ready
+curl.exe https://<MAGICDNS_HOST>/health
 ```
 
 ### Docker / macOS
@@ -33,8 +34,9 @@ docker compose stop translator-server
 stamp="$(date +%Y%m%d-%H%M%S)"
 tar -C server -czf "translator-cache-$stamp.tar.gz" data
 docker compose start translator-server
-curl http://<TRANSLATION_SERVER_PRIVATE_IP>:8787/health
-curl http://<TRANSLATION_SERVER_PRIVATE_IP>:8787/ready
+curl http://127.0.0.1:8787/health
+curl http://127.0.0.1:8787/ready
+curl https://<MAGICDNS_HOST>/health
 ```
 
 備份檔可能含來源文字、譯文與閱讀紀錄。建議：
@@ -42,7 +44,7 @@ curl http://<TRANSLATION_SERVER_PRIVATE_IP>:8787/ready
 - 存在 FileVault／BitLocker 等加密磁碟。
 - 僅讓翻譯服務帳號與備份帳號讀取。
 - 設定保留週期並安全刪除過期備份。
-- 不要把 `.env`、token 或 WireGuard private key 放進同一個一般備份檔。
+- 不要把 `.env`、token 或 Tailscale node state 放進同一個一般備份檔。
 
 ## 還原伺服器快取
 
@@ -56,7 +58,7 @@ curl http://<TRANSLATION_SERVER_PRIVATE_IP>:8787/ready
    ```
 
    直接執行模式把 `p` 換成實際 `SQLITE_PATH`，在同一虛擬環境執行。若檢查失敗，保持服務停止並換回已知正常的備份。
-5. 啟動 API，以實際 `<TRANSLATION_SERVER_PRIVATE_IP>:8787` 檢查 `/health`、`/ready` 與伺服器 log。
+5. 啟動 API，先以 `127.0.0.1:8787` 檢查 `/health`、`/ready` 與伺服器 log，再由 tailnet 裝置以 `https://<MAGICDNS_HOST>/health` 驗證 Serve。
 6. 對一個已翻譯段落重送相同 API request，確認回覆的 `translations[].cached` 為 `true`，且 LM Studio 沒有收到新推論。
 7. 確認完成後再依資料保留政策刪除舊目錄。
 
@@ -95,7 +97,7 @@ docker compose start translator-server
 1. 保留既有快取，不需先刪除。
 2. 更新模型設定；若翻譯提示有變，遞增 `server/.env` 的 `PROMPT_VERSION`。
 3. 重啟 API，確認 `/health` 的 `cacheNamespace` 已改變，且 `/ready` 成功。
-4. 讓 App 保持 VPN 連線後重開固定樣本章節；App 會以新 namespace 隔離 Room 舊譯文，同一段落應重新翻譯。
+4. 讓 App 保持 Tailscale 連線後重開固定樣本章節；App 會以新 namespace 隔離 Room 舊譯文，同一段落應重新翻譯。
 5. 確認 server 回覆新 namespace／model，舊 server key 不會誤命中。
 6. 舊 App／server 快取可保留供 rollback；觀察一段時間後，再依容量需求清理。
 
@@ -104,5 +106,5 @@ docker compose start translator-server
 - 停止舊 API 後備份資料，避免兩台主機同時寫同一 DB。
 - 在 macOS 安裝模型並確認 LM Studio 回報的 model identifier；必要時更新設定。
 - 還原資料目錄、啟動 API、通過 `/health`、`/ready` 與一個實際翻譯。
-- 更新 DHCP reservation、App API URL 或內部 DNS；WireGuard peer endpoint `luis1218.duckdns.org:51820` 不需因翻譯主機搬遷而改變。
+- 新主機加入同一個 tailnet 後，更新 `API_EXPOSURE_HOST`、App API URL 並重新建立 Tailscale Serve；不需 DHCP reservation、公開 DNS 或路由器 port forwarding。
 - 驗證新主機防火牆後關閉舊 API，避免留下 LAN 上的未維護 listener。

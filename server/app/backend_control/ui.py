@@ -4,6 +4,7 @@ import os
 import subprocess
 import sys
 import threading
+import webbrowser
 from collections.abc import Callable
 from datetime import UTC, datetime
 from functools import partial
@@ -24,7 +25,7 @@ from tkinter import (
 )
 
 from .processes import BackendProcessManager, ProcessState, ServiceKey
-from .proxy import ProxyConfigurationError
+from .tailscale import TailscaleAuthorizationRequired, TailscaleConfigurationError
 
 STATE_LABELS = {
     ProcessState.STOPPED: "已停止",
@@ -53,8 +54,8 @@ class BackendControlWindow:
             ServiceKey.API: StringVar(value=STATE_LABELS[ProcessState.STOPPED]),
             ServiceKey.BRIDGE: StringVar(value=STATE_LABELS[ProcessState.STOPPED]),
         }
-        if ServiceKey.PROXY in self.manager.processes:
-            self._status_vars[ServiceKey.PROXY] = StringVar(
+        if ServiceKey.SERVE in self.manager.processes:
+            self._status_vars[ServiceKey.SERVE] = StringVar(
                 value=STATE_LABELS[ProcessState.STOPPED]
             )
         self._status_labels: dict[ServiceKey, ttk.Label] = {}
@@ -89,7 +90,7 @@ class BackendControlWindow:
         ).pack(anchor="w")
         ttk.Label(
             container,
-            text="從同一個視窗管理 VPN HTTPS Proxy、翻譯 API、ChatGPT Web Bridge 與登入狀態。",
+            text="從同一個視窗管理 Tailscale Serve、翻譯 API、ChatGPT Web Bridge 與登入狀態。",
             style="Hint.TLabel",
         ).pack(anchor="w", pady=(3, 16))
 
@@ -104,17 +105,17 @@ class BackendControlWindow:
             "翻譯 API",
             "手機 App、快取、Provider 與翻譯 pipeline",
         )
-        if ServiceKey.PROXY in self.manager.processes:
+        if ServiceKey.SERVE in self.manager.processes:
             self._service_row(
                 services,
                 1,
-                ServiceKey.PROXY,
-                "VPN HTTPS Proxy",
-                "Caddy TLS、DuckDNS 憑證與 VPN-only API 入口",
+                ServiceKey.SERVE,
+                "Tailscale Serve",
+                "MagicDNS HTTPS 與 tailnet-only API 入口",
             )
         self._service_row(
             services,
-            2 if ServiceKey.PROXY in self.manager.processes else 1,
+            2 if ServiceKey.SERVE in self.manager.processes else 1,
             ServiceKey.BRIDGE,
             "ChatGPT Web Bridge",
             "本機瀏覽器 Session 與 ChatGPT Web 串流",
@@ -232,6 +233,19 @@ class BackendControlWindow:
         def worker() -> None:
             try:
                 action()
+            except TailscaleAuthorizationRequired as error:
+                self._ui_logs.put(("錯誤", str(error)))
+                if error.authorization_url:
+                    try:
+                        opened = webbrowser.open(error.authorization_url, new=2)
+                    except (OSError, webbrowser.Error):
+                        opened = False
+                    message = (
+                        "已開啟 Tailscale 一次性授權頁；完成後再按一次啟動。"
+                        if opened
+                        else "請複製日誌中的 Tailscale 授權網址到瀏覽器。"
+                    )
+                    self._ui_logs.put(("Tailscale Serve", message))
             except Exception as error:  # noqa: BLE001 - GUI action boundary
                 self._ui_logs.put(("錯誤", str(error)))
             finally:
@@ -332,8 +346,12 @@ class BackendControlWindow:
         self._ui_logs.put(("控制台", "正在停止後端服務…"))
 
         def close_worker() -> None:
-            self.manager.stop_all()
-            self._close_ready.set()
+            try:
+                self.manager.stop_all()
+            except Exception as error:  # noqa: BLE001 - close boundary
+                self._ui_logs.put(("錯誤", f"停止服務時發生錯誤：{error}"))
+            finally:
+                self._close_ready.set()
 
         threading.Thread(
             target=close_worker,
@@ -348,8 +366,8 @@ def main() -> None:
     root = Tk()
     try:
         BackendControlWindow(root, server_dir)
-    except ProxyConfigurationError as error:
-        messagebox.showerror("VPN HTTPS Proxy 設定", str(error), parent=root)
+    except TailscaleConfigurationError as error:
+        messagebox.showerror("Tailscale Serve 設定", str(error), parent=root)
         root.destroy()
         return
     root.mainloop()

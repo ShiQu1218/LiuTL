@@ -11,13 +11,18 @@ from enum import StrEnum
 from pathlib import Path
 from queue import Empty, Queue
 
-from .proxy import CaddyProxyConfiguration
+from .tailscale import (
+    CommandRunner,
+    ServeConfigurationState,
+    TailscaleConfigurationError,
+    TailscaleServeConfiguration,
+)
 
 
 class ServiceKey(StrEnum):
     API = "api"
     BRIDGE = "bridge"
-    PROXY = "proxy"
+    SERVE = "serve"
     LOGIN = "login"
 
 
@@ -196,14 +201,87 @@ class ManagedProcess:
             return
 
 
+class ManagedTailscaleServe:
+    """Manage the daemon-owned persistent Tailscale Serve configuration."""
+
+    def __init__(
+        self,
+        spec: ServiceSpec,
+        configuration: TailscaleServeConfiguration,
+        *,
+        runner: CommandRunner | None = None,
+    ) -> None:
+        self.spec = spec
+        self.configuration = configuration
+        self._runner = runner
+        self._logs: Queue[str] = Queue()
+        self._lock = threading.Lock()
+        self._state = ProcessState.STOPPED
+        self.refresh()
+
+    @property
+    def pid(self) -> int | None:
+        return None
+
+    @property
+    def state(self) -> ProcessState:
+        return self._state
+
+    def refresh(self) -> ProcessState:
+        try:
+            state = self.configuration.inspect(self._runner)
+        except TailscaleConfigurationError as error:
+            self._state = ProcessState.FAILED
+            self._logs.put(str(error))
+            return self._state
+        if state is ServeConfigurationState.CONFLICT:
+            self._state = ProcessState.FAILED
+            self._logs.put("此節點已有非本專案的 Tailscale Serve 設定，請先確認用途")
+        elif state is ServeConfigurationState.RUNNING:
+            self._state = ProcessState.RUNNING
+        else:
+            self._state = ProcessState.STOPPED
+        return self._state
+
+    def start(self) -> bool:
+        with self._lock:
+            if self.refresh() is ProcessState.RUNNING:
+                return False
+            lines = self.configuration.enable(self._runner)
+            self._state = ProcessState.RUNNING
+            for line in lines:
+                self._logs.put(line)
+            return True
+
+    def stop(self, timeout_seconds: float = 8.0) -> bool:
+        del timeout_seconds
+        with self._lock:
+            if self.refresh() is ProcessState.STOPPED:
+                return False
+            lines = self.configuration.disable(self._runner)
+            self._state = ProcessState.STOPPED
+            for line in lines:
+                self._logs.put(line)
+            return True
+
+    def drain_logs(self) -> list[str]:
+        lines: list[str] = []
+        while True:
+            try:
+                lines.append(self._logs.get_nowait())
+            except Empty:
+                return lines
+
+
 class BackendProcessManager:
-    """Coordinate the API, browser bridge, and one-shot login process."""
+    """Coordinate the API, Tailscale Serve, browser bridge, and login process."""
 
     def __init__(
         self,
         server_dir: Path,
         *,
         python_executable: str | None = None,
+        tailscale_runner: CommandRunner | None = None,
     ) -> None:
         executable = python_executable or sys.executable
         specs: list[ServiceSpec] = [
@@ -244,29 +322,23 @@ class BackendProcessManager:
             ),
         ]
         self.server_dir = server_dir.resolve()
-        self.proxy = CaddyProxyConfiguration.from_server_dir(self.server_dir)
-        self._proxy_environment: Mapping[str, str] | None = None
-        if self.proxy is not None:
-            self.proxy.require_executable()
-            self.proxy.prepare_caddyfile()
-            self._proxy_environment = self.proxy.environment()
-            specs.insert(
-                2,
-                ServiceSpec(
-                    ServiceKey.PROXY,
-                    "VPN HTTPS Proxy",
-                    self.proxy.command,
-                ),
-            )
-        self.processes = {}
+        self.serve = TailscaleServeConfiguration.from_server_dir(self.server_dir)
+        self.processes: dict[ServiceKey, ManagedProcess | ManagedTailscaleServe] = {}
         for spec in specs:
-            environment = (
-                self._proxy_environment if spec.key is ServiceKey.PROXY else None
-            )
             self.processes[spec.key] = ManagedProcess(
                 spec,
                 self.server_dir,
-                environment=environment,
+            )
+        if self.serve is not None:
+            serve_spec = ServiceSpec(
+                ServiceKey.SERVE,
+                "Tailscale Serve",
+                self.serve.start_command,
+            )
+            self.processes[ServiceKey.SERVE] = ManagedTailscaleServe(
+                serve_spec,
+                self.serve,
+                runner=tailscale_runner,
             )
 
     def start(self, key: ServiceKey) -> bool:
@@ -280,20 +352,27 @@ class BackendProcessManager:
         return self.processes[key].stop()
 
     def start_all(self) -> None:
-        if ServiceKey.PROXY in self.processes:
-            self.start(ServiceKey.PROXY)
-        self.start(ServiceKey.BRIDGE)
         self.start(ServiceKey.API)
+        self.start(ServiceKey.BRIDGE)
+        if ServiceKey.SERVE in self.processes:
+            self.start(ServiceKey.SERVE)
 
     def stop_all(self) -> None:
+        first_error: Exception | None = None
         for key in (
+            ServiceKey.SERVE,
             ServiceKey.API,
             ServiceKey.BRIDGE,
-            ServiceKey.PROXY,
             ServiceKey.LOGIN,
         ):
             if key in self.processes:
-                self.stop(key)
+                try:
+                    self.stop(key)
+                except Exception as error:  # noqa: BLE001 - stop remaining services
+                    if first_error is None:
+                        first_error = error
+        if first_error is not None:
+            raise first_error
 
     def is_running(self, key: ServiceKey) -> bool:
         return self.processes[key].state is ProcessState.RUNNING

@@ -12,8 +12,8 @@ python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 python -m pip install -e ".[test]"
 Copy-Item .env.example .env
-# 遠端手機要連線或使用雲端 API 時，先設定至少 32 字元的
-# API_BEARER_TOKEN、CREDENTIAL_ENCRYPTION_KEY，並以 TLS 反向代理提供 HTTPS。
+# 手機要連線時，設定 MagicDNS API_EXPOSURE_HOST、至少 32 字元的
+# API_BEARER_TOKEN、TAILSCALE_SERVE_ENABLED=true；雲端 API 另需加密 key。
 python -m app
 ```
 
@@ -23,44 +23,34 @@ macOS / Linux 僅需將啟用虛擬環境的指令換成：
 source .venv/bin/activate
 ```
 
-直接執行時 API 預設只監聽 `127.0.0.1:8787`。遠端手機要連線時，維持 backend loopback，設定至少 32 字元的 `API_BEARER_TOKEN`，並由 TLS 反向代理提供 HTTPS。使用雲端 API 時還需設定 `CREDENTIAL_ENCRYPTION_KEY`。非 loopback listener 缺少 token 時會在 Uvicorn 啟動前停止。Docker 映像內部使用 `8000`，由 Compose 對外映射為 host loopback `8787`。OpenAPI 文件位於 `/docs`。
+直接執行時 API 只監聽 `127.0.0.1:8787`。手機透過 Tailscale Serve 的 MagicDNS HTTPS 入口連線；server 仍要求至少 32 字元的 `API_BEARER_TOKEN`。使用雲端 API 時還需設定 `CREDENTIAL_ENCRYPTION_KEY`。容器映像內部使用 `8000`，由 Compose 映射為 host loopback `8787`。OpenAPI 文件位於 `/docs`。
 
-Windows 也可從專案根目錄執行 `快速啟動伺服器.bat`。它與 `python -m app` 使用相同的 `server/.env`，並依有效設定輸出例如：
+Windows 可從專案根目錄執行 `backend-launcher.bat`。它與 `python -m app` 使用相同的 `server/.env`，並依有效設定輸出例如：
 
 ```text
-Translation API bind: http://10.119.214.6:8787
-WARNING: non-loopback HTTP listeners require a bearer token and must be placed behind a TLS reverse proxy before use from the app.
+Translation API bind: http://127.0.0.1:8787
+Tailscale Serve target: http://127.0.0.1:8787
+App API URL: https://luis.tail640157.ts.net/
 ```
 
-輸出必須與 listener 及 App 設定一致；它不是固定範例。App 只填 TLS proxy 的 HTTPS URL，不填 backend bind 位址。
+輸出必須與 listener 及 App 設定一致。App 只填 MagicDNS HTTPS URL，不填 backend bind 位址。
 
-若要同時管理 API 與 ChatGPT Web Bridge，可雙擊專案根目錄的 `啟動後端控制台.bat`。控制台提供個別啟動／停止、全部啟動／停止、ChatGPT 登入、編輯 `.env` 與即時日誌；關閉控制台時會先停止由它啟動的服務。原本的指令列入口皆保留。
+若要同時管理 API、Tailscale Serve 與 ChatGPT Web Bridge，可雙擊專案根目錄的 `啟動後端控制台.bat`。控制台提供個別啟動／停止、全部啟動／停止、ChatGPT 登入、編輯 `.env` 與即時日誌；關閉控制台時會先停止由它管理的服務。指令列入口仍可使用。
 
-若要讓 VPN 手機使用 HTTPS，控制台也能管理 Caddy proxy。將下列值放入 `server/.env`，並將 DuckDNS token 設為 Windows 使用者環境變數 `DUCKDNS_TOKEN`：
+手機 HTTPS 入口由控制台管理 Tailscale Serve。將下列值放入 `server/.env`：
 
 ```env
 APP_HOST=127.0.0.1
-VPN_PROXY_DOMAIN=<YOUR_DUCKDNS_HOSTNAME>
-VPN_PROXY_BIND_HOST=<WINDOWS_WIREGUARD_IP>
-VPN_PROXY_DNS_RESOLVERS=9.9.9.9 149.112.112.112
+APP_PORT=8787
+API_EXPOSURE_HOST=luis.tail640157.ts.net
+API_BEARER_TOKEN=<AT_LEAST_32_RANDOM_CHARACTERS>
+TAILSCALE_SERVE_ENABLED=true
+TAILSCALE_EXECUTABLE=
 ```
 
-控制台會在 `%LOCALAPPDATA%\NovelTranslator\caddy\Caddyfile` 產生不含 token 的設定，讓 Caddy 在 WireGuard IP 的 `443` 提供 TLS，並轉送到 `127.0.0.1:8787`。`VPN_PROXY_DNS_RESOLVERS` 只在 Caddy 預設 DNS resolver 受 VPN 路由或防火牆影響時設定；請使用該 WireGuard 連線可查詢的 IPv4 DNS。Caddy 需使用含 `dns.providers.duckdns` 模組的 build；proxy 啟動前，確認 Windows 已連上該 WireGuard IP。修改上述 proxy 設定後，請關閉並重新開啟控制台，再啟動服務。
+控制台會先驗證目前節點在線、`API_EXPOSURE_HOST` 等於本機 MagicDNS，再持久執行 `tailscale serve --bg --yes http://127.0.0.1:8787`。若節點已有其他 Serve 設定，控制台會顯示衝突而保留原設定。停止時也只會重設由本專案辨識的 loopback API 路由。修改上述設定後，請重新開啟控制台。
 
-VPN 手機使用的 DNS 必須將 `VPN_PROXY_DOMAIN` 解析到 `VPN_PROXY_BIND_HOST`；可在 PiVPN／WireGuard 的 DNS resolver 建立 split-DNS 覆寫。WireGuard 公開 endpoint 與 proxy 建議使用不同主機名稱，避免 VPN 重連時解析到私有位址。
-
-首次啟用 proxy 時，請以系統管理員身分開啟 PowerShell，建立只允許 VPN 子網存取 HTTPS 的 Windows 防火牆規則：
-
-```powershell
-New-NetFirewallRule `
-  -Name "NovelTranslator-VpnHttpsProxy" `
-  -DisplayName "Novel Translator VPN HTTPS Proxy" `
-  -Direction Inbound -Action Allow -Enabled True -Profile Any `
-  -Protocol TCP -LocalAddress "<WINDOWS_WIREGUARD_IP>" -LocalPort 443 `
-  -RemoteAddress "<WIREGUARD_SUBNET_CIDR>"
-```
-
-請先以實際 WireGuard 位址與子網替換角括號中的兩個值；此規則不會開放 LAN 或公網的 `443`。
+tailnet 首次使用 Serve 時，Tailscale CLI 會提供 `login.tailscale.com/f/serve` 的一次性授權網址；控制台會自動開啟該頁。由 tailnet 管理員登入並啟用 HTTPS 後，再按一次「啟動」即可。
 
 ### ChatGPT Web Browser Bridge
 
@@ -92,8 +82,8 @@ macOS／Linux 將虛擬環境執行檔路徑換成 `.venv/bin/python`。預設 p
 ### 健康與就緒檢查
 
 - `GET /health`：僅確認 API 程序運作，適合容器健康檢查；保持免 token，並回傳 configured default 的 `model` 與不透明 `cacheNamespace`。
-- `GET /ready`：確認 SQLite 可讀取、LM Studio `/v1/models` 可連線，且設定的模型 ID 與 LM Studio 公告的 identifier 完全一致；異常時回傳結構化 `503`。此端點在 VPN 邊界內保持免 token，會顯示模型 ID 與 `cacheNamespace`。
-- `GET /v1/models`：未指定 provider 時，合併 configured default 與 LM Studio 公告模型、依 ID 去重，並為每個模型回傳獨立的 `cacheNamespace`。configured default 即使暫時未被 LM Studio 公告也會列出；實際可用性由 `/ready` 驗證。此本機模式清單與健康檢查相同，在 VPN 邊界內保持免 token。
+- `GET /ready`：確認 SQLite 可讀取、LM Studio `/v1/models` 可連線，且設定的模型 ID 與 LM Studio 公告的 identifier 完全一致；異常時回傳結構化 `503`。此端點在 tailnet／Serve 邊界內保持免 token，會顯示模型 ID 與 `cacheNamespace`。
+- `GET /v1/models`：未指定 provider 時，合併 configured default 與 LM Studio 公告模型、依 ID 去重，並為每個模型回傳獨立的 `cacheNamespace`。configured default 即使暫時未被 LM Studio 公告也會列出；實際可用性由 `/ready` 驗證。此本機模式清單與健康檢查相同，在 tailnet／Serve 邊界內保持免 token。
 - `GET /v1/models?provider=gemini|openai|grok`：回傳該雲端服務的內建文字模型，並在伺服器已有加密憑證時合併帳號可用模型；需要 `API_BEARER_TOKEN`。
 - `GET /v1/models?provider=chatgpt_web`：透過 localhost bridge 驗證登入狀態並回傳 `chatgpt-web`；需要 `API_BEARER_TOKEN`。
 
@@ -189,9 +179,11 @@ Authorization: Bearer <token>
 
 | 環境變數 | 預設值 | 說明 |
 | --- | --- | --- |
-| `APP_HOST` | `127.0.0.1` | API backend 監聽位址；維持 loopback，手機透過 TLS proxy 存取 |
+| `APP_HOST` | `127.0.0.1` | API backend 監聽位址；直接執行維持 loopback |
 | `APP_PORT` | `8787`（直接執行） | API 連接埠；Dockerfile 會覆寫為容器內 `8000` |
-| `API_EXPOSURE_HOST` | 空 | 非 loopback proxy host；設定後強制要求長 token |
+| `API_EXPOSURE_HOST` | 空 | Tailscale Serve 的完整 `.ts.net` MagicDNS hostname；設定後強制要求長 token |
+| `TAILSCALE_SERVE_ENABLED` | `false` | 控制台啟用／管理 private HTTPS Serve；啟用後驗證 MagicDNS 與 loopback boundary |
+| `TAILSCALE_EXECUTABLE` | 空 | 選用的 Tailscale CLI 完整路徑；Windows 與常見 Unix 路徑會自動偵測 |
 | `LOG_LEVEL` | `info` | Uvicorn log level |
 | `LM_STUDIO_BASE_URL` | `http://127.0.0.1:1234/v1` | LM Studio API 根網址 |
 | `TRANSLATION_MODEL` | `qwen3.5-9b` | 模型 ID；也是快取鍵的一部分 |
@@ -230,7 +222,8 @@ docker build -t local-novel-translator ./server
 docker run --rm -p 127.0.0.1:8787:8000 \
   -e LM_STUDIO_BASE_URL=http://host.docker.internal:1234/v1 \
   -e LM_STUDIO_API_KEY=<LM_STUDIO_TOKEN> \
-  -e API_EXPOSURE_HOST=<TLS_PROXY_HOST> \
+  -e API_EXPOSURE_HOST=<MAGICDNS_HOST> \
+  -e TAILSCALE_SERVE_ENABLED=true \
   -e API_BEARER_TOKEN=<LONG_RANDOM_TOKEN> \
   -e CREDENTIAL_ENCRYPTION_KEY=<FERNET_KEY> \
   -v novel-translation-data:/data \
@@ -239,7 +232,7 @@ docker run --rm -p 127.0.0.1:8787:8000 \
 
 macOS 與 Windows 的 Docker Desktop 可用 `host.docker.internal` 連回宿主機；LM Studio token 同時填入其 Require Authentication 設定。Linux 可改用同一網路內可達的 LM Studio 位址，或在 `docker run` 加入 `--add-host=host.docker.internal:host-gateway`。SQLite volume 必須保留，否則移除容器後快取也會消失。完整防火牆與平台步驟以[部署指南](../docs/deployment.md)為準。
 
-host 的 `8787/tcp` 與容器內 `8000/tcp` 都不對 VPN 直接開放；只允許 TLS proxy listener。LM Studio 的 `1234/tcp` 保持在伺服器本機或容器網路內。
+host 的 `8787/tcp` 與容器內 `8000/tcp` 都不對 tailnet 直接開放；只有 host Tailscale Serve 提供 private `443/tcp`。LM Studio 的 `1234/tcp` 保持在伺服器本機或容器網路內。
 
 ## 測試
 

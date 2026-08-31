@@ -2583,16 +2583,16 @@ private fun TranslationSettingsSheet(
                         onValueChange = onServerUrlChanged,
                         modifier = Modifier.fillMaxWidth(),
                         label = { Text("翻譯伺服器 URL") },
-                        placeholder = { Text("https://translate.example.com/") },
+                        placeholder = { Text("https://luis.tail640157.ts.net/") },
                         supportingText = {
                             Text(
                                 when {
                                     state.translationProvider == TranslationProvider.CHATGPT_WEB ->
                                         "ChatGPT Web 會由翻譯伺服器連到同機的本機 Browser Bridge。"
                                     state.translationProvider.usesCloudProvider ->
-                                        "雲端 API 會由這台伺服器代理；翻譯伺服器一律使用 HTTPS。"
+                                        "雲端 API 會由這台伺服器代理；連線經 Tailscale Serve HTTPS。"
                                     else ->
-                                        "請填 TLS 反向代理的 HTTPS 位址，不是 PiVPN 閘道器。"
+                                        "手機與翻譯主機需加入同一個 tailnet，並使用 MagicDNS HTTPS 位址。"
                                 },
                             )
                         },

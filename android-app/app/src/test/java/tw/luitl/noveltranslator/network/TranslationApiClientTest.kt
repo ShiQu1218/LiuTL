@@ -252,16 +252,16 @@ class TranslationApiClientTest {
     }
 
     @Test
-    fun `timeout message identifies the configured server and VPN checks`() {
+    fun `timeout message identifies Tailscale Serve checks`() {
         val error = describeConnectionFailure(
-            "http://10.119.214.6:8787/v1/translate".toHttpUrl(),
+            "https://luis.tail640157.ts.net/v1/translate".toHttpUrl(),
             SocketTimeoutException("timeout"),
         )
 
         assertTrue(error.message.orEmpty().contains("連線逾時"))
-        assertTrue(error.message.orEmpty().contains("http://10.119.214.6:8787/"))
-        assertTrue(error.message.orEmpty().contains("PiVPN"))
-        assertTrue(error.message.orEmpty().contains("TCP 8787"))
+        assertTrue(error.message.orEmpty().contains("https://luis.tail640157.ts.net/"))
+        assertTrue(error.message.orEmpty().contains("Tailscale Serve"))
+        assertTrue(error.message.orEmpty().contains("TCP 443"))
     }
 
     @Test
@@ -278,7 +278,7 @@ class TranslationApiClientTest {
 
     @Test
     fun `dns and missing route failures have distinct guidance`() {
-        val endpoint = "http://10.119.214.6:8787/health".toHttpUrl()
+        val endpoint = "https://luis.tail640157.ts.net/health".toHttpUrl()
 
         val dns = describeConnectionFailure(endpoint, UnknownHostException("unknown"))
         val route = describeConnectionFailure(endpoint, NoRouteToHostException("no route"))

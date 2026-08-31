@@ -11,19 +11,19 @@ import tw.luitl.noveltranslator.translation.TranslationProvider
 
 class SettingsRepositoryTest {
     @Test
-    fun `default requires an explicit HTTPS translation endpoint`() {
-        assertEquals("https://translation.example.invalid/", DEFAULT_SERVER_BASE_URL)
+    fun `default uses the deployed Tailscale Serve endpoint`() {
+        assertEquals("https://luis.tail640157.ts.net/", DEFAULT_SERVER_BASE_URL)
         assertEquals(DEFAULT_SERVER_BASE_URL, AppSettings().serverBaseUrl)
     }
 
     @Test
-    fun `legacy cleartext defaults migrate but an explicit legacy value is retained for validation`() {
+    fun `all known PiVPN era endpoints migrate to Tailscale Serve`() {
         assertEquals(
             DEFAULT_SERVER_BASE_URL,
             migrateStoredServerBaseUrl("http://10.6.0.1:8787/", explicitlyConfigured = null),
         )
         assertEquals(
-            "http://10.6.0.1:8787/",
+            DEFAULT_SERVER_BASE_URL,
             migrateStoredServerBaseUrl("http://10.6.0.1:8787/", explicitlyConfigured = true),
         )
         assertEquals(
@@ -33,6 +33,31 @@ class SettingsRepositoryTest {
                 explicitlyConfigured = null,
             ),
         )
+        assertEquals(
+            DEFAULT_SERVER_BASE_URL,
+            migrateStoredServerBaseUrl(
+                "https://luistl.duckdns.org/",
+                explicitlyConfigured = true,
+            ),
+        )
+        assertEquals(
+            DEFAULT_SERVER_BASE_URL,
+            migrateStoredServerBaseUrl(
+                "HTTPS://LUISTL.DUCKDNS.ORG",
+                explicitlyConfigured = true,
+            ),
+        )
+        assertEquals(
+            "https://other-tailnet-host.ts.net/",
+            migrateStoredServerBaseUrl(
+                "https://other-tailnet-host.ts.net/",
+                explicitlyConfigured = true,
+            ),
+        )
+        assertTrue(requiresStoredServerBaseUrlMigration(" https://luistl.duckdns.org/ "))
+        assertTrue(requiresStoredServerBaseUrlMigration("HTTPS://LUISTL.DUCKDNS.ORG"))
+        assertTrue(requiresStoredServerBaseUrlMigration("http://10.6.0.1:8787"))
+        assertTrue(!requiresStoredServerBaseUrlMigration("https://other-tailnet-host.ts.net/"))
     }
 
     @Test

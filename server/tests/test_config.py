@@ -51,6 +51,55 @@ def test_container_remote_publication_requires_a_bearer_token() -> None:
         )
 
 
+def test_tailscale_serve_requires_magicdns_host_and_long_token() -> None:
+    token = "a" * MIN_REMOTE_BEARER_TOKEN_LENGTH
+    settings = Settings(
+        _env_file=None,
+        app_host="127.0.0.1",
+        api_exposure_host="translator.example-tailnet.ts.net",
+        api_bearer_token=token,
+        tailscale_serve_enabled=True,
+    )
+
+    assert settings.tailscale_serve_enabled is True
+    assert settings.api_exposure_host == "translator.example-tailnet.ts.net"
+
+
+def test_tailscale_magicdns_host_is_normalized() -> None:
+    settings = Settings(
+        _env_file=None,
+        app_host="127.0.0.1",
+        api_exposure_host="TRANSLATOR.EXAMPLE-TAILNET.TS.NET.",
+        api_bearer_token="a" * MIN_REMOTE_BEARER_TOKEN_LENGTH,
+        tailscale_serve_enabled=True,
+    )
+
+    assert settings.api_exposure_host == "translator.example-tailnet.ts.net"
+
+
+def test_tailscale_serve_rejects_public_or_lan_hostnames() -> None:
+    with pytest.raises(ValidationError, match="MagicDNS"):
+        Settings(
+            _env_file=None,
+            app_host="127.0.0.1",
+            api_exposure_host="translate.example.com",
+            api_bearer_token="a" * MIN_REMOTE_BEARER_TOKEN_LENGTH,
+            tailscale_serve_enabled=True,
+        )
+
+
+def test_tailscale_serve_allows_container_wildcard_only_with_host_exposure() -> None:
+    settings = Settings(
+        _env_file=None,
+        app_host="0.0.0.0",
+        api_exposure_host="translator.example-tailnet.ts.net",
+        api_bearer_token="a" * MIN_REMOTE_BEARER_TOKEN_LENGTH,
+        tailscale_serve_enabled=True,
+    )
+
+    assert settings.app_host == "0.0.0.0"
+
+
 def test_chatgpt_web_bridge_must_use_explicit_ipv4_loopback() -> None:
     with pytest.raises(ValidationError, match="127.0.0.1"):
         Settings(

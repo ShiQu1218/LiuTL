@@ -64,11 +64,12 @@ if not exist ".env" (
     if errorlevel 1 goto :failed_popd
     echo Created server\.env from the safe loopback default.
     echo For phone access, keep APP_HOST=127.0.0.1, set API_BEARER_TOKEN,
-    echo and configure the VPN HTTPS Proxy values in server\.env.
+    echo set API_EXPOSURE_HOST to this host's full MagicDNS name,
+    echo and enable TAILSCALE_SERVE_ENABLED in server\.env.
 )
 
 if "%CHECK_ONLY%"=="1" (
-    "%VENV_PY%" -c "from app.config import Settings; from app.startup_diagnostics import require_bind_host_available,startup_diagnostics; s=Settings(); print(*startup_diagnostics(s.app_host,s.app_port),sep='\n'); require_bind_host_available(s.app_host)"
+    "%VENV_PY%" -c "from app.config import Settings; from app.startup_diagnostics import require_bind_host_available,startup_diagnostics; s=Settings(); print(*startup_diagnostics(s.app_host,s.app_port,exposure_host=s.api_exposure_host,tailscale_serve_enabled=s.tailscale_serve_enabled),sep='\n'); require_bind_host_available(s.app_host)"
     if errorlevel 1 goto :failed_popd
     echo Startup prerequisites are ready.
     goto :done_popd

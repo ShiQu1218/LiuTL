@@ -6,7 +6,12 @@ from .startup_diagnostics import require_bind_host_available, startup_diagnostic
 
 def main() -> None:
     settings = Settings()
-    for message in startup_diagnostics(settings.app_host, settings.app_port):
+    for message in startup_diagnostics(
+        settings.app_host,
+        settings.app_port,
+        exposure_host=settings.api_exposure_host,
+        tailscale_serve_enabled=settings.tailscale_serve_enabled,
+    ):
         print(message, flush=True)
     try:
         require_bind_host_available(settings.app_host)

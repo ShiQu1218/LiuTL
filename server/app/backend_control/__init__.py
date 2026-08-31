@@ -3,20 +3,29 @@
 from .processes import (
     BackendProcessManager,
     ManagedProcess,
+    ManagedTailscaleServe,
     ProcessConflictError,
     ProcessState,
     ServiceKey,
     ServiceSpec,
 )
-from .proxy import CaddyProxyConfiguration, ProxyConfigurationError
+from .tailscale import (
+    ServeConfigurationState,
+    TailscaleAuthorizationRequired,
+    TailscaleConfigurationError,
+    TailscaleServeConfiguration,
+)
 
 __all__ = [
     "BackendProcessManager",
-    "CaddyProxyConfiguration",
     "ManagedProcess",
+    "ManagedTailscaleServe",
     "ProcessConflictError",
     "ProcessState",
-    "ProxyConfigurationError",
+    "ServeConfigurationState",
     "ServiceKey",
     "ServiceSpec",
+    "TailscaleAuthorizationRequired",
+    "TailscaleConfigurationError",
+    "TailscaleServeConfiguration",
 ]

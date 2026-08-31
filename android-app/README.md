@@ -1,6 +1,6 @@
 # 翻譯劉覽器 Android App
 
-原生 Kotlin／Jetpack Compose 小說瀏覽器，內嵌受限 WebView，可使用 VPN 後方的本地翻譯伺服器；Gemini、OpenAI GPT、xAI Grok 也由該伺服器代理。畫面採 Safari 風格的內容優先配置：山景起始頁、底部圓角網址列、網址列旁「文/A」翻譯鍵，以及上一頁、下一頁、書籤、下載管理與全螢幕分頁總覽。主畫面不放常駐顯示模式列；原文／雙語／譯文位於長按「文/A」開啟的翻譯設定。
+原生 Kotlin／Jetpack Compose 小說瀏覽器，內嵌受限 WebView，可透過 Tailscale Serve 使用本地翻譯伺服器；Gemini、OpenAI GPT、xAI Grok 也由該伺服器代理。畫面採 Safari 風格的內容優先配置：山景起始頁、底部圓角網址列、網址列旁「文/A」翻譯鍵，以及上一頁、下一頁、書籤、下載管理與全螢幕分頁總覽。主畫面不放常駐顯示模式列；原文／雙語／譯文位於長按「文/A」開啟的翻譯設定。
 
 ## 環境
 
@@ -20,7 +20,7 @@ Debug APK 位於 `app/build/outputs/apk/debug/app-debug.apk`。
 
 ## 使用方式
 
-1. 使用任何翻譯方式前，先在 Android 系統完成翻譯伺服器可達的 WireGuard／HTTPS 連線；PiVPN 端點是 `luis1218.duckdns.org:51820`。
+1. 使用任何翻譯方式前，先開啟 Android Tailscale，確認手機與翻譯主機在同一個 tailnet 且主機在線。
 2. 開啟「翻譯劉覽器」。在底部網址列輸入完整網址、網域或搜尋文字，再按鍵盤的前往動作：
    - `https://...` 或 `http://...` 會直接開啟；
    - 看似網域的輸入會自動補上 `https://`；
@@ -42,9 +42,9 @@ Debug APK 位於 `app/build/outputs/apk/debug/app-debug.apk`。
    選擇顯示模式時會先套用到目前頁面；按「儲存」後，翻譯服務、伺服器連線、模型與顯示模式會持久保存並在重啟後恢復，關閉設定但未儲存則還原先前值。服務商 API 金鑰只在畫面暫存到伺服器確認，不寫入 App DataStore。
 9. 再次開啟相同內容時，App 會依原文雜湊套用 Room 本機快取；設定內可清除全部譯文快取。
 
-翻譯 API Base URL 預設為安全設定提示，必須由使用者填入 TLS 反向代理的 `https://<TRANSLATION_API_HOST>/`。舊版明文 VPN URL 在升級後不再使用；遷移到其他主機時更新 HTTPS 位址，不要把 WireGuard 公開 endpoint 或 backend `:8787` 當作 API URL。只有 localhost 與 loopback 位址可使用 HTTP；所有 LAN、VPN 與公開主機都必須使用 HTTPS。App 設定、瀏覽工作階段與快取不納入 Android 系統備份。
+翻譯 API Base URL 預設為 `https://luis.tail640157.ts.net/`。已知舊私有 IP、placeholder 與 DuckDNS 設定會自動遷移並重寫成這個 Tailscale Serve URL；其他使用者自訂 HTTPS URL 保持原值。只有 localhost 與 loopback 位址可使用 HTTP；所有 LAN、tailnet 與公開主機都必須使用 HTTPS。App 設定、瀏覽工作階段與快取不納入 Android 系統備份。
 
-連線失敗時，錯誤訊息會列出 App 實際使用的 API URL，並區分逾時、拒絕連線、DNS 與無路由。逾時通常先檢查三件事：URL 是否指向翻譯主機、server 的 `APP_HOST` 是否監聽同一 VPN／LAN IP，以及主機防火牆是否允許 VPN 網段連入 API TCP port。
+連線失敗時，錯誤訊息會列出 App 實際使用的 API URL，並區分逾時、拒絕連線、DNS 與無路由。逾時依序檢查手機 Tailscale 狀態、MagicDNS URL、翻譯主機在線狀態，以及 Serve 是否正確轉送至 `127.0.0.1:8787`。
 
 切換分頁或旋轉螢幕時，最近 8 個分頁的 WebView 導覽 history 會保留在 retained ViewModel，不會放進 Activity Binder state；開放瀏覽另將 WebView back/forward state 寫入 App 私有、不可備份的檔案，App process 終止後可還原上一頁／下一頁。隱密分頁不寫入此儲存。開放瀏覽的網站 Cookie 由預設 WebView Profile 持久管理；隱密瀏覽改用獨立且可刪除的 Profile。
 

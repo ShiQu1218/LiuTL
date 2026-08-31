@@ -17,11 +17,14 @@ import java.io.IOException
 import tw.luitl.noveltranslator.translation.TranslationProvider
 import tw.luitl.noveltranslator.translation.acceptsDiscoveredModel
 
-// Remote translation APIs must use HTTPS. This reserved hostname keeps a fresh
-// installation from transmitting a token to an unconfigured network endpoint.
-const val DEFAULT_SERVER_BASE_URL = "https://translation.example.invalid/"
-private const val LEGACY_ASSUMED_SERVER_BASE_URL = "http://10.6.0.1:8787/"
-private const val LEGACY_INSECURE_SERVER_BASE_URL = "http://10.119.214.6:8787/"
+// Tailscale Serve provides the private HTTPS endpoint for this deployment.
+const val DEFAULT_SERVER_BASE_URL = "https://luis.tail640157.ts.net/"
+private val LEGACY_SERVER_BASE_URLS = setOf(
+    "https://translation.example.invalid/",
+    "https://luistl.duckdns.org/",
+    "http://10.6.0.1:8787/",
+    "http://10.119.214.6:8787/",
+)
 const val DEFAULT_TRANSLATION_MODEL = "qwen3.5-9b"
 const val DEFAULT_SOURCE_LANGUAGE = "auto"
 const val DEFAULT_TARGET_LANGUAGE = "zh-Hant-TW"
@@ -77,15 +80,26 @@ private class DataStoreSettingsStore(context: Context) : SettingsStore {
             if (error is IOException) emit(emptyPreferences()) else throw error
         }
         .onEach { preferences ->
+            val storedServerBaseUrl = runCatching {
+                preferences[Keys.serverBaseUrl]
+            }.getOrNull()
+            val migrateServerBaseUrl = requiresStoredServerBaseUrlMigration(
+                storedServerBaseUrl,
+            )
             if (
                 preferences[Keys.legacyGeminiApiKey] != null ||
                 preferences[Keys.legacyOpenAiApiKey] != null ||
-                preferences[Keys.legacyGrokApiKey] != null
+                preferences[Keys.legacyGrokApiKey] != null ||
+                migrateServerBaseUrl
             ) {
                 dataStore.edit { mutablePreferences ->
                     mutablePreferences.remove(Keys.legacyGeminiApiKey)
                     mutablePreferences.remove(Keys.legacyOpenAiApiKey)
                     mutablePreferences.remove(Keys.legacyGrokApiKey)
+                    if (migrateServerBaseUrl) {
+                        mutablePreferences[Keys.serverBaseUrl] = DEFAULT_SERVER_BASE_URL
+                        mutablePreferences[Keys.serverBaseUrlConfigured] = true
+                    }
                 }
             }
         }
@@ -143,19 +157,35 @@ private class DataStoreSettingsStore(context: Context) : SettingsStore {
 }
 
 /**
- * Earlier releases supplied a cleartext VPN endpoint. A missing marker replaces
- * that insecure default with the HTTPS-only setup placeholder. Explicit legacy
- * values are retained here and then rejected by [sanitizeStoredSettings].
+ * Earlier releases used PiVPN-era private IP or DuckDNS endpoints. Those known
+ * deployment values always migrate to the current Tailscale Serve MagicDNS URL;
+ * unrelated user-configured HTTPS servers remain unchanged.
  */
 internal fun migrateStoredServerBaseUrl(
     storedValue: String?,
     explicitlyConfigured: Boolean?,
-): String = when {
-    explicitlyConfigured == true -> storedValue.orEmpty()
-    storedValue == LEGACY_ASSUMED_SERVER_BASE_URL ||
-        storedValue == LEGACY_INSECURE_SERVER_BASE_URL -> DEFAULT_SERVER_BASE_URL
-    else -> storedValue ?: DEFAULT_SERVER_BASE_URL
+): String {
+    val normalizedStoredValue = storedValue?.trim()
+    return when {
+        requiresStoredServerBaseUrlMigration(normalizedStoredValue) ->
+            DEFAULT_SERVER_BASE_URL
+        explicitlyConfigured == true -> normalizedStoredValue.orEmpty()
+        else -> normalizedStoredValue ?: DEFAULT_SERVER_BASE_URL
+    }
 }
+
+internal fun requiresStoredServerBaseUrlMigration(storedValue: String?): Boolean =
+    storedValue
+        ?.trim()
+        ?.toHttpUrlOrNull()
+        ?.takeIf { url ->
+            url.username.isEmpty() &&
+                url.password.isEmpty() &&
+                url.query == null &&
+                url.fragment == null &&
+                url.encodedPath == "/"
+        }
+        ?.toString() in LEGACY_SERVER_BASE_URLS
 
 internal fun migrateDisplayMode(
     storedValue: String?,
@@ -271,7 +301,7 @@ internal fun sanitizeStoredSettings(settings: AppSettings): AppSettings {
 fun normalizeBaseUrl(value: String): String {
     val trimmed = value.trim()
     require(trimmed.isNotEmpty()) {
-        "請輸入翻譯伺服器的 HTTPS API URL，例如 https://translate.example.com/"
+        "請輸入翻譯伺服器的 Tailscale Serve HTTPS API URL，例如 $DEFAULT_SERVER_BASE_URL"
     }
     val parsed = trimmed.toHttpUrlOrNull()
         ?: throw IllegalArgumentException("伺服器網址必須是完整的 HTTP 或 HTTPS URL")

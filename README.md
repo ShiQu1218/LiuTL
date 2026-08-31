@@ -1,6 +1,6 @@
 # 翻譯劉覽器
 
-「翻譯劉覽器」是以原生 Kotlin／Jetpack Compose 製作的 Android 小說瀏覽器，翻譯可由 VPN 後方的本地 LLM、同一台翻譯伺服器代理的 Gemini／OpenAI GPT／xAI Grok API，或本機已登入的 ChatGPT Web Browser Bridge 完成。App 採 Safari 風格的內容優先版面，提供底部網址列、上一頁／下一頁、WebView Cookie 登入、分頁、書籤，以及原文／雙語／譯文三種顯示模式。進入章節後點按網址列旁的「文/A」，會先翻譯目前 viewport，再預取下方有限段落；已翻譯內容會在手機與伺服器快取，之後開啟相同內容可直接重用。主畫面不放常駐顯示模式列。
+「翻譯劉覽器」是以原生 Kotlin／Jetpack Compose 製作的 Android 小說瀏覽器，翻譯可由 Tailscale tailnet 後方的本地 LLM、同一台翻譯伺服器代理的 Gemini／OpenAI GPT／xAI Grok API，或本機已登入的 ChatGPT Web Browser Bridge 完成。App 採 Safari 風格的內容優先版面，提供底部網址列、上一頁／下一頁、WebView Cookie 登入、分頁、書籤，以及原文／雙語／譯文三種顯示模式。進入章節後點按網址列旁的「文/A」，會先翻譯目前 viewport，再預取下方有限段落；已翻譯內容會在手機與伺服器快取，之後開啟相同內容可直接重用。主畫面不放常駐顯示模式列。
 
 本機模式預設模型是 `qwen3.5-9b`，預設來源語言為自動偵測、目標語言為台灣繁體中文；長按「文/A」可選擇本機伺服器、Gemini API、OpenAI GPT API、xAI Grok API 或 ChatGPT Web，並調整模型、語言與原文／雙語／譯文顯示模式。API Provider 的金鑰交由翻譯伺服器加密保存；ChatGPT Web 則使用伺服器主機外部的持久化 browser profile。
 
@@ -20,9 +20,10 @@
 
 ## 安全邊界先看這裡
 
-- WireGuard peer 的公開端點是 `luis1218.duckdns.org:51820`（UDP）。它**不是**翻譯 API URL。
-- App 的 API URL 必須是 TLS 反向代理的 HTTPS 位址，例如 `https://<TRANSLATION_API_HOST>/`；WireGuard 只負責私有路由。
-- 路由器只需轉送 WireGuard 的 UDP `51820`；不要轉送翻譯 API 的 TCP `8000/8787`，也不要把 LM Studio 的 TCP `1234` 暴露到公網。
+- 手機與翻譯主機都加入同一個 Tailscale tailnet；不使用 exit node 或 subnet router。
+- App 的 API URL 是 Tailscale Serve 的 MagicDNS HTTPS 位址，目前為 `https://luis.tail640157.ts.net/`。
+- backend 維持 `127.0.0.1:8787`，Serve 只在 tailnet 內提供 `443/TCP`；路由器不建立任何 inbound port forwarding。
+- LM Studio 的 `1234/TCP` 與 ChatGPT Web Bridge 的 `8765/TCP` 都維持 loopback-only。
 - App 以原生 HTTPS client 呼叫翻譯伺服器；API token 不會注入小說頁面或 DOM。
 - Gemini、OpenAI 與 xAI 金鑰由 App 一次傳給翻譯伺服器，使用伺服器的 `CREDENTIAL_ENCRYPTION_KEY` 加密後保存；App、WebView、小說頁面與 DOM 都不保存服務商金鑰。
 - ChatGPT Web 登入資料只保存在伺服器主機的外部 browser profile；bridge 固定監聽 `127.0.0.1`，repository 不保存密碼、token、cookie 或 profile。
@@ -33,8 +34,8 @@
 ```mermaid
 flowchart LR
     A["翻譯劉覽器 Android App<br/>瀏覽器 UI、WebView、DataStore、Room 快取"]
-    W["WireGuard / PiVPN<br/>luis1218.duckdns.org:51820 UDP"]
-    R["TLS 反向代理<br/>HTTPS"]
+    W["Tailscale tailnet<br/>裝置身分與加密路由"]
+    R["Tailscale Serve<br/>MagicDNS HTTPS :443"]
     S["翻譯 API<br/>loopback :8787"]
     C[("持久化翻譯快取")]
     L["LM Studio<br/>localhost :1234<br/>預設 qwen3.5-9b"]
@@ -43,7 +44,7 @@ flowchart LR
     G["持久化 Browser Profile<br/>ChatGPT Web"]
 
     A -->|"HTTPS/JSON"| W
-    W -->|"私有路由"| R
+    W -->|"tailnet-only"| R
     R -->|"loopback HTTP"| S
     S <--> C
     S -->|"OpenAI-compatible API"| L
@@ -65,30 +66,25 @@ flowchart LR
 
 ## 最短啟動流程
 
-雲端 API 也需要下列翻譯伺服器與 WireGuard／HTTPS 連線：App 只把服務商金鑰送至翻譯伺服器加密保存，之後由伺服器代理服務商 HTTPS API。只有本機 LLM 模式需要 LM Studio。
+雲端 API 也需要下列翻譯伺服器與 Tailscale Serve HTTPS 連線：App 只把服務商金鑰送至翻譯伺服器加密保存，之後由伺服器代理服務商 HTTPS API。只有本機 LLM 模式需要 LM Studio。
 
 1. 在 LM Studio 載入 `qwen3.5-9b` 或其他要使用的模型，啟動 OpenAI-compatible local server。使用 Compose 時需開啟 **Serve on Local Network** 與 **Require Authentication**，並把 LM Studio token 填入 `server/.env` 的 `LM_STUDIO_API_KEY`；直接在 host 執行 API 時，讓 LM Studio 保持 loopback-only。
-2. Windows 不使用 Docker 時，可雙擊根目錄的 `啟動後端控制台.bat`，從 GUI 分別開關 VPN HTTPS Proxy、翻譯 API、ChatGPT Web Bridge、開啟登入視窗及查看即時日誌；原本的 `快速啟動伺服器.bat` 仍可直接啟動 API。首次會建立 `server/.venv`、安裝 runtime dependencies，並從範本建立 `server/.env`。後端維持 `127.0.0.1:8787`；手機存取前，設定至少 32 字元的 `API_BEARER_TOKEN`，並以 TLS 反向代理提供 HTTPS 位址。要使用 Gemini／OpenAI／xAI，另設定一次 `CREDENTIAL_ENCRYPTION_KEY`。
+2. Windows 不使用 Docker 時，可雙擊根目錄的 `啟動後端控制台.bat`，從 GUI 分別開關 Tailscale Serve、翻譯 API、ChatGPT Web Bridge、開啟登入視窗及查看即時日誌。首次會建立 `server/.venv`、安裝 runtime dependencies，並從範本建立 `server/.env`。後端維持 `127.0.0.1:8787`；設定至少 32 字元的 `API_BEARER_TOKEN`、`API_EXPOSURE_HOST=<MAGICDNS_HOST>` 與 `TAILSCALE_SERVE_ENABLED=true`。要使用 Gemini／OpenAI／xAI，另設定一次 `CREDENTIAL_ENCRYPTION_KEY`。
 3. 使用 Docker 時，建立 server 設定並啟動翻譯 API：
 
    ```powershell
    if (!(Test-Path .env)) { Copy-Item .env.example .env }
    if (!(Test-Path server\.env)) { Copy-Item server\.env.example server\.env }
-   # 在 .env 設定 API_EXPOSURE_HOST=<TLS_PROXY_HOST>
+   # 在 .env 設定 API_EXPOSURE_HOST=<MAGICDNS_HOST>
    # 在 server\.env 設定至少 32 字元的 API_BEARER_TOKEN，並在 App 填入同一 token
    docker compose config --quiet
    docker compose up -d --build
    curl.exe http://127.0.0.1:8787/ready
    ```
 
-   macOS 的設定命令改成 `[ -f .env ] || cp .env.example .env` 與 `[ -f server/.env ] || cp server/.env.example server/.env`，`curl.exe` 改成 `curl`。Compose 的 HTTP backend 固定發布在 loopback；手機經 VPN 存取時，必須由 TLS 反向代理提供 HTTPS。其他啟動方式見 [Windows／macOS 部署指南](docs/deployment.md)。
-4. 由 PiVPN 產生手機 peer，確認設定內有：
-
-   ```ini
-   Endpoint = luis1218.duckdns.org:51820
-   ```
-
-5. 手機連上 WireGuard；長按「文/A」填入 TLS 反向代理的 `https://<TRANSLATION_API_HOST>/` 與相同 API token。舊版的明文 VPN URL 會停止使用並回到安全設定提示；遷移到其他主機時更新 HTTPS 位址即可。
+   macOS 的設定命令改成 `[ -f .env ] || cp .env.example .env` 與 `[ -f server/.env ] || cp server/.env.example server/.env`，`curl.exe` 改成 `curl`。Compose 的 HTTP backend 固定發布在 host loopback；Tailscale Serve 仍執行於 host。其他啟動方式見 [Tailscale、Windows、macOS 與容器部署指南](docs/deployment.md)。
+4. 手機與翻譯主機登入同一個 tailnet；翻譯主機執行 `tailscale serve --bg --yes http://127.0.0.1:8787`，或從後端控制台按「全部啟動」。
+5. 手機連上 Tailscale；App 預設使用 `https://luis.tail640157.ts.net/`，長按「文/A」填入與伺服器相同的 API token。
 6. 從下方網址列搜尋或輸入小說網址，進入章節後點按「文/A」。畫面內段落優先，向下捲動會預取，完成結果會寫入快取；要切換原文、雙語或譯文時，長按「文/A」進入翻譯設定。
 
 > Docker 不是必要條件。伺服器可直接在 Windows 或 macOS 執行；只要 API 契約與 HTTPS Base URL 不變，App 不依賴伺服器作業系統。
@@ -97,7 +93,7 @@ flowchart LR
 
 - [Android App 使用與 API 契約](android-app/README.md)
 - [系統架構、資料流與威脅模型](docs/architecture.md)
-- [PiVPN、Windows、macOS 與 Docker 部署](docs/deployment.md)
+- [Tailscale、Windows、macOS 與容器部署](docs/deployment.md)
 - [快取備份、還原與清除](docs/operations.md)
 - [端對端驗收清單](docs/acceptance.md)
 

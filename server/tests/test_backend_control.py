@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+import subprocess
 import sys
 import time
 from collections.abc import Callable
@@ -9,13 +11,15 @@ import pytest
 
 from app.backend_control import (
     BackendProcessManager,
-    CaddyProxyConfiguration,
     ManagedProcess,
+    ManagedTailscaleServe,
     ProcessConflictError,
     ProcessState,
-    ProxyConfigurationError,
     ServiceKey,
     ServiceSpec,
+    TailscaleAuthorizationRequired,
+    TailscaleConfigurationError,
+    TailscaleServeConfiguration,
 )
 
 
@@ -28,17 +32,33 @@ def _wait_until(predicate: Callable[[], bool], timeout_seconds: float = 5.0) -> 
     raise AssertionError("condition was not reached before timeout")
 
 
+def _completed(
+    command: tuple[str, ...],
+    stdout: str = "",
+    returncode: int = 0,
+) -> subprocess.CompletedProcess[str]:
+    return subprocess.CompletedProcess(command, returncode, stdout=stdout, stderr=None)
+
+
+def _serve_status(
+    configuration: TailscaleServeConfiguration,
+) -> dict[str, object]:
+    return {
+        "TCP": {"443": {"HTTPS": True}},
+        "Web": {
+            f"{configuration.exposure_host}:443": {
+                "Handlers": {"/": {"Proxy": configuration.target}}
+            }
+        },
+    }
+
+
 def test_managed_process_streams_output_and_stops(tmp_path: Path) -> None:
     process = ManagedProcess(
         ServiceSpec(
             ServiceKey.API,
             "Test API",
-            (
-                sys.executable,
-                "-u",
-                "-c",
-                "print('ready'); input()",
-            ),
+            (sys.executable, "-u", "-c", "print('ready'); input()"),
             graceful_shutdown=True,
         ),
         tmp_path,
@@ -71,6 +91,7 @@ def test_manager_builds_managed_service_commands(tmp_path: Path) -> None:
         "bridge",
     )
     assert manager.processes[ServiceKey.LOGIN].spec.command[-1] == "login"
+    assert ServiceKey.SERVE not in manager.processes
 
 
 def test_login_and_bridge_do_not_share_profile_concurrently(
@@ -78,136 +99,381 @@ def test_login_and_bridge_do_not_share_profile_concurrently(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     manager = BackendProcessManager(tmp_path)
-    monkeypatch.setattr(
-        manager,
-        "is_running",
-        lambda key: key is ServiceKey.BRIDGE,
-    )
+    monkeypatch.setattr(manager, "is_running", lambda key: key is ServiceKey.BRIDGE)
 
     with pytest.raises(ProcessConflictError, match="先停止"):
         manager.start(ServiceKey.LOGIN)
 
 
-def test_proxy_configuration_writes_token_free_caddyfile(tmp_path: Path) -> None:
-    configuration = CaddyProxyConfiguration(
-        domain="translator.example.test",
-        bind_host="10.42.0.6",
-        upstream_port=8787,
-        caddy_executable=tmp_path / "caddy.exe",
-        caddyfile_path=tmp_path / "caddy" / "Caddyfile",
-        dns_resolvers=("9.9.9.9", "149.112.112.112"),
-    )
-
-    path = configuration.prepare_caddyfile()
-
-    assert path.read_text(encoding="utf-8") == (
-        "{\n"
-        "\tauto_https disable_redirects\n"
-        "}\n"
-        "\n"
-        "https://translator.example.test {\n"
-        "\tbind 10.42.0.6\n"
-        "\ttls {\n"
-        "\t\tdns duckdns {env.DUCKDNS_TOKEN}\n"
-        "\t\tresolvers 9.9.9.9 149.112.112.112\n"
-        "\t}\n"
-        "\treverse_proxy 127.0.0.1:8787\n"
-        "}\n"
-    )
-    assert "DuckDNS Token" not in path.read_text(encoding="utf-8")
-
-
-def test_manager_adds_proxy_from_external_environment_file(
+def test_tailscale_configuration_uses_loopback_api_and_magicdns(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    caddy = tmp_path / "caddy.exe"
-    caddy.touch()
+    executable = tmp_path / "tailscale.exe"
+    executable.touch()
     (tmp_path / ".env").write_text(
         "\n".join(
             (
+                "APP_HOST=127.0.0.1",
                 "APP_PORT=8788",
-                "VPN_PROXY_DOMAIN=translator.example.test",
-                "VPN_PROXY_BIND_HOST=10.42.0.6",
+                "API_EXPOSURE_HOST=translator.example-tailnet.ts.net",
                 f"API_BEARER_TOKEN={'x' * 32}",
-                "VPN_PROXY_DNS_RESOLVERS=9.9.9.9,149.112.112.112",
-                f"VPN_PROXY_CADDY_EXECUTABLE={caddy}",
-                f"VPN_PROXY_CADDYFILE={tmp_path / 'caddy' / 'Caddyfile'}",
+                "TAILSCALE_SERVE_ENABLED=true",
+                f"TAILSCALE_EXECUTABLE={executable}",
             )
         ),
         encoding="utf-8",
     )
-    monkeypatch.setenv("DUCKDNS_TOKEN", "test-token")
     for name in (
-        "VPN_PROXY_DOMAIN",
-        "VPN_PROXY_BIND_HOST",
-        "VPN_PROXY_CADDY_EXECUTABLE",
-        "VPN_PROXY_CADDYFILE",
+        "APP_HOST",
         "APP_PORT",
+        "API_EXPOSURE_HOST",
         "API_BEARER_TOKEN",
+        "TAILSCALE_SERVE_ENABLED",
+        "TAILSCALE_EXECUTABLE",
     ):
         monkeypatch.delenv(name, raising=False)
 
-    manager = BackendProcessManager(tmp_path, python_executable="python-test")
+    configuration = TailscaleServeConfiguration.from_server_dir(tmp_path)
 
-    assert manager.proxy is not None
-    assert manager.processes[ServiceKey.PROXY].spec.command == (
-        str(caddy),
-        "run",
-        "--config",
-        str(tmp_path / "caddy" / "Caddyfile"),
-        "--adapter",
-        "caddyfile",
+    assert configuration is not None
+    assert configuration.target == "http://127.0.0.1:8788"
+    assert configuration.public_url == "https://translator.example-tailnet.ts.net/"
+    assert configuration.start_command == (
+        str(executable.resolve()),
+        "serve",
+        "--bg",
+        "--yes",
+        "http://127.0.0.1:8788",
     )
-    assert "test-token" not in (tmp_path / "caddy" / "Caddyfile").read_text(
-        encoding="utf-8"
+
+
+def test_managed_tailscale_serve_verifies_identity_and_persists_route(
+    tmp_path: Path,
+) -> None:
+    executable = tmp_path / "tailscale.exe"
+    executable.touch()
+    configuration = TailscaleServeConfiguration(
+        executable=executable,
+        upstream_port=8787,
+        exposure_host="translator.example-tailnet.ts.net",
     )
-    assert "resolvers 9.9.9.9 149.112.112.112" in (
-        tmp_path / "caddy" / "Caddyfile"
-    ).read_text(encoding="utf-8")
+    running = False
+    commands: list[tuple[str, ...]] = []
+
+    def runner(command: tuple[str, ...]) -> subprocess.CompletedProcess[str]:
+        nonlocal running
+        commands.append(command)
+        if command == configuration.identity_command:
+            return _completed(
+                command,
+                json.dumps(
+                    {
+                        "BackendState": "Running",
+                        "Self": {
+                            "Online": True,
+                            "DNSName": "translator.example-tailnet.ts.net.",
+                        },
+                    }
+                ),
+            )
+        if command == configuration.status_command:
+            payload = _serve_status(configuration) if running else {}
+            return _completed(command, json.dumps(payload))
+        if command == configuration.start_command:
+            running = True
+            return _completed(command, "Available within your tailnet")
+        if command == configuration.reset_command:
+            running = False
+            return _completed(command)
+        raise AssertionError(f"unexpected command: {command}")
+
+    service = ManagedTailscaleServe(
+        ServiceSpec(ServiceKey.SERVE, "Tailscale Serve", configuration.start_command),
+        configuration,
+        runner=runner,
+    )
+
+    assert service.state is ProcessState.STOPPED
+    assert service.start() is True
+    assert service.state is ProcessState.RUNNING
+    assert service.start() is False
+    assert any("HTTPS 入口" in line for line in service.drain_logs())
+    assert service.stop() is True
+    assert service.state is ProcessState.STOPPED
+    assert configuration.identity_command in commands
+    assert configuration.start_command in commands
+    assert configuration.reset_command in commands
 
 
-def test_proxy_configuration_rejects_non_ipv4_dns_resolver(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "mutate",
+    (
+        lambda payload: payload["Web"]["translator.example-tailnet.ts.net:443"][
+            "Handlers"
+        ].update({"/other": {"Proxy": "http://127.0.0.1:9999"}}),
+        lambda payload: payload["Web"]["translator.example-tailnet.ts.net:443"][
+            "Handlers"
+        ]["/"].update({"Proxy": "http://127.0.0.1:8787/other"}),
+        lambda payload: payload.update(
+            {"AllowFunnel": {"translator.example-tailnet.ts.net:443": True}}
+        ),
+    ),
+)
+def test_tailscale_inspect_treats_any_additional_route_as_conflict(
+    tmp_path: Path,
+    mutate: Callable[[dict[str, object]], object],
+) -> None:
+    configuration = TailscaleServeConfiguration(
+        executable=tmp_path / "tailscale.exe",
+        upstream_port=8787,
+        exposure_host="translator.example-tailnet.ts.net",
+    )
+    payload = _serve_status(configuration)
+    mutate(payload)
+
+    state = configuration.inspect(
+        lambda command: _completed(command, json.dumps(payload))
+    )
+
+    assert state.value == "conflict"
+
+
+def test_tailscale_disable_preserves_unowned_serve_configuration(
+    tmp_path: Path,
+) -> None:
+    configuration = TailscaleServeConfiguration(
+        executable=tmp_path / "tailscale.exe",
+        upstream_port=8787,
+        exposure_host="translator.example-tailnet.ts.net",
+    )
+    payload = _serve_status(configuration)
+    payload["AllowFunnel"] = {"translator.example-tailnet.ts.net:443": True}
+    commands: list[tuple[str, ...]] = []
+
+    def runner(command: tuple[str, ...]) -> subprocess.CompletedProcess[str]:
+        commands.append(command)
+        return _completed(command, json.dumps(payload))
+
+    with pytest.raises(TailscaleConfigurationError, match="未執行 reset"):
+        configuration.disable(runner)
+
+    assert configuration.reset_command not in commands
+
+
+def test_tailscale_enable_reports_one_time_authorization_url(tmp_path: Path) -> None:
+    configuration = TailscaleServeConfiguration(
+        executable=tmp_path / "tailscale.exe",
+        upstream_port=8787,
+        exposure_host="translator.example-tailnet.ts.net",
+    )
+
+    def runner(command: tuple[str, ...]) -> subprocess.CompletedProcess[str]:
+        if command == configuration.identity_command:
+            return _completed(
+                command,
+                json.dumps(
+                    {
+                        "BackendState": "Running",
+                        "Self": {
+                            "Online": True,
+                            "DNSName": "translator.example-tailnet.ts.net.",
+                        },
+                    }
+                ),
+            )
+        if command == configuration.status_command:
+            return _completed(command, "{}")
+        if command == configuration.start_command:
+            raise subprocess.TimeoutExpired(
+                command,
+                20,
+                output=(
+                    "Serve is not enabled on your tailnet.\n"
+                    "https://login.tailscale.com/f/serve?node=example\n"
+                ),
+            )
+        raise AssertionError(f"unexpected command: {command}")
+
+    with pytest.raises(TailscaleAuthorizationRequired) as captured:
+        configuration.enable(runner)
+
+    assert captured.value.authorization_url == (
+        "https://login.tailscale.com/f/serve?node=example"
+    )
+
+
+def test_tailscale_enable_handles_nonzero_authorization_response(
+    tmp_path: Path,
+) -> None:
+    configuration = TailscaleServeConfiguration(
+        executable=tmp_path / "tailscale.exe",
+        upstream_port=8787,
+        exposure_host="translator.example-tailnet.ts.net",
+    )
+
+    def runner(command: tuple[str, ...]) -> subprocess.CompletedProcess[str]:
+        if command == configuration.identity_command:
+            return _completed(
+                command,
+                json.dumps(
+                    {
+                        "BackendState": "Running",
+                        "Self": {
+                            "Online": True,
+                            "DNSName": "translator.example-tailnet.ts.net.",
+                        },
+                    }
+                ),
+            )
+        if command == configuration.status_command:
+            return _completed(command, "{}")
+        return _completed(
+            command,
+            "Serve is not enabled. https://login.tailscale.com/f/serve?node=example",
+            returncode=1,
+        )
+
+    with pytest.raises(TailscaleAuthorizationRequired) as captured:
+        configuration.enable(runner)
+
+    assert captured.value.authorization_url is not None
+
+
+@pytest.mark.parametrize(
+    ("identity", "message"),
+    (
+        (
+            {
+                "BackendState": "Stopped",
+                "Self": {
+                    "Online": False,
+                    "DNSName": "translator.example-tailnet.ts.net.",
+                },
+            },
+            "未連線",
+        ),
+        (
+            {
+                "BackendState": "Running",
+                "Self": {
+                    "Online": True,
+                    "DNSName": "different.example-tailnet.ts.net.",
+                },
+            },
+            "不一致",
+        ),
+    ),
+)
+def test_tailscale_enable_requires_online_matching_node_identity(
+    tmp_path: Path,
+    identity: dict[str, object],
+    message: str,
+) -> None:
+    configuration = TailscaleServeConfiguration(
+        executable=tmp_path / "tailscale.exe",
+        upstream_port=8787,
+        exposure_host="translator.example-tailnet.ts.net",
+    )
+    commands: list[tuple[str, ...]] = []
+
+    def runner(command: tuple[str, ...]) -> subprocess.CompletedProcess[str]:
+        commands.append(command)
+        return _completed(command, json.dumps(identity))
+
+    with pytest.raises(TailscaleConfigurationError, match=message):
+        configuration.enable(runner)
+
+    assert commands == [configuration.identity_command]
+
+
+def test_manager_adds_tailscale_serve_from_environment(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    executable = tmp_path / "tailscale.exe"
+    executable.touch()
     (tmp_path / ".env").write_text(
-        "VPN_PROXY_DOMAIN=translator.example.test\n"
-        "VPN_PROXY_BIND_HOST=10.42.0.6\n"
-        f"API_BEARER_TOKEN={'x' * 32}\n"
-        "VPN_PROXY_DNS_RESOLVERS=dns.example.test\n",
+        "\n".join(
+            (
+                "APP_HOST=127.0.0.1",
+                "APP_PORT=8787",
+                "API_EXPOSURE_HOST=translator.example-tailnet.ts.net",
+                f"API_BEARER_TOKEN={'x' * 32}",
+                "TAILSCALE_SERVE_ENABLED=true",
+                f"TAILSCALE_EXECUTABLE={executable}",
+            )
+        ),
         encoding="utf-8",
     )
+    monkeypatch.delenv("TAILSCALE_SERVE_ENABLED", raising=False)
 
-    with pytest.raises(ProxyConfigurationError, match="IPv4"):
-        CaddyProxyConfiguration.from_server_dir(tmp_path)
+    def runner(command: tuple[str, ...]) -> subprocess.CompletedProcess[str]:
+        assert command[-3:] == ("serve", "status", "--json")
+        return _completed(command, "{}")
+
+    manager = BackendProcessManager(tmp_path, tailscale_runner=runner)
+
+    assert manager.serve is not None
+    assert ServiceKey.SERVE in manager.processes
+    assert manager.processes[ServiceKey.SERVE].state is ProcessState.STOPPED
 
 
-def test_proxy_configuration_requires_a_gateway_token(
+def test_manager_stop_all_continues_after_serve_error(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    manager = BackendProcessManager(tmp_path)
+    manager.processes[ServiceKey.SERVE] = manager.processes[ServiceKey.API]
+    stopped: list[ServiceKey] = []
+
+    def stop(key: ServiceKey) -> bool:
+        stopped.append(key)
+        if key is ServiceKey.SERVE:
+            raise TailscaleConfigurationError("conflict")
+        return True
+
+    monkeypatch.setattr(manager, "stop", stop)
+
+    with pytest.raises(TailscaleConfigurationError, match="conflict"):
+        manager.stop_all()
+
+    assert stopped == [
+        ServiceKey.SERVE,
+        ServiceKey.API,
+        ServiceKey.BRIDGE,
+        ServiceKey.LOGIN,
+    ]
+
+
+def test_tailscale_configuration_requires_a_gateway_token(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    executable = tmp_path / "tailscale.exe"
+    executable.touch()
+    (tmp_path / ".env").write_text(
+        "TAILSCALE_SERVE_ENABLED=true\n"
+        "APP_HOST=127.0.0.1\n"
+        "API_EXPOSURE_HOST=translator.example-tailnet.ts.net\n"
+        f"TAILSCALE_EXECUTABLE={executable}\n",
+        encoding="utf-8",
+    )
+    monkeypatch.delenv("API_BEARER_TOKEN", raising=False)
+
+    with pytest.raises(TailscaleConfigurationError, match="API_BEARER_TOKEN"):
+        TailscaleServeConfiguration.from_server_dir(tmp_path)
+
+
+def test_tailscale_configuration_rejects_legacy_proxy_settings(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     (tmp_path / ".env").write_text(
-        "VPN_PROXY_DOMAIN=translator.example.test\n"
-        "VPN_PROXY_BIND_HOST=10.42.0.6\n",
+        "VPN_PROXY_DOMAIN=translator.example.test\n",
         encoding="utf-8",
     )
-    for name in ("VPN_PROXY_DOMAIN", "VPN_PROXY_BIND_HOST", "API_BEARER_TOKEN"):
-        monkeypatch.delenv(name, raising=False)
+    monkeypatch.delenv("VPN_PROXY_DOMAIN", raising=False)
 
-    with pytest.raises(ProxyConfigurationError, match="API_BEARER_TOKEN"):
-        CaddyProxyConfiguration.from_server_dir(tmp_path)
-
-
-def test_proxy_configuration_rejects_a_wildcard_bind(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    (tmp_path / ".env").write_text(
-        "VPN_PROXY_DOMAIN=translator.example.test\n"
-        "VPN_PROXY_BIND_HOST=0.0.0.0\n"
-        f"API_BEARER_TOKEN={'x' * 32}\n",
-        encoding="utf-8",
-    )
-    for name in ("VPN_PROXY_DOMAIN", "VPN_PROXY_BIND_HOST", "API_BEARER_TOKEN"):
-        monkeypatch.delenv(name, raising=False)
-
-    with pytest.raises(ProxyConfigurationError, match="特定"):
-        CaddyProxyConfiguration.from_server_dir(tmp_path)
+    with pytest.raises(TailscaleConfigurationError, match="VPN_PROXY_DOMAIN"):
+        TailscaleServeConfiguration.from_server_dir(tmp_path)

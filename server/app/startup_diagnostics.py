@@ -4,7 +4,13 @@ import ipaddress
 import socket
 
 
-def startup_diagnostics(host: str, port: int) -> list[str]:
+def startup_diagnostics(
+    host: str,
+    port: int,
+    *,
+    exposure_host: str | None = None,
+    tailscale_serve_enabled: bool = False,
+) -> list[str]:
     """Return operator-facing bind and phone configuration guidance."""
 
     normalized_host = host.strip().strip("[]")
@@ -13,27 +19,28 @@ def startup_diagnostics(host: str, port: int) -> list[str]:
 
     if _is_loopback(normalized_host):
         messages.append(
-            "WARNING: APP_HOST is loopback-only; a VPN phone cannot reach this listener."
+            "APP_HOST is loopback-only; remote clients reach it through the private "
+            "HTTPS entry point."
         )
-        messages.append(
-            "For phone access, keep this HTTP listener on loopback and place it behind "
-            "a TLS reverse proxy; configure the app with that proxy's HTTPS URL."
-        )
+        if tailscale_serve_enabled:
+            messages.append(f"Tailscale Serve target: http://127.0.0.1:{port}")
+        else:
+            messages.append("Enable Tailscale Serve before connecting from the phone.")
     elif normalized_host in {"0.0.0.0", "::"}:
         messages.append(
-            "WARNING: wildcard bind is for an internal container listener; do not "
-            "publish this raw HTTP port to a LAN or VPN."
+            "WARNING: wildcard bind is for an internal container listener; publish "
+            "the host port on loopback only."
         )
     else:
         messages.append(
-            "WARNING: non-loopback HTTP listeners require a bearer token and must be "
-            "placed behind a TLS reverse proxy before use from the app."
+            "WARNING: a direct non-loopback HTTP listener bypasses the intended "
+            "Tailscale Serve boundary."
         )
 
-    messages.append(
-        "The app URL must use HTTPS and identify the TLS proxy serving this API, not merely "
-        "the VPN gateway."
-    )
+    if exposure_host:
+        messages.append(f"App API URL: https://{exposure_host.rstrip('.')}/")
+    else:
+        messages.append("Set API_EXPOSURE_HOST to this node's full MagicDNS hostname.")
     return messages
 
 
@@ -66,8 +73,8 @@ def require_bind_host_available(host: str) -> None:
             last_error = error
 
     raise RuntimeError(
-        f"APP_HOST {host!r} is not assigned to this computer. Reconnect the VPN "
-        "or update server/.env to a currently assigned WireGuard/private LAN IP."
+        f"APP_HOST {host!r} is not assigned to this computer. Keep direct runs on "
+        "127.0.0.1 or update server/.env to an address assigned to this host."
     ) from last_error
 
 

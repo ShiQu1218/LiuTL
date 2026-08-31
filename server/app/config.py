@@ -56,9 +56,10 @@ class Settings(BaseSettings):
 
     app_host: str = "127.0.0.1"
     app_port: int = Field(default=8787, ge=1, le=65_535)
-    # Docker Compose sets this to the host-side published address. Direct runs
-    # fall back to APP_HOST, so a non-loopback listener always needs a token.
+    # Client-visible hostname used to decide whether remote access needs a token.
+    # Direct runs fall back to APP_HOST when no separate entry point is configured.
     api_exposure_host: str | None = None
+    tailscale_serve_enabled: bool = False
     log_level: str = "info"
 
     @field_validator("lm_studio_base_url")
@@ -110,12 +111,30 @@ class Settings(BaseSettings):
     def normalize_api_exposure_host(cls, value: str | None) -> str | None:
         if value is None:
             return None
-        value = value.strip().strip("[]")
+        value = value.strip().strip("[]").rstrip(".").lower()
         return value or None
 
     @model_validator(mode="after")
     def require_strong_token_for_remote_exposure(self) -> Self:
         exposure_host = self.api_exposure_host or self.app_host
+        if self.tailscale_serve_enabled:
+            if self.api_exposure_host is None:
+                raise ValueError(
+                    "API_EXPOSURE_HOST is required when TAILSCALE_SERVE_ENABLED=true"
+                )
+            if not _is_tailscale_magicdns_host(self.api_exposure_host):
+                raise ValueError(
+                    "API_EXPOSURE_HOST must be a full Tailscale MagicDNS .ts.net "
+                    "hostname when TAILSCALE_SERVE_ENABLED=true"
+                )
+            if not (
+                _is_loopback_host(self.app_host)
+                or self.app_host.strip().strip("[]") in {"0.0.0.0", "::"}
+            ):
+                raise ValueError(
+                    "APP_HOST must remain loopback (or a container wildcard) when "
+                    "Tailscale Serve is enabled"
+                )
         if _is_loopback_host(exposure_host):
             return self
 
@@ -156,3 +175,23 @@ def _is_loopback_host(value: str) -> bool:
         return ipaddress.ip_address(normalized).is_loopback
     except ValueError:
         return False
+
+
+def _is_tailscale_magicdns_host(value: str) -> bool:
+    normalized = value.strip().strip("[]").rstrip(".").lower()
+    if (
+        not normalized.isascii()
+        or not normalized.endswith(".ts.net")
+        or "://" in normalized
+        or "/" in normalized
+    ):
+        return False
+    labels = normalized.split(".")
+    return len(labels) >= 4 and all(
+        label
+        and len(label) <= 63
+        and label[0].isalnum()
+        and label[-1].isalnum()
+        and all(character.isalnum() or character == "-" for character in label)
+        for label in labels
+    )
