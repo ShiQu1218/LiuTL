@@ -38,6 +38,9 @@ from .settings import BridgeSettings
 from .worker import BridgeWorkerError
 
 
+AUTHENTICATION_PROBE_TIMEOUT_SECONDS = 12.0
+
+
 class PlaywrightChatGPTBrowser:
     """All ChatGPT DOM interaction lives here so selector drift has one boundary."""
 
@@ -116,10 +119,23 @@ class PlaywrightChatGPTBrowser:
         try:
             await page.locator(COMPOSER_SELECTOR).last.wait_for(
                 state="visible",
-                timeout=5_000,
+                timeout=(
+                    min(
+                        self.settings.navigation_timeout_seconds,
+                        AUTHENTICATION_PROBE_TIMEOUT_SECONDS,
+                    )
+                    * 1_000
+                ),
             )
-        except PlaywrightTimeoutError:
-            return False
+        except PlaywrightTimeoutError as exc:
+            if await self._login_required(page):
+                return False
+            await self._raise_page_error(page)
+            raise BridgeWorkerError(
+                503,
+                "chatgpt_web_browser_not_ready",
+                "ChatGPT Web did not expose a supported prompt composer before the authentication probe timed out",
+            ) from exc
         return True
 
     async def stream_prompt(

@@ -156,6 +156,110 @@ def test_bridge_model_catalog_requires_a_persisted_login(tmp_path: Path) -> None
     assert response.json()["error"]["code"] == "chatgpt_web_authentication_required"
 
 
+def test_browser_authentication_probe_waits_for_headless_bootstrap(
+    tmp_path: Path,
+) -> None:
+    pytest.importorskip("playwright.async_api")
+    from app.chatgpt_web_bridge.browser import (
+        AUTHENTICATION_PROBE_TIMEOUT_SECONDS,
+        PlaywrightChatGPTBrowser,
+    )
+
+    class Composer:
+        last: Composer
+
+        def __init__(self) -> None:
+            self.last = self
+            self.wait_timeout: float | None = None
+
+        async def wait_for(self, *, state: str, timeout: float) -> None:
+            assert state == "visible"
+            self.wait_timeout = timeout
+
+    class Page:
+        def __init__(self) -> None:
+            self.composer = Composer()
+
+        def locator(self, _: str) -> Composer:
+            return self.composer
+
+    async def scenario() -> None:
+        browser = PlaywrightChatGPTBrowser(
+            BridgeSettings(
+                profile_dir=tmp_path / "profile",
+                navigation_timeout_seconds=30,
+            )
+        )
+        page = Page()
+
+        async def prepare() -> Page:
+            return page
+
+        async def login_required(_: Page) -> bool:
+            return False
+
+        browser._prepare_temporary_chat = prepare  # type: ignore[method-assign]
+        browser._login_required = login_required  # type: ignore[method-assign]
+
+        assert await browser.authenticated() is True
+        assert page.composer.wait_timeout == AUTHENTICATION_PROBE_TIMEOUT_SECONDS * 1_000
+
+    asyncio.run(scenario())
+
+
+def test_browser_authentication_probe_does_not_report_missing_composer_as_login(
+    tmp_path: Path,
+) -> None:
+    pytest.importorskip("playwright.async_api")
+    from playwright.async_api import TimeoutError as PlaywrightTimeoutError
+
+    from app.chatgpt_web_bridge.browser import PlaywrightChatGPTBrowser
+
+    class Composer:
+        last: Composer
+
+        def __init__(self) -> None:
+            self.last = self
+
+        async def wait_for(self, *, state: str, timeout: float) -> None:
+            del state, timeout
+            raise PlaywrightTimeoutError("composer did not appear")
+
+    class Page:
+        def __init__(self) -> None:
+            self.composer = Composer()
+
+        def locator(self, _: str) -> Composer:
+            return self.composer
+
+    async def scenario() -> None:
+        browser = PlaywrightChatGPTBrowser(
+            BridgeSettings(profile_dir=tmp_path / "profile")
+        )
+        page = Page()
+
+        async def prepare() -> Page:
+            return page
+
+        async def login_required(_: Page) -> bool:
+            return False
+
+        async def no_page_error(_: Page) -> None:
+            return None
+
+        browser._prepare_temporary_chat = prepare  # type: ignore[method-assign]
+        browser._login_required = login_required  # type: ignore[method-assign]
+        browser._raise_page_error = no_page_error  # type: ignore[method-assign]
+
+        with pytest.raises(BridgeWorkerError) as raised:
+            await browser.authenticated()
+
+        assert raised.value.status_code == 503
+        assert raised.value.code == "chatgpt_web_browser_not_ready"
+
+    asyncio.run(scenario())
+
+
 def test_browser_reuses_a_prepared_temporary_chat(tmp_path: Path) -> None:
     pytest.importorskip("playwright.async_api")
     from app.chatgpt_web_bridge.browser import PlaywrightChatGPTBrowser
