@@ -63,7 +63,14 @@ CLOUD_PROVIDER_MODELS: dict[TranslationProvider, tuple[str, ...]] = {
         "gpt-4o",
         "gpt-4o-mini",
     ),
-    TranslationProvider.GROK: ("grok-4.6",),
+    TranslationProvider.GROK: (
+        "grok-4.6",
+        "grok-4.5",
+        "grok-4.3",
+        "grok-4.20-0309-reasoning",
+        "grok-4.20-0309-non-reasoning",
+        "grok-4.20-multi-agent-0309",
+    ),
 }
 
 

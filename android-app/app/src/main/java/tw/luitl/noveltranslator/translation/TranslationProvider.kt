@@ -52,7 +52,14 @@ enum class TranslationProvider(
     ),
     GROK(
         defaultModel = "grok-4.6",
-        builtInModels = listOf("grok-4.6"),
+        builtInModels = listOf(
+            "grok-4.6",
+            "grok-4.5",
+            "grok-4.3",
+            "grok-4.20-0309-reasoning",
+            "grok-4.20-0309-non-reasoning",
+            "grok-4.20-multi-agent-0309",
+        ),
     ),
     CHATGPT_WEB(
         defaultModel = "chatgpt-web",

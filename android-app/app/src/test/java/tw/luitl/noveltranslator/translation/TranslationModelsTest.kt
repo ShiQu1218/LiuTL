@@ -30,6 +30,21 @@ class TranslationModelsTest {
     }
 
     @Test
+    fun `Grok provider exposes built-in text model choices`() {
+        assertEquals(
+            listOf(
+                "grok-4.6",
+                "grok-4.5",
+                "grok-4.3",
+                "grok-4.20-0309-reasoning",
+                "grok-4.20-0309-non-reasoning",
+                "grok-4.20-multi-agent-0309",
+            ),
+            TranslationProvider.GROK.builtInModels,
+        )
+    }
+
+    @Test
     fun `chapter key ignores fragments but preserves chapter query`() {
         val first = chapterKeyFor("HTTPS://Example.COM/book/../chapter/7?part=1#top")
         val same = chapterKeyFor("https://example.com/chapter/7?part=1#reader-position")

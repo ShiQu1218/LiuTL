@@ -171,6 +171,29 @@ def test_cloud_model_catalog_uses_only_the_server_stored_credential(
     assert "openai-secret" not in catalog.text
 
 
+def test_grok_model_catalog_includes_builtin_text_models_without_credential(
+    tmp_path: Path,
+) -> None:
+    app = create_app(make_settings(tmp_path))
+
+    with TestClient(app) as client:
+        catalog = client.get(
+            "/v1/models?provider=grok",
+            headers={"Authorization": "Bearer gateway-token"},
+        )
+
+    assert catalog.status_code == 200
+    assert catalog.json()["defaultModel"] == "grok-4.6"
+    assert [item["id"] for item in catalog.json()["models"]] == [
+        "grok-4.6",
+        "grok-4.5",
+        "grok-4.3",
+        "grok-4.20-0309-reasoning",
+        "grok-4.20-0309-non-reasoning",
+        "grok-4.20-multi-agent-0309",
+    ]
+
+
 def test_openai_translation_is_proxied_and_cached_without_returning_its_key(
     tmp_path: Path,
 ) -> None:
