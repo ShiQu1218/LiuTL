@@ -1011,6 +1011,11 @@ private fun AddressBar(
 
             if (!isCompact) {
                 val active = isTranslating || isClearingCache || translationEnabled
+                val translationActionLabel = if (translationEnabled || isTranslating) {
+                    "關閉自動翻譯"
+                } else {
+                    "翻譯目前頁面"
+                }
                 val translationColor by animateColorAsState(
                     targetValue = if (active) {
                         MaterialTheme.colorScheme.primary
@@ -1025,7 +1030,9 @@ private fun AddressBar(
                     modifier = Modifier
                         .size(48.dp)
                         .semantics {
-                            contentDescription = if (privateBrowsing) {
+                            contentDescription = if (translationEnabled || isTranslating) {
+                                "關閉自動翻譯"
+                            } else if (privateBrowsing) {
                                 "翻譯目前頁面；隱密瀏覽不寫入持久化翻譯快取"
                             } else {
                                 "翻譯目前頁面；長按或按住向上滑開啟翻譯設定"
@@ -1038,7 +1045,7 @@ private fun AddressBar(
                         .combinedClickable(
                             enabled = !isClearingCache,
                             role = Role.Button,
-                            onClickLabel = "翻譯目前頁面",
+                            onClickLabel = translationActionLabel,
                             onLongClickLabel = "長按或按住向上滑開啟翻譯設定",
                             onLongClick = onTranslationSettings,
                             onClick = onTranslate,
@@ -1492,7 +1499,7 @@ private fun TranslationProgressIsland(
 }
 
 internal fun shouldShowTranslationProgressIsland(state: NovelUiState): Boolean =
-    state.errorMessage == null && (state.isTranslating || state.translationEnabled)
+    state.errorMessage == null && state.isTranslating
 
 @Composable
 private fun StartPage(

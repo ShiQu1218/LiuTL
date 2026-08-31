@@ -110,6 +110,7 @@ data class NovelUiState(
     val settingsExpanded: Boolean = false,
     val isPageLoading: Boolean = false,
     val pageProgress: Int = 0,
+    /** Enables automatic viewport translation; the bottom action toggles it. */
     val translationEnabled: Boolean = false,
     val isTranslating: Boolean = false,
     val completedInRun: Int = 0,
@@ -887,6 +888,10 @@ class NovelViewModel(
     fun onTranslateClicked() {
         val state = _uiState.value
         if (state.isClearingCache) return
+        if (state.translationEnabled || state.isTranslating) {
+            onCancelTranslation()
+            return
+        }
         if (state.currentUrl.isBlank()) {
             showError(IllegalStateException("請先開啟要翻譯的網頁"))
             return

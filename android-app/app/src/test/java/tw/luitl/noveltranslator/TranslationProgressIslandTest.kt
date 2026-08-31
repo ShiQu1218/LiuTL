@@ -7,8 +7,8 @@ import tw.luitl.noveltranslator.ui.NovelUiState
 
 class TranslationProgressIslandTest {
     @Test
-    fun `island stays visible while automatic translation remains enabled`() {
-        assertTrue(
+    fun `island hides after active translation completes while automatic translation remains enabled`() {
+        assertFalse(
             shouldShowTranslationProgressIsland(
                 NovelUiState(translationEnabled = true, isTranslating = false),
             ),
