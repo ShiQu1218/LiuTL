@@ -1360,9 +1360,10 @@ private fun BrowserWorkspace(
                         .height(2.dp),
                 )
             }
-            AnimatedVisibility(visible = state.errorMessage != null) {
+            val bannerText = state.failure?.title ?: state.pageNotice?.text
+            AnimatedVisibility(visible = bannerText != null) {
                 Text(
-                    text = state.errorMessage.orEmpty(),
+                    text = bannerText.orEmpty(),
                     modifier = Modifier
                         .fillMaxWidth()
                         .background(MaterialTheme.colorScheme.error)
@@ -1501,7 +1502,7 @@ private fun TranslationProgressIsland(
 }
 
 internal fun shouldShowTranslationProgressIsland(state: NovelUiState): Boolean =
-    state.errorMessage == null && state.isTranslating
+    state.failure == null && state.isTranslating
 
 @Composable
 private fun StartPage(

@@ -3,7 +3,12 @@ package tw.luitl.noveltranslator
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import tw.luitl.noveltranslator.translation.FailureAction
+import tw.luitl.noveltranslator.translation.FailureKind
+import tw.luitl.noveltranslator.translation.TranslationFailure
 import tw.luitl.noveltranslator.ui.NovelUiState
+import tw.luitl.noveltranslator.ui.PageNotice
+import tw.luitl.noveltranslator.ui.RetryNotice
 
 class TranslationProgressIslandTest {
     @Test
@@ -32,8 +37,30 @@ class TranslationProgressIslandTest {
                 NovelUiState(
                     translationEnabled = true,
                     isTranslating = true,
-                    errorMessage = "網頁載入失敗",
+                    failure = TranslationFailure(FailureKind.INTERNAL, "t", "h", "d", FailureAction.RETRY),
                 ),
+            ),
+        )
+    }
+
+    @Test
+    fun `island stays visible while waiting to retry`() {
+        assertTrue(
+            shouldShowTranslationProgressIsland(
+                NovelUiState(
+                    translationEnabled = true,
+                    isTranslating = true,
+                    retryNotice = RetryNotice("連不到翻譯主機", 5, 2),
+                ),
+            ),
+        )
+    }
+
+    @Test
+    fun `page notice does not hide the island`() {
+        assertTrue(
+            shouldShowTranslationProgressIsland(
+                NovelUiState(isTranslating = true, pageNotice = PageNotice(1, "x")),
             ),
         )
     }

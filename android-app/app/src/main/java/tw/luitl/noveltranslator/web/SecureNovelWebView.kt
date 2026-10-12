@@ -14,7 +14,6 @@ import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
-import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebStorage
 import android.webkit.WebView
@@ -279,17 +278,7 @@ class SecureNovelWebView(
                 error: WebResourceError,
             ) {
                 if (request.isForMainFrame) {
-                    callbacks.onError("網頁載入失敗：${error.description}")
-                }
-            }
-
-            override fun onReceivedHttpError(
-                view: WebView,
-                request: WebResourceRequest,
-                errorResponse: WebResourceResponse,
-            ) {
-                if (request.isForMainFrame) {
-                    callbacks.onError("網頁載入失敗：HTTP ${errorResponse.statusCode}")
+                    callbacks.onError(describeWebLoadError(error.description?.toString()))
                 }
             }
 

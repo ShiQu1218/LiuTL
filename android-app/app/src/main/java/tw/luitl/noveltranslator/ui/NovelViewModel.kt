@@ -32,8 +32,10 @@ import tw.luitl.noveltranslator.settings.TranslationDisplayPreference
 import tw.luitl.noveltranslator.settings.savedModelNamesWith
 import tw.luitl.noveltranslator.translation.TranslationCacheMode
 import tw.luitl.noveltranslator.translation.TranslationEngine
+import tw.luitl.noveltranslator.translation.TranslationFailure
 import tw.luitl.noveltranslator.translation.TranslationOptions
 import tw.luitl.noveltranslator.translation.TranslationProvider
+import tw.luitl.noveltranslator.translation.classifyTranslationFailure
 import tw.luitl.noveltranslator.web.WebPageGateway
 import tw.luitl.noveltranslator.web.PRIVATE_PROFILE_PREFIX
 import tw.luitl.noveltranslator.web.browserInputToUrl
@@ -78,6 +80,17 @@ data class PrivateProfileClearRequest(
     val profileName: String,
 )
 
+data class RetryNotice(
+    val title: String,
+    val delaySeconds: Int,
+    val attempt: Int,
+)
+
+data class PageNotice(
+    val id: Long,
+    val text: String,
+)
+
 data class NovelUiState(
     val urlInput: String = "",
     val currentUrl: String = "",
@@ -120,7 +133,9 @@ data class NovelUiState(
     val completedInRun: Int = 0,
     val totalInRun: Int = 0,
     val statusMessage: String = "輸入網址或搜尋文字",
-    val errorMessage: String? = null,
+    val failure: TranslationFailure? = null,
+    val retryNotice: RetryNotice? = null,
+    val pageNotice: PageNotice? = null,
     val browserInstance: Int = 0,
     val showClearCacheConfirmation: Boolean = false,
     val isClearingCache: Boolean = false,
@@ -142,6 +157,10 @@ class NovelViewModel(
     private var modelCatalogJob: Job? = null
     private var credentialStatusJob: Job? = null
     private var pageEpoch: Long = 0
+    private var pageNoticeSequence = 0L
+    private val retryTracker = TranslationRetryTracker()
+    private var retryJob: Job? = null
+    private var retryPending = false
     private var navigationSequence: Long = 0
     private var currentSettings = AppSettings()
     private var openSession = defaultBrowserSession()
@@ -200,14 +219,14 @@ class NovelViewModel(
     }
 
     fun onUrlInputChanged(value: String) {
-        _uiState.update { it.copy(urlInput = value, errorMessage = null) }
+        _uiState.update { it.copy(urlInput = value, failure = null) }
     }
 
     fun onNavigateInput() {
         val state = _uiState.value
         runCatching { browserInputToUrl(state.urlInput) }
             .onSuccess { url -> requestNavigation(state.activeTabId, url) }
-            .onFailure(::showError)
+            .onFailure(::showNotice)
     }
 
     fun onNavigationRequestConsumed(id: Long) {
@@ -222,7 +241,7 @@ class NovelViewModel(
             it.copy(
                 serverBaseUrl = value,
                 configuredCloudProviders = emptySet(),
-                errorMessage = null,
+                failure = null,
                 translationSettingsError = null,
             )
         }
@@ -234,7 +253,7 @@ class NovelViewModel(
             it.copy(
                 apiToken = value,
                 configuredCloudProviders = emptySet(),
-                errorMessage = null,
+                failure = null,
                 translationSettingsError = null,
             )
         }
@@ -244,7 +263,7 @@ class NovelViewModel(
         _uiState.update { state ->
             state.copy(
                 providerApiKeyDraft = value,
-                errorMessage = null,
+                failure = null,
                 translationSettingsError = null,
             )
         }
@@ -268,7 +287,7 @@ class NovelViewModel(
                 providerApiKeyDraft = "",
                 isModelNameManuallyEntered = false,
                 isModelListLoading = false,
-                errorMessage = null,
+                failure = null,
                 translationSettingsError = null,
             )
         }
@@ -345,7 +364,7 @@ class NovelViewModel(
         _uiState.update {
             it.copy(
                 displayMode = mode,
-                errorMessage = null,
+                failure = null,
             )
         }
         viewModelScope.launch { pageGateway.applyDisplayMode(mode) }
@@ -604,7 +623,7 @@ class NovelViewModel(
                         isModelListLoading = false,
                         settingsExpanded = false,
                         statusMessage = "翻譯設定已儲存",
-                        errorMessage = null,
+                        failure = null,
                         translationSettingsError = null,
                         isTranslationSettingsSaving = false,
                         translationSettingsSaveId = it.translationSettingsSaveId + 1,
@@ -634,7 +653,6 @@ class NovelViewModel(
                         isTranslationSettingsSaving = false,
                     )
                 }
-                showError(error)
             }
         }
     }
@@ -754,7 +772,7 @@ class NovelViewModel(
     fun onBookmarkToggle() {
         val state = _uiState.value
         if (state.browsingMode == BrowsingMode.PRIVATE) {
-            showError(IllegalStateException("隱密瀏覽不會保存書籤或瀏覽紀錄"))
+            showNotice(IllegalStateException("隱密瀏覽不會保存書籤或瀏覽紀錄"))
             return
         }
         if (state.currentUrl.isBlank()) return
@@ -807,13 +825,13 @@ class NovelViewModel(
                             completedInRun = 0,
                             totalInRun = 0,
                             statusMessage = "本機翻譯快取已清除",
-                            errorMessage = null,
+                            failure = null,
                         )
                     }
                 }
                 .onFailure { error ->
                     _uiState.update { it.copy(isClearingCache = false) }
-                    showError(error)
+                    showNotice(error)
                 }
         }
     }
@@ -833,7 +851,7 @@ class NovelViewModel(
                 completedInRun = 0,
                 totalInRun = 0,
                 statusMessage = "正在載入網頁…",
-                errorMessage = null,
+                failure = null,
             )
         }
         if (tabId.isNotBlank()) {
@@ -890,7 +908,7 @@ class NovelViewModel(
                 completedInRun = 0,
                 totalInRun = 0,
                 statusMessage = if (isReload) "網頁已重新載入" else "網頁內容已切換",
-                errorMessage = null,
+                failure = null,
                 isCurrentPageBookmarked = it.browsingMode == BrowsingMode.OPEN &&
                     openSession.bookmarks.any { bookmark -> bookmark.url == url },
             )
@@ -935,7 +953,7 @@ class NovelViewModel(
                 } else {
                     "頁面已還原；正在檢查翻譯快取"
                 },
-                errorMessage = null,
+                failure = null,
             )
         }
         _uiState.value.navigationRequest
@@ -981,7 +999,7 @@ class NovelViewModel(
             return
         }
         if (state.currentUrl.isBlank()) {
-            showError(IllegalStateException("請先開啟要翻譯的網頁"))
+            showNotice(IllegalStateException("請先開啟要翻譯的網頁"))
             return
         }
         val mode = state.displayMode
@@ -991,7 +1009,7 @@ class NovelViewModel(
                 isTranslating = true,
                 displayMode = mode,
                 statusMessage = "正在擷取畫面內文字…",
-                errorMessage = null,
+                failure = null,
             )
         }
         viewModelScope.launch { pageGateway.applyDisplayMode(mode) }
@@ -1000,6 +1018,20 @@ class NovelViewModel(
             request.pageEpoch == pageEpoch && request.mode == WorkMode.RESTORE_CACHE
         }
         workCoordinator.submit(WorkRequest(pageEpoch, WorkMode.TRANSLATE_VIEWPORT))
+    }
+
+    fun onFailureDismissed() {
+        _uiState.update { it.copy(failure = null) }
+    }
+
+    fun onRetryTranslation() {
+        _uiState.update { it.copy(failure = null) }
+        val state = _uiState.value
+        if (!state.translationEnabled && !state.isTranslating) onTranslateClicked()
+    }
+
+    fun onPageNoticeShown(id: Long) {
+        _uiState.update { if (it.pageNotice?.id == id) it.copy(pageNotice = null) else it }
     }
 
     fun onCancelTranslation() {
@@ -1014,7 +1046,7 @@ class NovelViewModel(
                 completedInRun = 0,
                 totalInRun = 0,
                 statusMessage = "已取消翻譯",
-                errorMessage = null,
+                failure = null,
             )
         }
     }
@@ -1025,6 +1057,7 @@ class NovelViewModel(
         ) {
             return
         }
+        if (retryPending) return
         val epoch = pageEpoch
         val mode = when {
             _uiState.value.translationEnabled -> WorkMode.TRANSLATE_VIEWPORT
@@ -1038,13 +1071,8 @@ class NovelViewModel(
 
     fun onWebError(tabId: String, instance: Int, message: String) {
         if (!isActiveBrowser(tabId, instance)) return
-        _uiState.update {
-            it.copy(
-                isPageLoading = false,
-                isTranslating = false,
-                errorMessage = message,
-            )
-        }
+        _uiState.update { it.copy(isPageLoading = false) }
+        showNotice(message)
     }
 
     fun onRendererGone(tabId: String, instance: Int) {
@@ -1062,14 +1090,16 @@ class NovelViewModel(
                 translationEnabled = false,
                 navigationRequest = reloadRequest,
                 statusMessage = "瀏覽器已重新建立",
-                errorMessage = "網頁處理程序已中止，正在重新載入頁面",
             )
         }
+        showNotice("網頁處理程序已中止，正在重新載入頁面")
     }
 
-    fun reportInputError(error: Throwable) = showError(error)
+    fun reportInputError(error: Throwable) = showNotice(error)
 
     private suspend fun process(request: WorkRequest) {
+        // A request queued before the failure must not bypass the backoff.
+        if (request.mode == WorkMode.TRANSLATE_VIEWPORT && retryPending) return
         val state = _uiState.value
         if (request.pageEpoch != pageEpoch ||
             !settingsLoaded ||
@@ -1082,12 +1112,8 @@ class NovelViewModel(
         if (request.pageEpoch != pageEpoch) return
         if (snapshot == null || snapshot.paragraphs.isEmpty()) {
             if (request.mode == WorkMode.TRANSLATE_VIEWPORT) {
-                _uiState.update {
-                    it.copy(
-                        isTranslating = false,
-                        errorMessage = "目前頁面找不到可翻譯的文字段落",
-                    )
-                }
+                _uiState.update { it.copy(isTranslating = false) }
+                showNotice("目前頁面找不到可翻譯的文字段落")
             }
             return
         }
@@ -1101,6 +1127,7 @@ class NovelViewModel(
                 TranslationCacheMode.PERSISTENT
             },
         )
+        var retryScheduled = false
         try {
             when (request.mode) {
                 WorkMode.RESTORE_CACHE -> {
@@ -1116,7 +1143,7 @@ class NovelViewModel(
                         _uiState.update {
                             it.copy(
                                 statusMessage = "已從本機快取套用 ${result.restoredCount} 段譯文",
-                                errorMessage = null,
+                                failure = null,
                             )
                         }
                     } else if (request.pageEpoch == pageEpoch && result.deferredRenderCount > 0) {
@@ -1137,7 +1164,8 @@ class NovelViewModel(
                             isTranslating = true,
                             completedInRun = 0,
                             totalInRun = 0,
-                            errorMessage = null,
+                            failure = null,
+                            retryNotice = null,
                         )
                     }
                     val result = translationEngine.translateViewport(
@@ -1163,9 +1191,11 @@ class NovelViewModel(
                         },
                     )
                     if (request.pageEpoch == pageEpoch) {
+                        retryTracker.reset()
                         _uiState.update {
                             it.copy(
                                 isTranslating = false,
+                                retryNotice = null,
                                 statusMessage = when {
                                     result.deferredRenderCount > 0 ->
                                         "網頁內容已更新；${result.deferredRenderCount} 段譯文已存入本機快取，正在重新套用"
@@ -1189,10 +1219,61 @@ class NovelViewModel(
         } catch (error: CancellationException) {
             throw error
         } catch (error: Throwable) {
-            if (request.pageEpoch == pageEpoch) showError(error)
+            if (request.pageEpoch == pageEpoch) {
+                Log.e(LOG_TAG, "翻譯劉覽器操作失敗", error)
+                val failure = classifyTranslationFailure(error, settings.translationProvider)
+                val delayMillis = if (request.mode == WorkMode.TRANSLATE_VIEWPORT) {
+                    retryTracker.nextDelayMillis(failure)
+                } else {
+                    null
+                }
+                if (delayMillis != null) {
+                    retryScheduled = true
+                    scheduleRetry(request, failure, delayMillis)
+                } else {
+                    retryTracker.reset()
+                    _uiState.update {
+                        it.copy(
+                            failure = failure,
+                            retryNotice = null,
+                            isTranslating = false,
+                            translationEnabled = if (request.mode == WorkMode.TRANSLATE_VIEWPORT) {
+                                false
+                            } else {
+                                it.translationEnabled
+                            },
+                        )
+                    }
+                }
+            }
         } finally {
-            if (request.pageEpoch == pageEpoch && request.mode == WorkMode.TRANSLATE_VIEWPORT) {
+            if (!retryScheduled &&
+                request.pageEpoch == pageEpoch &&
+                request.mode == WorkMode.TRANSLATE_VIEWPORT
+            ) {
                 _uiState.update { it.copy(isTranslating = false) }
+            }
+        }
+    }
+
+    private fun scheduleRetry(request: WorkRequest, failure: TranslationFailure, delayMillis: Long) {
+        _uiState.update {
+            it.copy(
+                retryNotice = RetryNotice(
+                    title = failure.title,
+                    delaySeconds = ((delayMillis + 999) / 1000).toInt(),
+                    attempt = retryTracker.attempt,
+                ),
+                isTranslating = true,
+            )
+        }
+        retryJob?.cancel()
+        retryPending = true
+        retryJob = viewModelScope.launch {
+            delay(delayMillis)
+            retryPending = false
+            if (request.pageEpoch == pageEpoch && _uiState.value.translationEnabled) {
+                workCoordinator.submit(request)
             }
         }
     }
@@ -1307,7 +1388,7 @@ class NovelViewModel(
                 } else {
                     "已切換至開放瀏覽"
                 },
-                errorMessage = null,
+                failure = null,
             )
         }
     }
@@ -1365,21 +1446,21 @@ class NovelViewModel(
                 } else {
                     state.statusMessage
                 },
-                errorMessage = if (activeChanged) null else state.errorMessage,
+                failure = if (activeChanged) null else state.failure,
             )
         }
     }
 
     private fun requestNavigation(tabId: String, url: String) {
         if (tabId.isBlank()) {
-            showError(IllegalStateException("瀏覽器分頁尚未就緒"))
+            showNotice(IllegalStateException("瀏覽器分頁尚未就緒"))
             return
         }
         _uiState.update {
             it.copy(
                 urlInput = url,
                 navigationRequest = BrowserNavigationRequest(++navigationSequence, tabId, url),
-                errorMessage = null,
+                failure = null,
             )
         }
     }
@@ -1394,22 +1475,26 @@ class NovelViewModel(
         pageEpoch += 1
         workCoordinator.cancelActiveAndClear()
         pageReadyWork?.cancel()
+        retryJob?.cancel()
+        retryJob = null
+        retryPending = false
+        retryTracker.reset()
+        _uiState.update { it.copy(retryNotice = null) }
     }
 
     private fun launchBrowserMutation(block: suspend () -> BrowserSession) {
         viewModelScope.launch {
-            runCatching { block() }.onFailure(::showError)
+            runCatching { block() }.onFailure(::showNotice)
         }
     }
 
-    private fun showError(error: Throwable) {
+    private fun showNotice(text: String) {
+        _uiState.update { it.copy(pageNotice = PageNotice(++pageNoticeSequence, text)) }
+    }
+
+    private fun showNotice(error: Throwable) {
         Log.e(LOG_TAG, "翻譯劉覽器操作失敗", error)
-        _uiState.update {
-            it.copy(
-                isTranslating = false,
-                errorMessage = userFacingErrorMessage(error),
-            )
-        }
+        showNotice(userFacingErrorMessage(error))
     }
 
     private fun BrowserTab.toUi() = BrowserTabUi(id, title, url)
