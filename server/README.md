@@ -37,6 +37,8 @@ App API URL: https://luis.tail640157.ts.net/
 
 若要同時管理 API、Tailscale Serve 與 ChatGPT Web Bridge，可雙擊專案根目錄的 `啟動後端控制台.bat`。控制台提供個別啟動／停止、全部啟動／停止、ChatGPT 登入、編輯 `.env` 與即時日誌；關閉控制台時會先停止由它管理的服務。指令列入口仍可使用。
 
+控制台會監看翻譯 API 與 ChatGPT Web Bridge：服務異常結束時，依 2／5／15／30／60 秒退避自動重啟，連續 5 次失敗後停止並在日誌提示。每個服務的狀態下方有第二行健康狀態，包含 LM Studio 是否可用與 ChatGPT 是否已登入。可勾選「開啟控制台時自動啟動全部服務」。日誌同時保存於 `server/data/logs/backend-control.log`。修改 `.env` 後按「全部重新啟動」即可套用；僅 Tailscale Serve 相關設定需重新開啟控制台。
+
 手機 HTTPS 入口由控制台管理 Tailscale Serve。將下列值放入 `server/.env`：
 
 ```env

@@ -135,6 +135,8 @@ python -m app
 - ChatGPT Web Bridge
 - ChatGPT 登入視窗
 
+控制台會監看翻譯 API 與 ChatGPT Web Bridge：服務異常結束時，依 2／5／15／30／60 秒退避自動重啟，連續 5 次失敗後停止並在日誌提示。每個服務的狀態下方有第二行健康狀態，包含 LM Studio 是否可用與 ChatGPT 是否已登入。可勾選「開啟控制台時自動啟動全部服務」。日誌同時保存於 `server/data/logs/backend-control.log`。修改 `.env` 後按「全部重新啟動」即可套用；僅 Tailscale Serve 相關設定需重新開啟控制台。
+
 ### 容器模式
 
 Tailscale 安裝在 host，不放進翻譯 API 容器：

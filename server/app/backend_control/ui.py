@@ -24,19 +24,24 @@ from tkinter import (
     ttk,
 )
 
+from .health import HealthLevel, ServiceHealth, load_service_ports
+from .logfile import create_log_writer
+from .monitor import BackendMonitor, lines_to_trim, status_text
+from .preferences import ControlPreferences, load_preferences, save_preferences
 from .processes import BackendProcessManager, ProcessState, ServiceKey
+from .supervisor import ServiceSupervisor
 from .tailscale import TailscaleAuthorizationRequired, TailscaleConfigurationError
-
-STATE_LABELS = {
-    ProcessState.STOPPED: "已停止",
-    ProcessState.RUNNING: "執行中",
-    ProcessState.FAILED: "啟動失敗",
-}
 
 STATE_STYLES = {
     ProcessState.STOPPED: "Stopped.TLabel",
     ProcessState.RUNNING: "Running.TLabel",
     ProcessState.FAILED: "Failed.TLabel",
+}
+
+HEALTH_STYLES = {
+    HealthLevel.OK: "Running.TLabel",
+    HealthLevel.DEGRADED: "Warning.TLabel",
+    HealthLevel.DOWN: "Failed.TLabel",
 }
 
 
@@ -46,18 +51,34 @@ class BackendControlWindow:
         self.server_dir = server_dir
         self.manager = BackendProcessManager(server_dir)
         self._ui_logs: Queue[tuple[str, str]] = Queue()
+        self._health_updates: Queue[tuple[ServiceKey, ServiceHealth | None]] = Queue()
+        self._write_log = create_log_writer(server_dir)
+        self._preferences = load_preferences(server_dir)
+        self._auto_start_var = BooleanVar(value=self._preferences.auto_start)
+        self._auto_restart_var = BooleanVar(value=self._preferences.auto_restart)
+        self.supervisor = ServiceSupervisor(
+            self.manager,
+            log=lambda source, message: self._ui_logs.put((source, message)),
+        )
+        self.supervisor.enabled = self._preferences.auto_restart
+        self._monitor = BackendMonitor(
+            self.manager,
+            self.supervisor,
+            load_service_ports(server_dir),
+            on_health=lambda key, health: self._health_updates.put((key, health)),
+        )
         self._busy = BooleanVar(value=False)
         self._action_done = threading.Event()
         self._close_ready = threading.Event()
         self._closing = False
         self._status_vars = {
-            ServiceKey.API: StringVar(value=STATE_LABELS[ProcessState.STOPPED]),
-            ServiceKey.BRIDGE: StringVar(value=STATE_LABELS[ProcessState.STOPPED]),
+            ServiceKey.API: StringVar(value="已停止"),
+            ServiceKey.BRIDGE: StringVar(value="已停止"),
         }
         if ServiceKey.SERVE in self.manager.processes:
-            self._status_vars[ServiceKey.SERVE] = StringVar(
-                value=STATE_LABELS[ProcessState.STOPPED]
-            )
+            self._status_vars[ServiceKey.SERVE] = StringVar(value="已停止")
+        self._health_vars = {key: StringVar(value="") for key in self._status_vars}
+        self._health_labels: dict[ServiceKey, ttk.Label] = {}
         self._status_labels: dict[ServiceKey, ttk.Label] = {}
         self._start_buttons: dict[ServiceKey, ttk.Button] = {}
         self._stop_buttons: dict[ServiceKey, ttk.Button] = {}
@@ -65,10 +86,15 @@ class BackendControlWindow:
         self._build_content()
         self.root.protocol("WM_DELETE_WINDOW", self._request_close)
         self.root.after(250, self._poll)
+        self._monitor.start()
+        if self._preferences.auto_start:
+            self.root.after(
+                300, lambda: self._run_action("全部啟動", self.manager.start_all)
+            )
 
     def _configure_window(self) -> None:
         self.root.title("小說翻譯器後端控制台")
-        self.root.geometry("860x600")
+        self.root.geometry("900x660")
         self.root.minsize(720, 480)
         style = ttk.Style(self.root)
         if "vista" in style.theme_names():
@@ -78,6 +104,7 @@ class BackendControlWindow:
         style.configure("Running.TLabel", foreground="#16794b")
         style.configure("Stopped.TLabel", foreground="#666666")
         style.configure("Failed.TLabel", foreground="#b42318")
+        style.configure("Warning.TLabel", foreground="#b54708")
 
     def _build_content(self) -> None:
         container = ttk.Frame(self.root, padding=18)
@@ -135,6 +162,12 @@ class BackendControlWindow:
             command=lambda: self._run_action("全部停止", self.manager.stop_all),
         )
         self.stop_all_button.pack(side=LEFT, padx=(8, 0))
+        self.restart_all_button = ttk.Button(
+            toolbar,
+            text="全部重新啟動",
+            command=lambda: self._run_action("全部重新啟動", self.manager.restart_all),
+        )
+        self.restart_all_button.pack(side=LEFT, padx=(8, 0))
         self.login_button = ttk.Button(
             toolbar,
             text="開啟 ChatGPT 登入",
@@ -149,6 +182,21 @@ class BackendControlWindow:
             text="編輯後端設定",
             command=self._open_settings,
         ).pack(side=RIGHT)
+
+        options = ttk.Frame(container)
+        options.pack(fill=X, pady=(0, 6))
+        ttk.Checkbutton(
+            options,
+            text="開啟控制台時自動啟動全部服務",
+            variable=self._auto_start_var,
+            command=self._save_preferences,
+        ).pack(side=LEFT)
+        ttk.Checkbutton(
+            options,
+            text="服務異常結束時自動重啟",
+            variable=self._auto_restart_var,
+            command=self._save_preferences,
+        ).pack(side=LEFT, padx=(16, 0))
 
         log_header = ttk.Frame(container)
         log_header.pack(fill=X, pady=(8, 4))
@@ -181,14 +229,25 @@ class BackendControlWindow:
             font=("Microsoft JhengHei UI", 11, "bold"),
         ).pack(anchor="w")
         ttk.Label(details, text=description, style="Hint.TLabel").pack(anchor="w")
+        status_box = ttk.Frame(parent)
+        status_box.grid(row=row, column=1, padx=12)
         status = ttk.Label(
-            parent,
+            status_box,
             textvariable=self._status_vars[key],
             width=14,
             anchor="center",
             style="Stopped.TLabel",
         )
-        status.grid(row=row, column=1, padx=12)
+        status.pack()
+        health = ttk.Label(
+            status_box,
+            textvariable=self._health_vars[key],
+            wraplength=220,
+            justify="center",
+            anchor="center",
+            style="Hint.TLabel",
+        )
+        health.pack()
         start = ttk.Button(
             parent,
             text="啟動",
@@ -204,6 +263,7 @@ class BackendControlWindow:
         )
         stop.grid(row=row, column=3)
         self._status_labels[key] = status
+        self._health_labels[key] = health
         self._start_buttons[key] = start
         self._stop_buttons[key] = stop
 
@@ -257,6 +317,7 @@ class BackendControlWindow:
 
     def _poll(self) -> None:
         self._drain_logs()
+        self._drain_health()
         if self._action_done.is_set():
             self._action_done.clear()
             self._busy.set(False)
@@ -268,10 +329,14 @@ class BackendControlWindow:
         for key in self._status_vars:
             process = self.manager.processes[key]
             state = process.state
-            label = STATE_LABELS[state]
-            if state is ProcessState.RUNNING and process.pid is not None:
-                label = f"{label} · {process.pid}"
-            self._status_vars[key].set(label)
+            self._status_vars[key].set(
+                status_text(
+                    state,
+                    process.pid,
+                    restart_pending=self.supervisor.restart_pending(key),
+                    gave_up=self.supervisor.gave_up(key),
+                )
+            )
             self._status_labels[key].configure(style=STATE_STYLES[state])
             self._start_buttons[key].configure(
                 state="disabled" if busy or state is ProcessState.RUNNING else "normal"
@@ -288,10 +353,39 @@ class BackendControlWindow:
             state="disabled" if busy or bridge_running or login_running else "normal"
         )
         self.start_all_button.configure(state="disabled" if busy else "normal")
+        any_running = self.manager.any_running()
         self.stop_all_button.configure(
-            state="normal" if not busy and self.manager.any_running() else "disabled"
+            state="normal" if not busy and any_running else "disabled"
+        )
+        self.restart_all_button.configure(
+            state="normal" if not busy and any_running else "disabled"
         )
         self.root.after(250, self._poll)
+
+    def _drain_health(self) -> None:
+        while True:
+            try:
+                key, health = self._health_updates.get_nowait()
+            except Empty:
+                return
+            if key not in self._health_vars:
+                continue
+            if health is None:
+                self._health_vars[key].set("")
+                continue
+            self._health_vars[key].set(health.summary)
+            self._health_labels[key].configure(style=HEALTH_STYLES[health.level])
+
+    def _save_preferences(self) -> None:
+        preferences = ControlPreferences(
+            auto_start=self._auto_start_var.get(),
+            auto_restart=self._auto_restart_var.get(),
+        )
+        self.supervisor.enabled = preferences.auto_restart
+        try:
+            save_preferences(self.server_dir, preferences)
+        except OSError as error:
+            self._append_log("控制台", f"無法儲存偏好設定：{error}")
 
     def _drain_logs(self) -> None:
         for process in self.manager.processes.values():
@@ -308,8 +402,12 @@ class BackendControlWindow:
         timestamp = datetime.now(tz=UTC).astimezone().strftime("%H:%M:%S")
         self.log_text.configure(state="normal")
         self.log_text.insert(END, f"[{timestamp}] [{source}] {message}\n")
+        extra = lines_to_trim(int(self.log_text.index("end-1c").split(".")[0]))
+        if extra:
+            self.log_text.delete("1.0", f"{extra + 1}.0")
         self.log_text.see(END)
         self.log_text.configure(state="disabled")
+        self._write_log(source, message)
 
     def _clear_logs(self) -> None:
         self.log_text.configure(state="normal")
@@ -329,7 +427,7 @@ class BackendControlWindow:
             else:
                 subprocess.Popen(["xdg-open", str(path)])
             self._ui_logs.put(
-                ("控制台", "設定儲存後請關閉並重新開啟控制台，再啟動服務。")
+                ("控制台", "儲存後按「全部重新啟動」套用；Tailscale Serve 相關設定需重新開啟控制台。")
             )
         except OSError as error:
             messagebox.showerror("設定檔", str(error))
@@ -347,6 +445,7 @@ class BackendControlWindow:
 
         def close_worker() -> None:
             try:
+                self._monitor.stop()
                 self.manager.stop_all()
             except Exception as error:  # noqa: BLE001 - close boundary
                 self._ui_logs.put(("錯誤", f"停止服務時發生錯誤：{error}"))

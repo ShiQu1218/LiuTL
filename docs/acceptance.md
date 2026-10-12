@@ -136,6 +136,9 @@
 ## I. Windows 與 macOS 可移植性
 
 - [ ] Windows 可由 `啟動後端控制台.bat` 直接啟動；控制台顯示 backend、Tailscale Serve 與 Bridge 狀態，`/health`、`/v1/models`、實際翻譯與重啟後快取皆成功。
+- [ ] 以工作管理員結束翻譯 API 程序：控制台顯示「等待自動重啟」，約 2 秒後自動恢復為「執行中」，日誌有對應紀錄；按「停止」的服務不會被自動重啟。
+- [ ] 關閉 LM Studio 後 5 秒內，翻譯 API 的健康狀態顯示 LM Studio 未啟動；重新開啟後恢復為正常。未登入 ChatGPT 時 Bridge 顯示尚未登入。
+- [ ] 勾選「開啟控制台時自動啟動全部服務」後重開控制台，服務自動啟動；`server/data/logs/backend-control.log` 保留先前的日誌。
 - [ ] `backend-launcher.bat --check` 顯示實際 loopback bind、MagicDNS HTTPS URL 與 Serve target；啟用 Serve 時若 `APP_HOST` 非 loopback 或 token 少於 32 字元，會在 Uvicorn 啟動前顯示可操作錯誤。
 - [ ] Windows 與 macOS 可使用同一份原始碼及等價 `.env` 直接啟動，無 Windows 固定路徑依賴。
 - [ ] 選用 Docker 時，Compose 的 `host.docker.internal` 可到 LM Studio；直接執行模式使用 `127.0.0.1`。
