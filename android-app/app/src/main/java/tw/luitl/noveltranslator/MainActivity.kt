@@ -21,12 +21,10 @@ import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
-import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
@@ -112,12 +110,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.layout
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -139,8 +137,8 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import tw.luitl.noveltranslator.ui.CompactAddressPill
 import androidx.compose.ui.unit.sp
-import kotlin.math.roundToInt
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
@@ -889,7 +887,7 @@ private fun AddressBar(
         isEditing = false
         onSubmit()
     }
-    // One value drives the whole collapse so width, height, type and controls move together.
+    // The collapse is a cross-fade of two static layers; the animated value is only read in graphicsLayer lambdas.
     val collapse = animateFloatAsState(
         targetValue = if (isCompact) 1f else 0f,
         animationSpec = Motion.layoutSpring(),
@@ -897,6 +895,7 @@ private fun AddressBar(
     )
     // Only changes at the ends of the animation, so branching on it does not recompose per frame.
     val fullyCollapsed by remember { derivedStateOf { collapse.value >= 0.999f } }
+    val showCompact by remember { derivedStateOf { collapse.value > 0.001f } }
     val pillColor by animateColorAsState(
         targetValue = if (privateBrowsing) {
             Color(0xFF2C2C2E)
@@ -958,40 +957,24 @@ private fun AddressBar(
         }
     }
 
-    val circleEnter = fadeIn(tween(Motion.FADE_IN_MILLIS)) +
-        scaleIn(initialScale = 0.6f, animationSpec = Motion.quickSpring()) +
-        expandHorizontally(Motion.layoutSpring())
-    val circleExit = fadeOut(tween(Motion.FADE_OUT_MILLIS)) +
-        scaleOut(targetScale = 0.6f, animationSpec = Motion.quickSpring()) +
-        shrinkHorizontally(Motion.layoutSpring())
-
     Box(
         modifier = Modifier.fillMaxWidth(),
-        contentAlignment = Alignment.Center,
+        contentAlignment = Alignment.BottomCenter,
     ) {
-        Row(
+        if (!fullyCollapsed) Row(
             modifier = Modifier
-                .layout { measurable, constraints ->
+                .fillMaxWidth()
+                .graphicsLayer {
                     val p = collapse.value
-                    val side = lerpFloat(10f, 0f, p).dp.roundToPx()
-                    val width = ((constraints.maxWidth * lerpFloat(1f, 0.44f, p)).roundToInt() - side * 2)
-                        .coerceAtLeast(0)
-                    val placeable = measurable.measure(
-                        constraints.copy(minWidth = width, maxWidth = width),
-                    )
-                    layout(constraints.maxWidth, placeable.height) {
-                        placeable.placeRelative((constraints.maxWidth - placeable.width) / 2, 0)
-                    }
+                    alpha = 1f - p
+                    scaleX = lerpFloat(1f, 0.66f, p)
+                    scaleY = lerpFloat(1f, 0.75f, p)
+                    transformOrigin = TransformOrigin(0.5f, 1f)
                 }
-                .padding(top = 7.dp, bottom = 5.dp),
+                .padding(start = 10.dp, top = 7.dp, end = 10.dp, bottom = 5.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            // The 8.dp gap lives inside each animated block so a hidden circle leaves no gap.
-            AnimatedVisibility(
-                visible = !isCompact && !isEditing,
-                enter = circleEnter,
-                exit = circleExit,
-            ) {
+            if (!isEditing) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Surface(
                         modifier = Modifier.size(48.dp),
@@ -1002,7 +985,7 @@ private fun AddressBar(
                     ) {
                         IconButton(
                             onClick = onBack,
-                            enabled = canGoBack,
+                            enabled = canGoBack && !isCompact,
                         ) {
                             Icon(
                                 painter = painterResource(R.drawable.ic_arrow_back_24),
@@ -1017,12 +1000,7 @@ private fun AddressBar(
             Surface(
                 modifier = Modifier
                     .weight(1f)
-                    .layout { measurable, constraints ->
-                        val h = (if (isEditing) 52.dp.roundToPx() else lerpFloat(48f, 36f, collapse.value).dp.roundToPx())
-                            .coerceIn(constraints.minHeight, constraints.maxHeight)
-                        val placeable = measurable.measure(constraints.copy(minHeight = h, maxHeight = h))
-                        layout(placeable.width, placeable.height) { placeable.placeRelative(0, 0) }
-                    }
+                    .height(if (isEditing) 52.dp else 48.dp)
                     .then(swipeModifier),
                 shape = RoundedCornerShape(24.dp),
                 color = pillColor,
@@ -1047,6 +1025,7 @@ private fun AddressBar(
                             }
                         },
                     singleLine = true,
+                    enabled = !isCompact,
                     textStyle = MaterialTheme.typography.bodyMedium.copy(
                         color = if (isEditing) {
                             if (privateBrowsing) Color.White else MaterialTheme.colorScheme.onSurface
@@ -1084,11 +1063,7 @@ private fun AddressBar(
                                     else MaterialTheme.colorScheme.primary,
                                 )
 
-                                fullyCollapsed -> Spacer(Modifier.size(8.dp))
-
-                                else -> Box(
-                                    modifier = Modifier.graphicsLayer { alpha = 1f - collapse.value },
-                                ) {
+                                else -> Box {
                                     IconButton(
                                         onClick = { menuExpanded = true },
                                         enabled = !isCompact,
@@ -1125,13 +1100,7 @@ private fun AddressBar(
                                 if (!isEditing) {
                                     Text(
                                         text = safariAddressLabel(currentUrl),
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .graphicsLayer {
-                                                val s = lerpFloat(1f, 12.5f / 14f, collapse.value)
-                                                scaleX = s
-                                                scaleY = s
-                                            },
+                                        modifier = Modifier.fillMaxWidth(),
                                         color = if (privateBrowsing) Color.White
                                         else MaterialTheme.colorScheme.onSurface,
                                         maxLines = 1,
@@ -1164,14 +1133,10 @@ private fun AddressBar(
                                     )
                                 }
 
-                                fullyCollapsed -> Spacer(Modifier.size(8.dp))
-
                                 currentUrl.isNotBlank() -> IconButton(
                                     onClick = onReload,
                                     enabled = !isCompact,
-                                    modifier = Modifier
-                                        .size(40.dp)
-                                        .graphicsLayer { alpha = 1f - collapse.value },
+                                    modifier = Modifier.size(40.dp),
                                 ) {
                                     Icon(
                                         painter = painterResource(R.drawable.ic_refresh_24),
@@ -1189,11 +1154,7 @@ private fun AddressBar(
                 )
             }
 
-            AnimatedVisibility(
-                visible = !isCompact,
-                enter = circleEnter,
-                exit = circleExit,
-            ) {
+            run {
                 val active = isTranslating || isClearingCache || translationEnabled
                 val translationActionLabel = if (translationEnabled || isTranslating) {
                     "關閉自動翻譯"
@@ -1219,11 +1180,11 @@ private fun AddressBar(
                                 }
                             }
                             .openTranslationSettingsOnSwipeUp(
-                                enabled = !isClearingCache,
+                                enabled = !isClearingCache && !isCompact,
                                 onOpen = onTranslationSettings,
                             )
                             .combinedClickable(
-                                enabled = !isClearingCache,
+                                enabled = !isClearingCache && !isCompact,
                                 role = Role.Button,
                                 onClickLabel = translationActionLabel,
                                 onLongClickLabel = "長按或按住向上滑開啟翻譯設定",
@@ -1267,6 +1228,17 @@ private fun AddressBar(
                     }
                 }
             }
+        }
+        if (showCompact) {
+            CompactAddressPill(
+                label = safariAddressLabel(currentUrl),
+                collapse = collapse,
+                color = pillColor,
+                outlineColor = outlineColor,
+                contentColor = if (privateBrowsing) Color.White else MaterialTheme.colorScheme.onSurface,
+                onExpand = onExpand,
+                modifier = swipeModifier,
+            )
         }
     }
 }
