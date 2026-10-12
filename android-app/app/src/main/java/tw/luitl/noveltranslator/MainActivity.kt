@@ -136,6 +136,9 @@ import tw.luitl.noveltranslator.browser.BrowserDownloadManager
 import tw.luitl.noveltranslator.browser.BrowserDownloadStatus
 import tw.luitl.noveltranslator.ui.BookmarkUi
 import tw.luitl.noveltranslator.ui.BrowserChromeScrollTracker
+import tw.luitl.noveltranslator.ui.BrowserMenu
+import tw.luitl.noveltranslator.ui.BrowserMenuAction
+import tw.luitl.noveltranslator.ui.BrowserMenuEntry
 import tw.luitl.noveltranslator.ui.BrowserTabUi
 import tw.luitl.noveltranslator.ui.FailureCard
 import tw.luitl.noveltranslator.ui.NovelTranslatorTheme
@@ -143,6 +146,7 @@ import tw.luitl.noveltranslator.ui.NovelUiState
 import tw.luitl.noveltranslator.ui.NovelViewModel
 import tw.luitl.noveltranslator.ui.PageNoticePill
 import tw.luitl.noveltranslator.ui.TranslationDisplayMode
+import tw.luitl.noveltranslator.ui.browserMenuEntries
 import tw.luitl.noveltranslator.ui.retryNoticeLabel
 import tw.luitl.noveltranslator.translation.FailureAction
 import tw.luitl.noveltranslator.translation.TranslationFailure
@@ -660,7 +664,23 @@ private fun SafariBrowserChrome(
             onValueChange = onValueChange,
             onSubmit = onSubmit,
             onReload = onReload,
-            onCookies = onCookies,
+            menuEntries = browserMenuEntries(
+                tabCount = state.tabs.size,
+                canGoForward = state.canGoForward,
+                privateBrowsing = state.browsingMode == BrowsingMode.PRIVATE,
+                hasPage = state.currentUrl.isNotBlank(),
+            ),
+            isCurrentPageBookmarked = state.isCurrentPageBookmarked,
+            onMenuAction = { action ->
+                when (action) {
+                    BrowserMenuAction.TABS -> onTabs()
+                    BrowserMenuAction.BOOKMARKS -> onBookmarks()
+                    BrowserMenuAction.DOWNLOADS -> onDownloads()
+                    BrowserMenuAction.FORWARD -> onForward()
+                    BrowserMenuAction.NEW_TAB -> onNewTab()
+                    BrowserMenuAction.COOKIES -> onCookies()
+                }
+            },
             onTranslate = onTranslate,
             onTranslationSettings = onTranslationSettings,
             onExpand = onExpand,
@@ -678,23 +698,6 @@ private fun SafariBrowserChrome(
                     ?.let { onTabSelected(state.tabs[it + 1].id) }
             },
         )
-
-        AnimatedVisibility(
-            visible = !collapsed && state.currentUrl.isNotBlank(),
-            enter = fadeIn(animationSpec = tween(100)),
-            exit = fadeOut(animationSpec = tween(80)),
-        ) {
-            BrowserBottomBar(
-                state = state,
-                privateBrowsing = state.browsingMode == BrowsingMode.PRIVATE,
-                onBack = onBack,
-                onForward = onForward,
-                onBookmarks = onBookmarks,
-                onDownloads = onDownloads,
-                onTabs = onTabs,
-                onNewTab = onNewTab,
-            )
-        }
     }
 }
 
@@ -774,7 +777,9 @@ private fun AddressBar(
     onValueChange: (String) -> Unit,
     onSubmit: () -> Unit,
     onReload: () -> Unit,
-    onCookies: () -> Unit,
+    menuEntries: List<BrowserMenuEntry>,
+    isCurrentPageBookmarked: Boolean,
+    onMenuAction: (BrowserMenuAction) -> Unit,
     onTranslate: () -> Unit,
     onTranslationSettings: () -> Unit,
     onExpand: () -> Unit,
@@ -783,6 +788,7 @@ private fun AddressBar(
     onNextTab: () -> Unit,
 ) {
     var isEditing by remember { mutableStateOf(false) }
+    var menuExpanded by remember { mutableStateOf(false) }
     val isCompact = collapsed && !isEditing && currentUrl.isNotBlank()
     fun submitAddress() {
         isEditing = false
@@ -814,6 +820,25 @@ private fun AddressBar(
         },
         label = "address-outline",
     )
+    val onStartPage = currentUrl.isBlank()
+    // Back and translate circles share one surface family with the pill.
+    val circleColor = if (onStartPage) {
+        Color.Black.copy(alpha = 0.28f)
+    } else if (privateBrowsing) {
+        Color(0xFF2C2C2E).copy(alpha = 0.94f)
+    } else {
+        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.92f)
+    }
+    val circleBorder = if (onStartPage || privateBrowsing) {
+        Color.White.copy(alpha = 0.2f)
+    } else {
+        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.78f)
+    }
+    val circleContent = if (onStartPage || privateBrowsing) {
+        Color.White
+    } else {
+        MaterialTheme.colorScheme.onSurface
+    }
     val swipeModifier = if (isEditing) {
         Modifier
     } else {
@@ -852,13 +877,13 @@ private fun AddressBar(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            if (!isCompact && currentUrl.isBlank()) {
+            if (!isCompact && !isEditing) {
                 Surface(
                     modifier = Modifier.size(48.dp),
                     shape = CircleShape,
-                    color = Color.Black.copy(alpha = 0.28f),
-                    border = BorderStroke(0.75.dp, Color.White.copy(alpha = 0.2f)),
-                    shadowElevation = 4.dp,
+                    color = circleColor,
+                    border = BorderStroke(0.75.dp, circleBorder),
+                    shadowElevation = 3.dp,
                 ) {
                     IconButton(
                         onClick = onBack,
@@ -867,9 +892,7 @@ private fun AddressBar(
                         Icon(
                             painter = painterResource(R.drawable.ic_arrow_back_24),
                             contentDescription = "上一頁",
-                            tint = Color.White.copy(
-                                alpha = if (!canGoBack) 0.42f else 1f,
-                            ),
+                            tint = circleContent.copy(alpha = if (canGoBack) 1f else 0.42f),
                         )
                     }
                 }
@@ -928,33 +951,40 @@ private fun AddressBar(
                                 .padding(horizontal = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            if (!isEditing && currentUrl.isNotBlank()) {
-                                IconButton(
-                                    onClick = onCookies,
-                                    modifier = Modifier.size(40.dp),
-                                ) {
-                                    Icon(
-                                        painter = painterResource(R.drawable.ic_cookie_24),
-                                        contentDescription = "Cookie 與網站資料",
-                                        modifier = Modifier.size(22.dp),
-                                        tint = if (privateBrowsing) Color.White.copy(alpha = 0.82f)
-                                        else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
-                            } else {
-                                Icon(
+                            when {
+                                isEditing -> Icon(
                                     painter = painterResource(R.drawable.ic_search_24),
                                     contentDescription = null,
                                     modifier = Modifier
                                         .padding(start = 8.dp)
                                         .size(17.dp),
-                                    tint = if (isEditing) {
-                                        if (privateBrowsing) Color.White else MaterialTheme.colorScheme.primary
-                                    } else {
-                                        if (privateBrowsing) Color.White.copy(alpha = 0.68f)
-                                        else MaterialTheme.colorScheme.onSurfaceVariant
-                                    },
+                                    tint = if (privateBrowsing) Color.White
+                                    else MaterialTheme.colorScheme.primary,
                                 )
+
+                                isCompact -> Spacer(Modifier.size(8.dp))
+
+                                else -> Box {
+                                    IconButton(
+                                        onClick = { menuExpanded = true },
+                                        modifier = Modifier.size(40.dp),
+                                    ) {
+                                        Icon(
+                                            painter = painterResource(R.drawable.ic_more_24),
+                                            contentDescription = "更多",
+                                            modifier = Modifier.size(22.dp),
+                                            tint = if (privateBrowsing) Color.White.copy(alpha = 0.82f)
+                                            else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                    BrowserMenu(
+                                        expanded = menuExpanded,
+                                        entries = menuEntries,
+                                        isCurrentPageBookmarked = isCurrentPageBookmarked,
+                                        onAction = onMenuAction,
+                                        onDismiss = { menuExpanded = false },
+                                    )
+                                }
                             }
                             Box(
                                 modifier = Modifier
@@ -1033,13 +1063,7 @@ private fun AddressBar(
                     "翻譯目前頁面"
                 }
                 val translationColor by animateColorAsState(
-                    targetValue = if (active) {
-                        MaterialTheme.colorScheme.primary
-                    } else if (currentUrl.isBlank()) {
-                        Color.Black.copy(alpha = 0.28f)
-                    } else {
-                        MaterialTheme.colorScheme.surfaceVariant
-                    },
+                    targetValue = if (active) MaterialTheme.colorScheme.primary else circleColor,
                     label = "translation-action",
                 )
                 Surface(
@@ -1067,54 +1091,36 @@ private fun AddressBar(
                             onClick = onTranslate,
                         ),
                     shape = CircleShape,
-                    color = if (privateBrowsing && !active) Color.Black.copy(alpha = 0.48f)
-                    else translationColor,
+                    color = translationColor,
                     border = BorderStroke(
                         0.75.dp,
-                        if (active) {
-                            MaterialTheme.colorScheme.primary
-                        } else if (privateBrowsing) {
-                            Color.White.copy(alpha = 0.22f)
-                        } else if (currentUrl.isBlank()) {
-                            Color.White.copy(alpha = 0.2f)
-                        } else {
-                            MaterialTheme.colorScheme.outlineVariant
-                        },
+                        if (active) MaterialTheme.colorScheme.primary else circleBorder,
                     ),
                     shadowElevation = 3.dp,
                 ) {
                     Box(contentAlignment = Alignment.Center) {
+                        val glyphScale by animateFloatAsState(
+                            targetValue = if (translationEnabled) 1.08f else 1f,
+                            animationSpec = spring(stiffness = 580f),
+                            label = "translation-glyph-scale",
+                        )
+                        Icon(
+                            painter = painterResource(R.drawable.ic_translate_24),
+                            contentDescription = null,
+                            modifier = Modifier
+                                .size(24.dp)
+                                .graphicsLayer(
+                                    scaleX = glyphScale,
+                                    scaleY = glyphScale,
+                                ),
+                            tint = if (active) MaterialTheme.colorScheme.onPrimary else circleContent,
+                        )
                         if (isTranslating || isClearingCache) {
                             CircularProgressIndicator(
-                                modifier = Modifier.size(22.dp),
-                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(48.dp),
+                                strokeWidth = 2.5.dp,
                                 color = MaterialTheme.colorScheme.onPrimary,
-                            )
-                        } else {
-                            val glyphTint = if (active) {
-                                MaterialTheme.colorScheme.onPrimary
-                            } else if (privateBrowsing) {
-                                Color.White.copy(alpha = 0.58f)
-                            } else if (currentUrl.isBlank()) {
-                                Color.White
-                            } else {
-                                MaterialTheme.colorScheme.primary
-                            }
-                            val glyphScale by animateFloatAsState(
-                                targetValue = if (translationEnabled) 1.08f else 1f,
-                                animationSpec = spring(stiffness = 580f),
-                                label = "translation-glyph-scale",
-                            )
-                            Icon(
-                                painter = painterResource(R.drawable.ic_translate_art_24),
-                                contentDescription = null,
-                                modifier = Modifier
-                                    .size(27.dp)
-                                    .graphicsLayer(
-                                        scaleX = glyphScale,
-                                        scaleY = glyphScale,
-                                    ),
-                                tint = glyphTint,
+                                trackColor = Color.Transparent,
                             )
                         }
                     }
@@ -1812,106 +1818,6 @@ private fun SafariFavorite(
     }
 }
 
-@Composable
-private fun BrowserBottomBar(
-    state: NovelUiState,
-    privateBrowsing: Boolean,
-    onBack: () -> Unit,
-    onForward: () -> Unit,
-    onBookmarks: () -> Unit,
-    onDownloads: () -> Unit,
-    onTabs: () -> Unit,
-    onNewTab: () -> Unit,
-) {
-    Surface(
-        color = if (privateBrowsing) Color(0xFF1C1C1E).copy(alpha = 0.97f)
-        else MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
-    ) {
-        Column {
-            HorizontalDivider(
-                thickness = 0.5.dp,
-                color = if (privateBrowsing) Color.White.copy(alpha = 0.12f)
-                else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
-            )
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(50.dp),
-                horizontalArrangement = Arrangement.SpaceAround,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                BrowserToolbarButton(
-                    icon = R.drawable.ic_arrow_back_24,
-                    description = "上一頁",
-                    enabled = state.canGoBack,
-                    tint = if (privateBrowsing) Color.White else null,
-                    onClick = onBack,
-                )
-                BrowserToolbarButton(
-                    icon = R.drawable.ic_arrow_forward_24,
-                    description = "下一頁",
-                    enabled = state.canGoForward,
-                    tint = if (privateBrowsing) Color.White else null,
-                    onClick = onForward,
-                )
-                BrowserToolbarButton(
-                    icon = if (privateBrowsing) {
-                        R.drawable.ic_lock_24
-                    } else if (state.isCurrentPageBookmarked) {
-                        R.drawable.ic_bookmark_filled_24
-                    } else {
-                        R.drawable.ic_bookmark_border_24
-                    },
-                    description = if (privateBrowsing) "隱密瀏覽不保存書籤" else "開啟書籤",
-                    onClick = onBookmarks,
-                    accent = state.isCurrentPageBookmarked,
-                    enabled = !privateBrowsing,
-                    tint = if (privateBrowsing) Color.White else null,
-                )
-                BrowserToolbarButton(
-                    icon = R.drawable.ic_download_24,
-                    description = "下載管理",
-                    onClick = onDownloads,
-                    tint = if (privateBrowsing) Color.White else null,
-                )
-                TabOverviewButton(
-                    count = state.tabs.size,
-                    onClick = onTabs,
-                    onNewTab = onNewTab,
-                    tint = if (privateBrowsing) Color.White else MaterialTheme.colorScheme.primary,
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun BrowserToolbarButton(
-    @DrawableRes icon: Int,
-    description: String,
-    onClick: () -> Unit,
-    enabled: Boolean = true,
-    accent: Boolean = false,
-    tint: Color? = null,
-) {
-    IconButton(
-        onClick = onClick,
-        enabled = enabled,
-        modifier = Modifier.size(48.dp),
-    ) {
-        Icon(
-            painter = painterResource(icon),
-            contentDescription = description,
-            tint = when {
-                !enabled -> tint?.copy(alpha = 0.32f)
-                    ?: MaterialTheme.colorScheme.onSurface.copy(alpha = 0.32f)
-                accent -> tint ?: MaterialTheme.colorScheme.primary
-                else -> tint ?: MaterialTheme.colorScheme.primary
-            },
-        )
-    }
-}
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun WebContentContextMenu(
@@ -2176,46 +2082,6 @@ private fun formatByteCount(bytes: Long): String = when {
 }
 
 private const val DOWNLOAD_REFRESH_INTERVAL_MILLIS = 1_000L
-
-@OptIn(ExperimentalFoundationApi::class)
-@Composable
-private fun TabOverviewButton(
-    count: Int,
-    onClick: () -> Unit,
-    onNewTab: () -> Unit,
-    tint: Color = MaterialTheme.colorScheme.primary,
-) {
-    Box(
-        modifier = Modifier
-            .size(48.dp)
-            .clip(CircleShape)
-            .semantics {
-                contentDescription = "分頁，共 $count 個；長按新增分頁"
-            }
-            .combinedClickable(
-                role = Role.Button,
-                onClickLabel = "開啟分頁",
-                onLongClickLabel = "新增分頁",
-                onLongClick = onNewTab,
-                onClick = onClick,
-            ),
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(
-            painter = painterResource(R.drawable.ic_tabs_24),
-            contentDescription = null,
-            modifier = Modifier.size(27.dp),
-            tint = tint,
-        )
-        Text(
-            text = count.coerceAtMost(99).toString(),
-            modifier = Modifier.padding(start = 3.dp, top = 3.dp),
-            color = tint,
-            fontSize = 8.sp,
-            fontWeight = FontWeight.Bold,
-        )
-    }
-}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
