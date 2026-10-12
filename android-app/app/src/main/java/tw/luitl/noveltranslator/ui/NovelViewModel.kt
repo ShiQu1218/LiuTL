@@ -1,6 +1,7 @@
 package tw.luitl.noveltranslator.ui
 
 import android.os.Bundle
+import android.os.SystemClock
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -44,6 +45,12 @@ import java.util.UUID
 
 typealias TranslationDisplayMode =
     tw.luitl.noveltranslator.translation.TranslationDisplayMode
+
+internal const val TRANSLATE_INTENT_GRACE_MILLIS = 3_000L
+
+/** True when a page-start that follows a translate tap should keep the user's intent. */
+internal fun shouldKeepTranslateIntent(tappedAtMillis: Long?, nowMillis: Long): Boolean =
+    tappedAtMillis != null && nowMillis - tappedAtMillis in 0..TRANSLATE_INTENT_GRACE_MILLIS
 
 internal fun translationOptionsFor(
     settings: AppSettings,
@@ -162,6 +169,8 @@ class NovelViewModel(
     private val retryTracker = TranslationRetryTracker()
     private var retryJob: Job? = null
     private var retryPending = false
+    private var translateWhenLoaded = false
+    private var translateTappedAtMillis: Long? = null
     private var navigationSequence: Long = 0
     private var currentSettings = AppSettings()
     private var openSession = defaultBrowserSession()
@@ -808,6 +817,7 @@ class NovelViewModel(
     fun confirmClearCache() {
         if (_uiState.value.isClearingCache) return
         cancelPageWork()
+        clearTranslateIntent()
         _uiState.update {
             it.copy(
                 showClearCacheConfirmation = false,
@@ -843,7 +853,14 @@ class NovelViewModel(
 
     fun onPageStarted(tabId: String, instance: Int, url: String) {
         if (!isActiveBrowser(tabId, instance)) return
+        // A tap made while loading (or just before this page-start) carries over once.
+        val keepIntent = translateWhenLoaded ||
+            (
+                _uiState.value.translationEnabled &&
+                    shouldKeepTranslateIntent(translateTappedAtMillis, SystemClock.elapsedRealtime())
+                )
         cancelPageWork()
+        translateWhenLoaded = keepIntent
         val title = _uiState.value.pageTitle
         _uiState.update {
             it.copy(
@@ -851,11 +868,11 @@ class NovelViewModel(
                 urlInput = url,
                 isPageLoading = true,
                 pageProgress = 0,
-                translationEnabled = false,
-                isTranslating = false,
+                translationEnabled = keepIntent,
+                isTranslating = keepIntent,
                 completedInRun = 0,
                 totalInRun = 0,
-                statusMessage = "正在載入網頁…",
+                statusMessage = if (keepIntent) "等待網頁載入完成…" else "正在載入網頁…",
                 failure = null,
             )
         }
@@ -886,6 +903,11 @@ class NovelViewModel(
         if (tabId.isNotBlank()) {
             updateActiveTabMetadata(tabId, cleanTitle, url)
         }
+        if (translateWhenLoaded) {
+            clearTranslateIntent()
+            startTranslation()
+            return
+        }
         viewModelScope.launch { pageGateway.applyDisplayMode(_uiState.value.displayMode) }
         scheduleCacheRestore(pageEpoch)
     }
@@ -904,6 +926,8 @@ class NovelViewModel(
         val state = _uiState.value
         if (state.currentUrl == url) return
         cancelPageWork()
+        // An in-page navigation must not start a translation requested for the previous page.
+        if (!isReload) clearTranslateIntent()
         _uiState.update {
             it.copy(
                 currentUrl = url,
@@ -1007,7 +1031,25 @@ class NovelViewModel(
             showNotice(IllegalStateException("請先開啟要翻譯的網頁"))
             return
         }
-        val mode = state.displayMode
+        translateTappedAtMillis = SystemClock.elapsedRealtime()
+        if (state.isPageLoading) {
+            // Honoured by onPageFinished; the page-start event must not swallow the tap.
+            translateWhenLoaded = true
+            _uiState.update {
+                it.copy(
+                    translationEnabled = true,
+                    isTranslating = true,
+                    statusMessage = "等待網頁載入完成…",
+                    failure = null,
+                )
+            }
+            return
+        }
+        startTranslation()
+    }
+
+    private fun startTranslation() {
+        val mode = _uiState.value.displayMode
         _uiState.update {
             it.copy(
                 translationEnabled = true,
@@ -1023,6 +1065,11 @@ class NovelViewModel(
             request.pageEpoch == pageEpoch && request.mode == WorkMode.RESTORE_CACHE
         }
         workCoordinator.submit(WorkRequest(pageEpoch, WorkMode.TRANSLATE_VIEWPORT))
+    }
+
+    private fun clearTranslateIntent() {
+        translateWhenLoaded = false
+        translateTappedAtMillis = null
     }
 
     fun onFailureDismissed() {
@@ -1044,6 +1091,7 @@ class NovelViewModel(
         if (!state.isTranslating && !state.translationEnabled) return
 
         cancelPageWork()
+        clearTranslateIntent()
         _uiState.update {
             it.copy(
                 translationEnabled = false,
@@ -1083,6 +1131,7 @@ class NovelViewModel(
     fun onRendererGone(tabId: String, instance: Int) {
         if (!isActiveBrowser(tabId, instance)) return
         cancelPageWork()
+        clearTranslateIntent()
         val state = _uiState.value
         val reloadRequest = state.currentUrl.takeIf(String::isNotBlank)?.let { url ->
             BrowserNavigationRequest(++navigationSequence, tabId, url)
@@ -1365,6 +1414,7 @@ class NovelViewModel(
         bookmarks: List<Bookmark>,
     ) {
         cancelPageWork()
+        clearTranslateIntent()
         val navigation = active.url.takeIf(String::isNotBlank)?.let { url ->
             BrowserNavigationRequest(
                 id = ++navigationSequence,
@@ -1428,7 +1478,10 @@ class NovelViewModel(
         if (_uiState.value.browsingMode == BrowsingMode.PRIVATE) return
         val active = session.activeTab
 
-        if (activeChanged) cancelPageWork()
+        if (activeChanged) {
+            cancelPageWork()
+            clearTranslateIntent()
+        }
 
         val navigation = if (activeChanged && !active?.url.isNullOrBlank()) {
             BrowserNavigationRequest(
