@@ -9,6 +9,7 @@ from .processes import (
     ServiceKey,
     ServiceSpec,
 )
+from .supervisor import RestartPolicy, ServiceSupervisor
 from .tailscale import (
     ServeConfigurationState,
     TailscaleAuthorizationRequired,
@@ -22,9 +23,11 @@ __all__ = [
     "ManagedTailscaleServe",
     "ProcessConflictError",
     "ProcessState",
+    "RestartPolicy",
     "ServeConfigurationState",
     "ServiceKey",
     "ServiceSpec",
+    "ServiceSupervisor",
     "TailscaleAuthorizationRequired",
     "TailscaleConfigurationError",
     "TailscaleServeConfiguration",
