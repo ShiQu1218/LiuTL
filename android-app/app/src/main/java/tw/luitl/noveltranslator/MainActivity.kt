@@ -97,6 +97,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.key
@@ -116,6 +117,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -138,6 +140,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlin.math.roundToInt
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
@@ -887,12 +890,13 @@ private fun AddressBar(
         onSubmit()
     }
     // One value drives the whole collapse so width, height, type and controls move together.
-    val collapseProgress by animateFloatAsState(
+    val collapse = animateFloatAsState(
         targetValue = if (isCompact) 1f else 0f,
         animationSpec = Motion.layoutSpring(),
         label = "chrome-collapse",
     )
-    val pillHeight = if (isEditing) 52.dp else lerpFloat(48f, 36f, collapseProgress).dp
+    // Only changes at the ends of the animation, so branching on it does not recompose per frame.
+    val fullyCollapsed by remember { derivedStateOf { collapse.value >= 0.999f } }
     val pillColor by animateColorAsState(
         targetValue = if (privateBrowsing) {
             Color(0xFF2C2C2E)
@@ -967,13 +971,19 @@ private fun AddressBar(
     ) {
         Row(
             modifier = Modifier
-                .fillMaxWidth(lerpFloat(1f, 0.44f, collapseProgress))
-                .padding(
-                    start = lerpFloat(10f, 0f, collapseProgress).dp,
-                    top = 7.dp,
-                    end = lerpFloat(10f, 0f, collapseProgress).dp,
-                    bottom = 5.dp,
-                ),
+                .layout { measurable, constraints ->
+                    val p = collapse.value
+                    val side = lerpFloat(10f, 0f, p).dp.roundToPx()
+                    val width = ((constraints.maxWidth * lerpFloat(1f, 0.44f, p)).roundToInt() - side * 2)
+                        .coerceAtLeast(0)
+                    val placeable = measurable.measure(
+                        constraints.copy(minWidth = width, maxWidth = width),
+                    )
+                    layout(constraints.maxWidth, placeable.height) {
+                        placeable.placeRelative((constraints.maxWidth - placeable.width) / 2, 0)
+                    }
+                }
+                .padding(top = 7.dp, bottom = 5.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             // The 8.dp gap lives inside each animated block so a hidden circle leaves no gap.
@@ -1007,7 +1017,12 @@ private fun AddressBar(
             Surface(
                 modifier = Modifier
                     .weight(1f)
-                    .height(pillHeight)
+                    .layout { measurable, constraints ->
+                        val h = (if (isEditing) 52.dp.roundToPx() else lerpFloat(48f, 36f, collapse.value).dp.roundToPx())
+                            .coerceIn(constraints.minHeight, constraints.maxHeight)
+                        val placeable = measurable.measure(constraints.copy(minHeight = h, maxHeight = h))
+                        layout(placeable.width, placeable.height) { placeable.placeRelative(0, 0) }
+                    }
                     .then(swipeModifier),
                 shape = RoundedCornerShape(24.dp),
                 color = pillColor,
@@ -1069,10 +1084,10 @@ private fun AddressBar(
                                     else MaterialTheme.colorScheme.primary,
                                 )
 
-                                collapseProgress >= 1f -> Spacer(Modifier.size(8.dp))
+                                fullyCollapsed -> Spacer(Modifier.size(8.dp))
 
                                 else -> Box(
-                                    modifier = Modifier.graphicsLayer { alpha = 1f - collapseProgress },
+                                    modifier = Modifier.graphicsLayer { alpha = 1f - collapse.value },
                                 ) {
                                     IconButton(
                                         onClick = { menuExpanded = true },
@@ -1110,14 +1125,19 @@ private fun AddressBar(
                                 if (!isEditing) {
                                     Text(
                                         text = safariAddressLabel(currentUrl),
-                                        modifier = Modifier.fillMaxWidth(),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .graphicsLayer {
+                                                val s = lerpFloat(1f, 12.5f / 14f, collapse.value)
+                                                scaleX = s
+                                                scaleY = s
+                                            },
                                         color = if (privateBrowsing) Color.White
                                         else MaterialTheme.colorScheme.onSurface,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                         textAlign = TextAlign.Center,
                                         style = MaterialTheme.typography.bodyMedium,
-                                        fontSize = lerpFloat(14f, 12.5f, collapseProgress).sp,
                                         fontWeight = FontWeight.Medium,
                                     )
                                 } else if (value.isBlank()) {
@@ -1144,14 +1164,14 @@ private fun AddressBar(
                                     )
                                 }
 
-                                collapseProgress >= 1f -> Spacer(Modifier.size(8.dp))
+                                fullyCollapsed -> Spacer(Modifier.size(8.dp))
 
                                 currentUrl.isNotBlank() -> IconButton(
                                     onClick = onReload,
                                     enabled = !isCompact,
                                     modifier = Modifier
                                         .size(40.dp)
-                                        .graphicsLayer { alpha = 1f - collapseProgress },
+                                        .graphicsLayer { alpha = 1f - collapse.value },
                                 ) {
                                     Icon(
                                         painter = painterResource(R.drawable.ic_refresh_24),
