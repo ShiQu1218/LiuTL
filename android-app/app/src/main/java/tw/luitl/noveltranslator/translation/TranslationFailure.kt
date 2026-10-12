@@ -7,6 +7,7 @@ enum class FailureKind {
     UNREACHABLE,
     UNAUTHORIZED,
     PROVIDER_NOT_READY,
+    RATE_LIMITED,
     TIMEOUT,
     MISCONFIGURED,
     REJECTED,
@@ -25,6 +26,7 @@ data class TranslationFailure(
     val isTransient: Boolean
         get() = kind == FailureKind.UNREACHABLE ||
             kind == FailureKind.PROVIDER_NOT_READY ||
+            kind == FailureKind.RATE_LIMITED ||
             kind == FailureKind.TIMEOUT
 }
 
@@ -59,6 +61,10 @@ fun classifyTranslationFailure(
         FailureKind.PROVIDER_NOT_READY -> {
             title = "${name}尚未就緒"
             hint = "服務可能正在啟動或暫時忙碌，稍後再試一次。"
+        }
+        FailureKind.RATE_LIMITED -> {
+            title = "${name}已達用量上限"
+            hint = "已達服務商的速率或額度上限，稍後會自動重試；也可以改用其他模型。"
         }
         FailureKind.TIMEOUT -> {
             title = "${name}翻譯逾時"
@@ -95,8 +101,10 @@ private fun failureKindOf(error: Throwable): FailureKind {
         error.httpStatusCode == 401 -> FailureKind.UNAUTHORIZED
         error.apiErrorCode in CONFIGURATION_ERROR_CODES -> FailureKind.MISCONFIGURED
         error.httpStatusCode == 409 || error.httpStatusCode == 422 -> FailureKind.MISCONFIGURED
+        error.httpStatusCode == 429 || error.apiErrorCode == "cloud_provider_rate_limited" ->
+            FailureKind.RATE_LIMITED
         error.httpStatusCode == 504 -> FailureKind.TIMEOUT
-        error.httpStatusCode == 429 || error.httpStatusCode == 503 -> FailureKind.PROVIDER_NOT_READY
+        error.httpStatusCode == 503 -> FailureKind.PROVIDER_NOT_READY
         else -> FailureKind.REJECTED
     }
 }

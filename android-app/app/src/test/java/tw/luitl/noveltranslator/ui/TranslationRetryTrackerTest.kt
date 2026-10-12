@@ -82,6 +82,34 @@ class TranslationRetryTrackerTest {
     }
 
     @Test
+    fun `rate limits use the slower schedule`() {
+        val tracker = TranslationRetryTracker()
+        val limited = failure(FailureKind.RATE_LIMITED)
+
+        assertEquals(15_000L, tracker.nextDelayMillis(limited))
+        assertEquals(30_000L, tracker.nextDelayMillis(limited))
+        assertEquals(60_000L, tracker.nextDelayMillis(limited))
+        assertNull(tracker.nextDelayMillis(limited))
+    }
+
+    @Test
+    fun `rate limit schedule is configurable`() {
+        val tracker = TranslationRetryTracker(rateLimitDelaysMillis = listOf(7L))
+        val limited = failure(FailureKind.RATE_LIMITED)
+
+        assertEquals(7L, tracker.nextDelayMillis(limited))
+        assertNull(tracker.nextDelayMillis(limited))
+    }
+
+    @Test
+    fun `rate limit after other retries continues from the shared attempt`() {
+        val tracker = TranslationRetryTracker()
+
+        assertEquals(2_000L, tracker.nextDelayMillis(failure(FailureKind.UNREACHABLE)))
+        assertEquals(30_000L, tracker.nextDelayMillis(failure(FailureKind.RATE_LIMITED)))
+    }
+
+    @Test
     fun `custom schedule is honoured`() {
         val tracker = TranslationRetryTracker(listOf(10L))
         val unreachable = failure(FailureKind.UNREACHABLE)

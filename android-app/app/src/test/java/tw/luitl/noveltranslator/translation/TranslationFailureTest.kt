@@ -90,18 +90,31 @@ class TranslationFailureTest {
     }
 
     @Test
-    fun `429 and 503 are provider not ready`() {
-        assertClassified(
-            api(429, "cloud_provider_rate_limited"),
-            FailureKind.PROVIDER_NOT_READY,
-            FailureAction.RETRY,
-            true,
-        )
+    fun `503 is provider not ready`() {
         assertClassified(
             api(503, "lm_studio_not_ready"),
             FailureKind.PROVIDER_NOT_READY,
             FailureAction.RETRY,
             true,
+        )
+    }
+
+    @Test
+    fun `429 is rate limited`() {
+        listOf(
+            api(429, "cloud_provider_rate_limited"),
+            api(429),
+            api(503, "cloud_provider_rate_limited"),
+        ).forEach { error ->
+            assertClassified(error, FailureKind.RATE_LIMITED, FailureAction.RETRY, true)
+        }
+    }
+
+    @Test
+    fun `rate limit title names the provider`() {
+        assertEquals(
+            "Gemini已達用量上限",
+            classifyTranslationFailure(api(429, "cloud_provider_rate_limited"), TranslationProvider.GEMINI).title,
         )
     }
 
