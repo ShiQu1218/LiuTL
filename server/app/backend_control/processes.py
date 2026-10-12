@@ -5,7 +5,8 @@ import signal
 import subprocess
 import sys
 import threading
-from collections.abc import Mapping
+import time
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
@@ -53,12 +54,15 @@ class ManagedProcess:
         cwd: Path,
         *,
         environment: Mapping[str, str] | None = None,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self.spec = spec
         self.cwd = cwd
         self._environment = dict(environment) if environment is not None else None
         self._process: subprocess.Popen[str] | None = None
         self._requested_stop = False
+        self._clock = clock
+        self._started_at: float | None = None
         self._logs: Queue[str] = Queue()
         self._lock = threading.Lock()
 
@@ -80,6 +84,20 @@ class ManagedProcess:
         if self._requested_stop or exit_code == 0:
             return ProcessState.STOPPED
         return ProcessState.FAILED
+
+    @property
+    def exited_unexpectedly(self) -> bool:
+        process = self._process
+        if process is None or process.poll() is None:
+            return False
+        return not self._requested_stop
+
+    @property
+    def uptime_seconds(self) -> float | None:
+        started_at = self._started_at
+        if started_at is None or self.state is not ProcessState.RUNNING:
+            return None
+        return self._clock() - started_at
 
     def start(self) -> bool:
         with self._lock:
@@ -110,6 +128,7 @@ class ManagedProcess:
                 env=self._environment,
             )
             self._process = process
+            self._started_at = self._clock()
             self._logs.put(f"已啟動（PID {process.pid}）")
             reader = threading.Thread(
                 target=self._read_output,
@@ -215,8 +234,9 @@ class ManagedTailscaleServe:
         self.configuration = configuration
         self._runner = runner
         self._logs: Queue[str] = Queue()
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         self._state = ProcessState.STOPPED
+        self._last_refresh: tuple[ProcessState, str] | None = None
         self.refresh()
 
     @property
@@ -224,24 +244,38 @@ class ManagedTailscaleServe:
         return None
 
     @property
+    def exited_unexpectedly(self) -> bool:
+        return False
+
+    @property
+    def uptime_seconds(self) -> float | None:
+        return None
+
+    @property
     def state(self) -> ProcessState:
         return self._state
 
     def refresh(self) -> ProcessState:
-        try:
-            state = self.configuration.inspect(self._runner)
-        except TailscaleConfigurationError as error:
-            self._state = ProcessState.FAILED
-            self._logs.put(str(error))
+        with self._lock:
+            message = ""
+            try:
+                state = self.configuration.inspect(self._runner)
+            except TailscaleConfigurationError as error:
+                self._state = ProcessState.FAILED
+                message = str(error)
+            else:
+                if state is ServeConfigurationState.CONFLICT:
+                    self._state = ProcessState.FAILED
+                    message = "此節點已有非本專案的 Tailscale Serve 設定，請先確認用途"
+                elif state is ServeConfigurationState.RUNNING:
+                    self._state = ProcessState.RUNNING
+                else:
+                    self._state = ProcessState.STOPPED
+            result = (self._state, message)
+            if message and result != self._last_refresh:
+                self._logs.put(message)
+            self._last_refresh = result
             return self._state
-        if state is ServeConfigurationState.CONFLICT:
-            self._state = ProcessState.FAILED
-            self._logs.put("此節點已有非本專案的 Tailscale Serve 設定，請先確認用途")
-        elif state is ServeConfigurationState.RUNNING:
-            self._state = ProcessState.RUNNING
-        else:
-            self._state = ProcessState.STOPPED
-        return self._state
 
     def start(self) -> bool:
         with self._lock:
@@ -321,6 +355,7 @@ class BackendProcessManager:
                 ),
             ),
         ]
+        self._desired: set[ServiceKey] = set()
         self.server_dir = server_dir.resolve()
         self.serve = TailscaleServeConfiguration.from_server_dir(self.server_dir)
         self.processes: dict[ServiceKey, ManagedProcess | ManagedTailscaleServe] = {}
@@ -346,10 +381,25 @@ class BackendProcessManager:
             raise ProcessConflictError("ChatGPT 登入視窗仍在執行，請先完成登入")
         if key is ServiceKey.LOGIN and self.is_running(ServiceKey.BRIDGE):
             raise ProcessConflictError("請先停止 ChatGPT Web Bridge 再開啟登入視窗")
-        return self.processes[key].start()
+        started = self.processes[key].start()
+        self._desired.add(key)
+        return started
 
     def stop(self, key: ServiceKey) -> bool:
+        self._desired.discard(key)
         return self.processes[key].stop()
+
+    def is_desired(self, key: ServiceKey) -> bool:
+        return key in self._desired
+
+    def restart(self, key: ServiceKey) -> None:
+        self.stop(key)
+        self.start(key)
+
+    def restart_all(self) -> None:
+        for key in (ServiceKey.API, ServiceKey.BRIDGE):
+            if self.is_desired(key):
+                self.restart(key)
 
     def start_all(self) -> None:
         self.start(ServiceKey.API)

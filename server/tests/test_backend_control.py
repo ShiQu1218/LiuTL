@@ -477,3 +477,168 @@ def test_tailscale_configuration_rejects_legacy_proxy_settings(
 
     with pytest.raises(TailscaleConfigurationError, match="VPN_PROXY_DOMAIN"):
         TailscaleServeConfiguration.from_server_dir(tmp_path)
+
+
+def _python_process(
+    tmp_path: Path,
+    code: str,
+    *,
+    graceful_shutdown: bool = False,
+    clock: Callable[[], float] = time.monotonic,
+) -> ManagedProcess:
+    return ManagedProcess(
+        ServiceSpec(
+            ServiceKey.API,
+            "Test API",
+            (sys.executable, "-u", "-c", code),
+            graceful_shutdown=graceful_shutdown,
+        ),
+        tmp_path,
+        clock=clock,
+    )
+
+
+def test_unexpected_exit_is_reported(tmp_path: Path) -> None:
+    process = _python_process(tmp_path, "import sys; sys.exit(3)")
+
+    try:
+        process.start()
+        _wait_until(lambda: process.state is ProcessState.FAILED)
+
+        assert process.exited_unexpectedly is True
+        assert process.uptime_seconds is None
+    finally:
+        process.stop()
+
+
+def test_clean_unrequested_exit_is_unexpected(tmp_path: Path) -> None:
+    process = _python_process(tmp_path, "pass")
+
+    try:
+        process.start()
+        _wait_until(lambda: process.pid is None)
+
+        assert process.state is ProcessState.STOPPED
+        assert process.exited_unexpectedly is True
+    finally:
+        process.stop()
+
+
+def test_requested_stop_is_not_unexpected(tmp_path: Path) -> None:
+    process = _python_process(
+        tmp_path, "print('ready'); input()", graceful_shutdown=True
+    )
+
+    try:
+        process.start()
+        _wait_until(lambda: any("ready" in line for line in process.drain_logs()))
+    finally:
+        process.stop()
+
+    assert process.exited_unexpectedly is False
+
+
+def test_never_started_process_is_not_unexpected(tmp_path: Path) -> None:
+    process = _python_process(tmp_path, "pass")
+
+    assert process.exited_unexpectedly is False
+    assert process.uptime_seconds is None
+
+
+def test_uptime_uses_injected_clock(tmp_path: Path) -> None:
+    now = [100.0]
+    process = _python_process(
+        tmp_path,
+        "print('ready'); input()",
+        graceful_shutdown=True,
+        clock=lambda: now[0],
+    )
+
+    try:
+        process.start()
+        now[0] = 112.5
+
+        assert process.uptime_seconds == 12.5
+    finally:
+        process.stop()
+
+
+class _FakeService:
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+        self.state = ProcessState.STOPPED
+
+    def start(self) -> bool:
+        self.calls.append("start")
+        return True
+
+    def stop(self) -> bool:
+        self.calls.append("stop")
+        return True
+
+
+def test_manager_tracks_desired_services(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    manager = BackendProcessManager(tmp_path)
+    monkeypatch.setitem(manager.processes, ServiceKey.API, _FakeService())
+
+    assert manager.is_desired(ServiceKey.API) is False
+    manager.start(ServiceKey.API)
+    assert manager.is_desired(ServiceKey.API) is True
+    manager.stop(ServiceKey.API)
+    assert manager.is_desired(ServiceKey.API) is False
+
+
+def test_failed_start_is_not_desired(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    manager = BackendProcessManager(tmp_path)
+    monkeypatch.setattr(manager, "is_running", lambda key: key is ServiceKey.BRIDGE)
+
+    with pytest.raises(ProcessConflictError):
+        manager.start(ServiceKey.LOGIN)
+
+    assert manager.is_desired(ServiceKey.LOGIN) is False
+
+
+def test_restart_all_only_restarts_desired_services(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    manager = BackendProcessManager(tmp_path)
+    api = _FakeService()
+    bridge = _FakeService()
+    monkeypatch.setitem(manager.processes, ServiceKey.API, api)
+    monkeypatch.setitem(manager.processes, ServiceKey.BRIDGE, bridge)
+
+    manager.start(ServiceKey.API)
+    manager.restart_all()
+
+    assert api.calls == ["start", "stop", "start"]
+    assert bridge.calls == []
+
+
+def test_serve_refresh_logs_conflict_once(tmp_path: Path) -> None:
+    configuration = TailscaleServeConfiguration(
+        executable=tmp_path / "tailscale.exe",
+        upstream_port=8787,
+        exposure_host="translator.example-tailnet.ts.net",
+    )
+    payload = _serve_status(configuration)
+    payload["AllowFunnel"] = {"translator.example-tailnet.ts.net:443": True}
+
+    service = ManagedTailscaleServe(
+        ServiceSpec(ServiceKey.SERVE, "Tailscale Serve", configuration.start_command),
+        configuration,
+        runner=lambda command: _completed(command, json.dumps(payload)),
+    )
+
+    assert service.drain_logs() != []
+    service.refresh()
+    service.refresh()
+    assert service.drain_logs() == []
+    assert service.exited_unexpectedly is False
+    assert service.uptime_seconds is None
