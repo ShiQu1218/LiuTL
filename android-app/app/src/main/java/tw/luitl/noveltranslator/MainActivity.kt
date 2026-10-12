@@ -16,6 +16,7 @@ import androidx.activity.viewModels
 import androidx.annotation.DrawableRes
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -33,7 +34,10 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
@@ -147,6 +151,7 @@ import tw.luitl.noveltranslator.ui.Motion
 import tw.luitl.noveltranslator.ui.NovelTranslatorTheme
 import tw.luitl.noveltranslator.ui.NovelUiState
 import tw.luitl.noveltranslator.ui.NovelViewModel
+import tw.luitl.noveltranslator.ui.PageNotice
 import tw.luitl.noveltranslator.ui.PageNoticePill
 import tw.luitl.noveltranslator.ui.TranslationDisplayMode
 import tw.luitl.noveltranslator.ui.browserMenuEntries
@@ -437,16 +442,16 @@ private fun BrowserScreen(
             AnimatedVisibility(
                 visible = showTabs,
                 modifier = Modifier.fillMaxSize(),
-                enter = fadeIn(animationSpec = tween(130)) +
+                enter = fadeIn(animationSpec = tween(Motion.FADE_IN_MILLIS)) +
                     scaleIn(
                         initialScale = 0.965f,
-                        animationSpec = spring(stiffness = 520f),
+                        animationSpec = Motion.layoutSpring(),
                     ) +
                     slideInVertically(
                         initialOffsetY = { height -> height / 7 },
                         animationSpec = tween(210, easing = FastOutSlowInEasing),
                     ),
-                exit = fadeOut(animationSpec = tween(100)) +
+                exit = fadeOut(animationSpec = tween(Motion.FADE_OUT_MILLIS)) +
                     scaleOut(
                         targetScale = 0.985f,
                         animationSpec = tween(110, easing = FastOutSlowInEasing),
@@ -1259,6 +1264,8 @@ private fun BrowserWorkspace(
                 val originatingTabId = state.activeTabId
                 val originatingInstance = state.browserInstance
                 val originatingProfileName = state.webViewProfileName
+                val pageAlpha = remember { Animatable(0f) }
+                LaunchedEffect(Unit) { pageAlpha.animateTo(1f, tween(180)) }
                 AndroidView(
                     factory = { context ->
                         var restoredRequestId: Long? = null
@@ -1378,7 +1385,9 @@ private fun BrowserWorkspace(
                     // Keep the WebView viewport stable while the floating chrome expands or
                     // collapses. Reserving bottom padding exposes the workspace background and
                     // forces Chromium to resize/reflow during a scroll gesture.
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer { alpha = pageAlpha.value },
                     onRelease = { released ->
                         val saved = Bundle()
                         runCatching { released.saveState(saved) }
@@ -1409,16 +1418,33 @@ private fun BrowserWorkspace(
         }
 
         Column(modifier = Modifier.fillMaxWidth()) {
-            if (state.isPageLoading) {
+            val pageProgress by animateFloatAsState(
+                targetValue = (state.pageProgress / 100f).coerceIn(0f, 1f),
+                animationSpec = tween(220),
+                label = "page-progress",
+            )
+            AnimatedVisibility(
+                visible = state.isPageLoading,
+                enter = fadeIn(tween(80)),
+                exit = fadeOut(tween(260)),
+            ) {
                 LinearProgressIndicator(
+                    progress = { pageProgress.coerceAtLeast(0.06f) },
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(2.dp),
+                    trackColor = Color.Transparent,
                 )
             }
             val lastFailure = remember { arrayOfNulls<TranslationFailure>(1) }
             state.failure?.let { lastFailure[0] = it }
-            AnimatedVisibility(visible = state.failure != null) {
+            AnimatedVisibility(
+                visible = state.failure != null,
+                enter = slideInVertically(Motion.layoutSpring()) { -it } +
+                    fadeIn(tween(Motion.FADE_IN_MILLIS)),
+                exit = slideOutVertically(tween(Motion.FADE_OUT_MILLIS)) { -it / 2 } +
+                    fadeOut(tween(Motion.FADE_OUT_MILLIS)),
+            ) {
                 lastFailure[0]?.let { failure ->
                     FailureCard(
                         failure = failure,
@@ -1427,8 +1453,18 @@ private fun BrowserWorkspace(
                     )
                 }
             }
-            if (state.failure == null) {
-                state.pageNotice?.let { notice ->
+            // Keep the last notice so it can fade out after the state has cleared it.
+            val lastNotice = remember { arrayOfNulls<PageNotice>(1) }
+            state.pageNotice?.let { lastNotice[0] = it }
+            AnimatedVisibility(
+                visible = state.failure == null && state.pageNotice != null,
+                enter = fadeIn(tween(Motion.FADE_IN_MILLIS)) +
+                    slideInVertically(Motion.layoutSpring()) { -it / 2 } +
+                    scaleIn(initialScale = 0.92f, animationSpec = Motion.quickSpring()),
+                exit = fadeOut(tween(Motion.FADE_OUT_MILLIS)) +
+                    scaleOut(targetScale = 0.96f, animationSpec = tween(Motion.FADE_OUT_MILLIS)),
+            ) {
+                lastNotice[0]?.let { notice ->
                     PageNoticePill(
                         notice = notice,
                         onShown = onPageNoticeShown,
@@ -2948,6 +2984,7 @@ private fun SafariTabsOverview(
                 ) {
                     gridItems(visibleTabs, key = BrowserTabUi::id) { tab ->
                         SafariTabCard(
+                            modifier = Modifier.animateItem(),
                             tab = tab,
                             selected = tab.id == activeTabId,
                             privateBrowsing = browsingMode == BrowsingMode.PRIVATE,
@@ -3065,6 +3102,7 @@ private fun SafariBrowsingModeSegment(
 
 @Composable
 private fun SafariTabCard(
+    modifier: Modifier = Modifier,
     tab: BrowserTabUi,
     selected: Boolean,
     privateBrowsing: Boolean,
@@ -3073,11 +3111,27 @@ private fun SafariTabCard(
 ) {
     val shape = RoundedCornerShape(16.dp)
     val displayTitle = tab.title.ifBlank { "新分頁" }
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val pressScale by animateFloatAsState(
+        targetValue = if (pressed) 0.97f else 1f,
+        animationSpec = Motion.quickSpring(),
+        label = "tab-card-press",
+    )
     Column(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
+            .graphicsLayer {
+                scaleX = pressScale
+                scaleY = pressScale
+            }
             .clip(RoundedCornerShape(16.dp))
-            .clickable(role = Role.Tab, onClick = onSelect),
+            .clickable(
+                interactionSource = interactionSource,
+                indication = LocalIndication.current,
+                role = Role.Tab,
+                onClick = onSelect,
+            ),
     ) {
         Surface(
             modifier = Modifier
