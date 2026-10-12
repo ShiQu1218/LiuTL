@@ -5,12 +5,14 @@ import androidx.room.Room
 import okhttp3.OkHttpClient
 import tw.luitl.noveltranslator.browser.BrowserRepository
 import tw.luitl.noveltranslator.browser.PersistentWebViewStateStore
+import tw.luitl.noveltranslator.browser.TabThumbnailStore
 import tw.luitl.noveltranslator.cache.AppDatabase
 import tw.luitl.noveltranslator.cache.RoomTranslationCache
 import tw.luitl.noveltranslator.network.TranslationApiClient
 import tw.luitl.noveltranslator.settings.SettingsRepository
 import tw.luitl.noveltranslator.translation.TranslationEngine
 import tw.luitl.noveltranslator.web.PrivateBrowsingProfile
+import java.io.File
 import java.util.concurrent.TimeUnit
 
 class NovelTranslatorApplication : Application() {
@@ -22,6 +24,7 @@ class NovelTranslatorApplication : Application() {
     val settingsRepository by lazy { SettingsRepository(this) }
     val browserRepository by lazy { BrowserRepository(this) }
     val webViewStateStore by lazy { PersistentWebViewStateStore(this) }
+    val tabThumbnailStore by lazy { TabThumbnailStore(File(cacheDir, "tab-thumbnails")) }
 
     val translationEngine by lazy {
         val database = Room.databaseBuilder(

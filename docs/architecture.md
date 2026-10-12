@@ -192,6 +192,7 @@ flowchart TB
 - 雲端 API 模式下，送出的段落文字、語言設定與模型先經翻譯伺服器，再交給所選 Gemini、OpenAI、xAI 或 OpenRouter 服務處理；譯文與快取 metadata 會保存在手機 Room 與伺服器 SQLite，服務商 API 金鑰只以加密形式保存於伺服器 SQLite。
 - ChatGPT Web 模式下，相同翻譯 payload 會經本機 bridge 送到 ChatGPT；登入 cookie 只存在 repository 外 browser profile，段落與譯文仍使用既有 Room／SQLite 快取。
 - LM Studio 在本機執行時，翻譯本文不需送往雲端模型；模型下載、Tailscale control plane 與網站 DNS 仍各自可能產生一般連線中繼資料。
+- 開放瀏覽分頁的縮圖（可見網頁畫面的小型 JPEG）存放在 App 快取目錄，關閉分頁時一併刪除；隱密瀏覽的縮圖只存在記憶體，不寫入磁碟。
 - 備份檔等同可讀的閱讀紀錄，應放在加密磁碟並限制帳號權限。
 
 ## 主要威脅與控制

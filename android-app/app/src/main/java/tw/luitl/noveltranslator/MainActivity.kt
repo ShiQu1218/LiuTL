@@ -30,6 +30,7 @@ import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -99,6 +100,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -109,8 +111,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -134,6 +139,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.core.content.ContextCompat
 import tw.luitl.noveltranslator.browser.BrowsingMode
@@ -168,6 +175,7 @@ import tw.luitl.noveltranslator.web.WebViewCallbacks
 import tw.luitl.noveltranslator.web.WebContentClipboard
 import tw.luitl.noveltranslator.web.WebContextMenuTarget
 import tw.luitl.noveltranslator.web.WebDownloadRequest
+import tw.luitl.noveltranslator.web.captureTabThumbnail
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -226,6 +234,8 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+private const val MAX_TAB_THUMBNAILS_IN_MEMORY = 24
+
 @Composable
 private fun BrowserScreen(
     viewModel: NovelViewModel,
@@ -250,6 +260,11 @@ private fun BrowserScreen(
     var contextMenuTarget by remember { mutableStateOf<WebContextMenuTarget?>(null) }
     var pendingDownload by remember { mutableStateOf<WebDownloadRequest?>(null) }
     var chromeCollapsed by remember { mutableStateOf(false) }
+    val thumbnailStore = remember(context) {
+        (context.applicationContext as NovelTranslatorApplication).tabThumbnailStore
+    }
+    val tabThumbnails = remember { mutableStateMapOf<String, ImageBitmap>() }
+    val thumbnailOrder = remember { ArrayDeque<String>() }
     val displayDensity = LocalDensity.current.density
     val chromeScrollTracker = remember(displayDensity) {
         BrowserChromeScrollTracker(displayDensity)
@@ -302,12 +317,44 @@ private fun BrowserScreen(
         showTranslationSettings = false
     }
 
+    fun rememberThumbnail(tabId: String, image: ImageBitmap) {
+        thumbnailOrder.remove(tabId)
+        thumbnailOrder.addLast(tabId)
+        tabThumbnails[tabId] = image
+        if (tabThumbnails.size > MAX_TAB_THUMBNAILS_IN_MEMORY) {
+            val openIds = state.tabs.mapTo(HashSet()) { it.id }
+            val evictable = thumbnailOrder.filter { it !in openIds }.ifEmpty { thumbnailOrder.toList() }
+            for (id in evictable) {
+                if (tabThumbnails.size <= MAX_TAB_THUMBNAILS_IN_MEMORY) break
+                if (id == tabId) continue
+                thumbnailOrder.remove(id)
+                tabThumbnails.remove(id)
+            }
+        }
+    }
+
+    fun captureActiveThumbnail() {
+        val view = activeBrowser ?: return
+        if (state.currentUrl.isBlank()) return
+        val tabId = state.activeTabId
+        val bitmap = captureTabThumbnail(view) ?: return
+        rememberThumbnail(tabId, bitmap.asImageBitmap())
+        // Private-browsing pages stay in memory only.
+        if (state.browsingMode == BrowsingMode.OPEN) {
+            coroutineScope.launch { thumbnailStore.save(tabId, bitmap) }
+        }
+    }
+
     fun closeTab(tabId: String) {
+        thumbnailOrder.remove(tabId)
+        tabThumbnails.remove(tabId)
+        coroutineScope.launch { thumbnailStore.delete(tabId) }
         viewModel.onTabClosed(tabId)
     }
 
     fun openTabs() {
         focusManager.clearFocus()
+        captureActiveThumbnail()
         showTabs = true
     }
 
@@ -330,6 +377,34 @@ private fun BrowserScreen(
     LaunchedEffect(state.activeTabId, state.currentUrl) {
         chromeCollapsed = false
         chromeScrollTracker.reset()
+    }
+
+    LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) {
+        captureActiveThumbnail()
+    }
+
+    LaunchedEffect(state.activeTabId, state.currentUrl, state.isPageLoading) {
+        if (!state.isPageLoading && state.currentUrl.isNotBlank()) {
+            delay(700)
+            captureActiveThumbnail()
+        }
+    }
+
+    LaunchedEffect(showTabs, state.tabs) {
+        if (!showTabs || state.browsingMode != BrowsingMode.OPEN) return@LaunchedEffect
+        for (tab in state.tabs) {
+            if (tab.url.isBlank() || tab.id in tabThumbnails) continue
+            thumbnailStore.load(tab.id)?.let { rememberThumbnail(tab.id, it.asImageBitmap()) }
+        }
+    }
+
+    LaunchedEffect(state.browsingMode, state.tabs) {
+        // The tab list is the open session's only in open mode; never prune from the private list.
+        if (state.browsingMode != BrowsingMode.OPEN || state.tabs.isEmpty()) return@LaunchedEffect
+        val openIds = state.tabs.mapTo(HashSet()) { it.id }
+        tabThumbnails.keys.retainAll(openIds)
+        thumbnailOrder.retainAll(openIds)
+        thumbnailStore.retain(openIds)
     }
 
     LaunchedEffect(state.navigationRequest?.id, browserBinding) {
@@ -435,8 +510,14 @@ private fun BrowserScreen(
                 },
                 onDownloads = { showDownloads = true },
                 onTabs = ::openTabs,
-                onNewTab = viewModel::onNewTab,
-                onTabSelected = viewModel::onTabSelected,
+                onNewTab = {
+                    captureActiveThumbnail()
+                    viewModel.onNewTab()
+                },
+                onTabSelected = { tabId ->
+                    captureActiveThumbnail()
+                    viewModel.onTabSelected(tabId)
+                },
             )
 
             AnimatedVisibility(
@@ -463,6 +544,7 @@ private fun BrowserScreen(
             ) {
                 SafariTabsOverview(
                     tabs = state.tabs,
+                    thumbnails = tabThumbnails,
                     activeTabId = state.activeTabId,
                     browsingMode = state.browsingMode,
                     privateBrowsingSupported = privateBrowsingSupported,
@@ -570,6 +652,7 @@ private fun BrowserScreen(
             },
             onOpenLinkInNewTab = { url ->
                 contextMenuTarget = null
+                captureActiveThumbnail()
                 viewModel.onLinkOpenedInNewTab(url)
             },
             onCopyLink = { url ->
@@ -2835,6 +2918,7 @@ private fun SettingPicker(
 @Composable
 private fun SafariTabsOverview(
     tabs: List<BrowserTabUi>,
+    thumbnails: Map<String, ImageBitmap>,
     activeTabId: String,
     browsingMode: BrowsingMode,
     privateBrowsingSupported: Boolean,
@@ -2986,6 +3070,7 @@ private fun SafariTabsOverview(
                         SafariTabCard(
                             modifier = Modifier.animateItem(),
                             tab = tab,
+                            thumbnail = thumbnails[tab.id],
                             selected = tab.id == activeTabId,
                             privateBrowsing = browsingMode == BrowsingMode.PRIVATE,
                             onSelect = { onSelect(tab.id) },
@@ -3104,6 +3189,7 @@ private fun SafariBrowsingModeSegment(
 private fun SafariTabCard(
     modifier: Modifier = Modifier,
     tab: BrowserTabUi,
+    thumbnail: ImageBitmap?,
     selected: Boolean,
     privateBrowsing: Boolean,
     onSelect: () -> Unit,
@@ -3159,6 +3245,14 @@ private fun SafariTabCard(
                         color = Color.White,
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.Bold,
+                    )
+                } else if (thumbnail != null) {
+                    Image(
+                        bitmap = thumbnail,
+                        contentDescription = null,
+                        modifier = Modifier.fillMaxSize(),
+                        contentScale = ContentScale.Crop,
+                        alignment = Alignment.TopCenter,
                     )
                 } else {
                     Column(
