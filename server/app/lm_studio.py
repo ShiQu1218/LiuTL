@@ -41,6 +41,11 @@ class TranslationResult(Mapping[str, str]):
         return len(self.translations)
 
 
+_SPLITTABLE_ERROR_CODES = frozenset(
+    {"invalid_lm_studio_response", "incomplete_lm_studio_response"}
+)
+
+
 class LMStudioError(Exception):
     def __init__(self, status_code: int, code: str, message: str) -> None:
         super().__init__(message)
@@ -130,6 +135,59 @@ class LMStudioClient:
         return models
 
     async def translate(
+        self,
+        segments: Iterable[SourceSegment],
+        *,
+        source_language: str,
+        target_language: str,
+        model: str | None = None,
+        glossary_terms: Iterable[GlossaryTerm] = (),
+        content_type: TranslationContentType = TranslationContentType.GENERIC,
+        collect_term_candidates: bool = False,
+    ) -> TranslationResult:
+        """Translate a batch, splitting it in half when the model output is
+        incomplete or malformed so smaller requests can still succeed."""
+
+        segment_list = list(segments)
+        glossary = tuple(glossary_terms)
+        try:
+            return await self._translate_once(
+                segment_list,
+                source_language=source_language,
+                target_language=target_language,
+                model=model,
+                glossary_terms=glossary,
+                content_type=content_type,
+                collect_term_candidates=collect_term_candidates,
+            )
+        except LMStudioError as exc:
+            if len(segment_list) <= 1 or exc.code not in _SPLITTABLE_ERROR_CODES:
+                raise
+
+        middle = (len(segment_list) + 1) // 2
+        halves: list[TranslationResult] = []
+        for half in (segment_list[:middle], segment_list[middle:]):
+            halves.append(
+                await self.translate(
+                    half,
+                    source_language=source_language,
+                    target_language=target_language,
+                    model=model,
+                    glossary_terms=glossary,
+                    content_type=content_type,
+                    collect_term_candidates=collect_term_candidates,
+                )
+            )
+        translations: dict[str, str] = {}
+        term_candidates: tuple[GlossaryCandidate, ...] = ()
+        for part in halves:
+            translations.update(part.translations)
+            term_candidates += part.term_candidates
+        return TranslationResult(
+            translations=translations, term_candidates=term_candidates
+        )
+
+    async def _translate_once(
         self,
         segments: Iterable[SourceSegment],
         *,
