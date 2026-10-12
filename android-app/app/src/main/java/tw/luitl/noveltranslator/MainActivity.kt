@@ -1377,10 +1377,10 @@ private fun BrowserWorkspace(
                         .height(2.dp),
                 )
             }
-            var lastFailure by remember { mutableStateOf<TranslationFailure?>(null) }
-            state.failure?.let { lastFailure = it }
+            val lastFailure = remember { arrayOfNulls<TranslationFailure>(1) }
+            state.failure?.let { lastFailure[0] = it }
             AnimatedVisibility(visible = state.failure != null) {
-                lastFailure?.let { failure ->
+                lastFailure[0]?.let { failure ->
                     FailureCard(
                         failure = failure,
                         onAction = onFailureAction,
@@ -1390,13 +1390,24 @@ private fun BrowserWorkspace(
             }
             if (state.failure == null) {
                 state.pageNotice?.let { notice ->
-                    PageNoticePill(notice = notice, onShown = onPageNoticeShown)
+                    PageNoticePill(
+                        notice = notice,
+                        onShown = onPageNoticeShown,
+                        modifier = if (shouldShowTranslationProgressIsland(state)) {
+                            Modifier.padding(top = TRANSLATION_ISLAND_CLEARANCE)
+                        } else {
+                            Modifier
+                        },
+                    )
                 }
             }
         }
 
     }
 }
+
+// 清出動態島 12.dp 的上方偏移加上其高度
+private val TRANSLATION_ISLAND_CLEARANCE = 76.dp
 
 @Composable
 private fun TranslationProgressIsland(
