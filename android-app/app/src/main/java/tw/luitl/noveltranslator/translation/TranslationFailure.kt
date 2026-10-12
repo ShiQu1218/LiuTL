@@ -92,7 +92,7 @@ private fun failureKindOf(error: Throwable): FailureKind {
     return when {
         error.isConnectionFailure -> FailureKind.UNREACHABLE
         error.httpStatusCode == 502 && error.apiErrorCode == null -> FailureKind.UNREACHABLE
-        error.httpStatusCode == 401 ->FailureKind.UNAUTHORIZED
+        error.httpStatusCode == 401 -> FailureKind.UNAUTHORIZED
         error.apiErrorCode in CONFIGURATION_ERROR_CODES -> FailureKind.MISCONFIGURED
         error.httpStatusCode == 409 || error.httpStatusCode == 422 -> FailureKind.MISCONFIGURED
         error.httpStatusCode == 504 -> FailureKind.TIMEOUT
