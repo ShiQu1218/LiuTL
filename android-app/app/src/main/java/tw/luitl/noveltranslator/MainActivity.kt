@@ -137,10 +137,15 @@ import tw.luitl.noveltranslator.browser.BrowserDownloadStatus
 import tw.luitl.noveltranslator.ui.BookmarkUi
 import tw.luitl.noveltranslator.ui.BrowserChromeScrollTracker
 import tw.luitl.noveltranslator.ui.BrowserTabUi
+import tw.luitl.noveltranslator.ui.FailureCard
 import tw.luitl.noveltranslator.ui.NovelTranslatorTheme
 import tw.luitl.noveltranslator.ui.NovelUiState
 import tw.luitl.noveltranslator.ui.NovelViewModel
+import tw.luitl.noveltranslator.ui.PageNoticePill
 import tw.luitl.noveltranslator.ui.TranslationDisplayMode
+import tw.luitl.noveltranslator.ui.retryNoticeLabel
+import tw.luitl.noveltranslator.translation.FailureAction
+import tw.luitl.noveltranslator.translation.TranslationFailure
 import tw.luitl.noveltranslator.translation.TranslationProvider
 import tw.luitl.noveltranslator.web.CookieClearResult
 import tw.luitl.noveltranslator.web.CookieSummary
@@ -385,6 +390,15 @@ private fun BrowserScreen(
                 onPageScroll = ::updateBrowserChrome,
                 onDownloadRequested = ::requestDownload,
                 onContextMenuRequested = { target -> contextMenuTarget = target },
+                onFailureAction = { action ->
+                    viewModel.onFailureDismissed()
+                    when (action) {
+                        FailureAction.RETRY -> viewModel.onRetryTranslation()
+                        FailureAction.OPEN_SETTINGS -> openTranslationSettings()
+                    }
+                },
+                onFailureDismissed = viewModel::onFailureDismissed,
+                onPageNoticeShown = viewModel::onPageNoticeShown,
             )
 
             SafariBrowserChrome(
@@ -1189,6 +1203,9 @@ private fun BrowserWorkspace(
     onPageScroll: (scrollY: Int, oldScrollY: Int) -> Unit,
     onDownloadRequested: (WebDownloadRequest) -> Unit,
     onContextMenuRequested: (WebContextMenuTarget) -> Unit,
+    onFailureAction: (FailureAction) -> Unit,
+    onFailureDismissed: () -> Unit,
+    onPageNoticeShown: (Long) -> Unit,
 ) {
     Box(
         modifier = modifier
@@ -1360,18 +1377,21 @@ private fun BrowserWorkspace(
                         .height(2.dp),
                 )
             }
-            val bannerText = state.failure?.title ?: state.pageNotice?.text
-            AnimatedVisibility(visible = bannerText != null) {
-                Text(
-                    text = bannerText.orEmpty(),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(MaterialTheme.colorScheme.error)
-                        .padding(horizontal = 14.dp, vertical = 8.dp),
-                    color = MaterialTheme.colorScheme.onError,
-                    style = MaterialTheme.typography.bodySmall,
-                    fontWeight = FontWeight.Medium,
-                )
+            var lastFailure by remember { mutableStateOf<TranslationFailure?>(null) }
+            state.failure?.let { lastFailure = it }
+            AnimatedVisibility(visible = state.failure != null) {
+                lastFailure?.let { failure ->
+                    FailureCard(
+                        failure = failure,
+                        onAction = onFailureAction,
+                        onDismiss = onFailureDismissed,
+                    )
+                }
+            }
+            if (state.failure == null) {
+                state.pageNotice?.let { notice ->
+                    PageNoticePill(notice = notice, onShown = onPageNoticeShown)
+                }
             }
         }
 
@@ -1390,7 +1410,9 @@ private fun TranslationProgressIsland(
     } else {
         0f
     }
+    val retryNotice = state.retryNotice
     val progressLabel = when {
+        retryNotice != null -> retryNoticeLabel(retryNotice)
         !state.isTranslating -> "目前區域完成，捲動時會繼續"
         hasProgress ->
             "已完成 ${state.completedInRun.coerceIn(0, state.totalInRun)} / ${state.totalInRun} 段"
@@ -1419,6 +1441,7 @@ private fun TranslationProgressIsland(
                 .fillMaxWidth(0.88f)
                 .semantics {
                     contentDescription = when {
+                        retryNotice != null -> "${retryNotice.title}，${retryNoticeLabel(retryNotice)}"
                         !state.isTranslating -> "自動翻譯已開啟"
                         hasProgress ->
                             "翻譯進度 ${state.completedInRun} / ${state.totalInRun}"
@@ -1462,7 +1485,7 @@ private fun TranslationProgressIsland(
                 Spacer(Modifier.width(10.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = if (state.isTranslating) "翻譯中" else "自動翻譯已開啟",
+                        text = retryNotice?.title ?: if (state.isTranslating) "翻譯中" else "自動翻譯已開啟",
                         color = MaterialTheme.colorScheme.inverseOnSurface,
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.SemiBold,
@@ -1472,7 +1495,7 @@ private fun TranslationProgressIsland(
                         color = MaterialTheme.colorScheme.inverseOnSurface.copy(alpha = 0.72f),
                         style = MaterialTheme.typography.labelSmall,
                     )
-                    if (hasProgress) {
+                    if (hasProgress && retryNotice == null) {
                         LinearProgressIndicator(
                             progress = { progress },
                             modifier = Modifier
