@@ -2,8 +2,10 @@ package tw.luitl.noveltranslator.translation
 
 import kotlinx.coroutines.test.runTest
 import okhttp3.OkHttpClient
+import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -941,6 +943,125 @@ class TranslationEngineTest {
         assertFalse(firstRequest.contains("\"id\":\"p2\""))
         assertTrue(secondRequest.contains("\"id\":\"p2\""))
         assertEquals(2, server.requestCount)
+    }
+
+    private val cloudModel = "anthropic/claude-sonnet-4.6"
+    private val cloudNamespace = "sha256:${"e".repeat(64)}"
+
+    /** Answers every translate POST with one translation per requested id; records the ids. */
+    private fun answerTranslationsByRequestedIds(requested: MutableList<List<String>>) {
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                if (request.path.orEmpty().contains("health")) {
+                    return MockResponse().setBody(
+                        """{"status":"ok","model":"qwen3.5-9b","cacheNamespace":"$cloudNamespace"}""",
+                    )
+                }
+                val body = request.body.readUtf8()
+                val model = Regex("\"model\":\"([^\"]+)\"").find(body)?.groupValues?.get(1)
+                val ids = Regex("\"id\":\"(p\\d+)\"")
+                    .findAll(body)
+                    .map { it.groupValues[1] }
+                    .toList()
+                requested += ids
+                val items = ids.joinToString(",") { id ->
+                    """{"id":"$id","text":"譯文 $id","cached":false}"""
+                }
+                return MockResponse().setBody(
+                    """{"translations":[$items],"model":"$model","cacheNamespace":"$cloudNamespace"}""",
+                )
+            }
+        }
+    }
+
+    private fun aheadSnapshot(count: Int) = PageSnapshot(
+        generation = 1,
+        pageUrl = "https://novel.example/chapter/ahead",
+        title = "Ahead",
+        paragraphs = (0 until count).map { index ->
+            PageParagraph("p$index", "source $index", index, isVisible = index == 0)
+        },
+    )
+
+    private suspend fun TranslationEngine.translateAhead(
+        snapshot: PageSnapshot,
+        provider: TranslationProvider = TranslationProvider.OPENROUTER,
+    ) = translateViewport(
+        snapshot = snapshot,
+        baseUrl = server.url("/").toString(),
+        apiToken = "gateway-token",
+        options = if (provider == TranslationProvider.LOCAL_SERVER) {
+            TranslationOptions()
+        } else {
+            TranslationOptions(provider = provider, model = cloudModel)
+        },
+        render = { true },
+    )
+
+    @Test
+    fun `cloud run reports remaining paragraphs ahead`() = runTest {
+        val requested = mutableListOf<List<String>>()
+        answerTranslationsByRequestedIds(requested)
+        val engine = TranslationEngine(TranslationApiClient(OkHttpClient()), MemoryTranslationCache())
+
+        val result = engine.translateAhead(aheadSnapshot(12))
+
+        assertEquals(3, result.translatedCount)
+        assertEquals(6, result.remainingAheadCount)
+        assertEquals(listOf(listOf("p0", "p1"), listOf("p2")), requested)
+        assertEquals(2, server.requestCount)
+    }
+
+    @Test
+    fun `cloud run continues past cached paragraphs`() = runTest {
+        val requested = mutableListOf<List<String>>()
+        answerTranslationsByRequestedIds(requested)
+        val engine = TranslationEngine(TranslationApiClient(OkHttpClient()), MemoryTranslationCache())
+        val snapshot = aheadSnapshot(12)
+
+        engine.translateAhead(snapshot)
+        requested.clear()
+        val second = engine.translateAhead(snapshot)
+
+        assertEquals(listOf(listOf("p3", "p4")), requested)
+        assertEquals(2, second.translatedCount)
+        assertEquals(4, second.remainingAheadCount)
+    }
+
+    @Test
+    fun `cloud run stops at the look-ahead window`() = runTest {
+        val requested = mutableListOf<List<String>>()
+        answerTranslationsByRequestedIds(requested)
+        val engine = TranslationEngine(TranslationApiClient(OkHttpClient()), MemoryTranslationCache())
+        val snapshot = aheadSnapshot(12)
+
+        var total = 0
+        var runs = 0
+        while (true) {
+            val result = engine.translateAhead(snapshot)
+            if (result.translatedCount == 0) break
+            total += result.translatedCount
+            check(++runs < 20) { "look-ahead did not terminate" }
+        }
+
+        val sent = requested.flatten().toSet()
+        assertFalse(sent.any { it in setOf("p9", "p10", "p11") })
+        assertEquals(9, total)
+        assertEquals((0..8).map { "p$it" }.toSet(), sent)
+    }
+
+    @Test
+    fun `local run keeps its existing look-ahead`() = runTest {
+        val requested = mutableListOf<List<String>>()
+        answerTranslationsByRequestedIds(requested)
+        val engine = TranslationEngine(TranslationApiClient(OkHttpClient()), MemoryTranslationCache())
+
+        val result = engine.translateAhead(aheadSnapshot(20), TranslationProvider.LOCAL_SERVER)
+
+        assertEquals(15, result.candidateCount)
+        assertEquals(15, result.translatedCount)
+        assertEquals(0, result.remainingAheadCount)
+        assertEquals(listOf(8, 7), requested.map { it.size })
     }
 }
 

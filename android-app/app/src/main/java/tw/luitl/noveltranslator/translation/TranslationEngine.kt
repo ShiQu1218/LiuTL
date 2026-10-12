@@ -12,6 +12,7 @@ import tw.luitl.noveltranslator.network.TranslationRequestItem
 import tw.luitl.noveltranslator.network.TranslationResponse
 
 private const val CLOUD_PREFETCH_COUNT = 2
+private const val CLOUD_AHEAD_WINDOW = 8
 private const val CLOUD_BATCH_SIZE = 2
 private const val CLOUD_MAX_BATCH_CHARS = 14_000
 
@@ -21,6 +22,7 @@ class TranslationEngine(
     private val batchSize: Int = 8,
     private val maxBatchChars: Int = 28_000,
     private val prefetchCount: Int = 14,
+    private val aheadWindow: Int = 14,
     private val clock: () -> Long = System::currentTimeMillis,
 ) {
     private val confirmedNamespaces = mutableMapOf<String, ConfirmedNamespace>()
@@ -144,20 +146,30 @@ class TranslationEngine(
         }
 
         val isCloudProvider = options.provider.usesCloudProvider
-        val selectedCandidates = ParagraphPrioritizer
-            .select(
-                snapshot.paragraphs,
-                if (isCloudProvider) {
-                    minOf(prefetchCount, CLOUD_PREFETCH_COUNT)
-                } else {
-                    prefetchCount
-                },
-            )
-            .filterNot { paragraph ->
-                sourceHashesById.getValue(paragraph.id) in cacheByKey
-            }
+        val aheadLimit = if (isCloudProvider) {
+            minOf(prefetchCount, CLOUD_PREFETCH_COUNT)
+        } else {
+            prefetchCount
+        }
+        val effectiveAheadWindow = if (isCloudProvider) {
+            maxOf(minOf(aheadWindow, CLOUD_AHEAD_WINDOW), aheadLimit)
+        } else {
+            maxOf(aheadWindow, aheadLimit)
+        }
+        val selection = ParagraphPrioritizer.selectNearestUntranslated(
+            snapshot.paragraphs,
+            isTranslated = { paragraph -> sourceHashesById.getValue(paragraph.id) in cacheByKey },
+            aheadLimit = aheadLimit,
+            aheadWindow = effectiveAheadWindow,
+        )
+        val selectedCandidates = selection.candidates
         if (selectedCandidates.isEmpty()) {
-            return TranslationRunResult(restored.size, 0, 0)
+            return TranslationRunResult(
+                restoredCount = restored.size,
+                translatedCount = 0,
+                candidateCount = 0,
+                remainingAheadCount = selection.remainingAheadCount,
+            )
         }
         val candidatesBySourceHash = linkedMapOf<String, MutableList<PageParagraph>>()
         selectedCandidates.forEach { paragraph ->
@@ -170,6 +182,7 @@ class TranslationEngine(
         var completed = 0
         var deferredRenderCount = 0
         var cacheWarning: String? = null
+        var remainingAheadCount = selection.remainingAheadCount
         var expectedNamespace = scope?.namespace
         onProgress(completed, selectedCandidates.size)
         val effectiveBatchSize = if (isCloudProvider) {
@@ -267,6 +280,8 @@ class TranslationEngine(
                 if (scope != null && saveWarning == null) {
                     deferredRenderCount += renderedTranslations.size
                 }
+                // The page changed; a later scan recomputes what is still missing.
+                remainingAheadCount = 0
                 break
             }
             completed += renderedTranslations.size
@@ -279,6 +294,7 @@ class TranslationEngine(
             candidateCount = selectedCandidates.size,
             deferredRenderCount = deferredRenderCount,
             cacheWarning = cacheWarning,
+            remainingAheadCount = remainingAheadCount,
         )
     }
 

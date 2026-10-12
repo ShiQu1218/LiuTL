@@ -285,4 +285,90 @@ class TranslationModelsTest {
             assert(batch.sumOf { it.text.length } <= 28_000)
         }
     }
+
+    private fun nearestParagraphs(visible: IntRange, count: Int = 12) = (0 until count).map { index ->
+        PageParagraph("p$index", "text $index", index, isVisible = index in visible)
+    }
+
+    private fun nearest(
+        paragraphs: List<PageParagraph>,
+        translated: Set<String> = emptySet(),
+        limit: Int,
+        window: Int,
+    ) = ParagraphPrioritizer.selectNearestUntranslated(
+        paragraphs,
+        isTranslated = { it.id in translated },
+        aheadLimit = limit,
+        aheadWindow = window,
+    )
+
+    @Test
+    fun `nearest selection takes visible untranslated then the nearest ahead`() {
+        val selection = nearest(nearestParagraphs(2..3), limit = 2, window = 8)
+
+        assertEquals(listOf("p2", "p3", "p4", "p5"), selection.candidates.map { it.id })
+        assertEquals(6, selection.remainingAheadCount)
+    }
+
+    @Test
+    fun `nearest selection skips translated paragraphs to reach further`() {
+        val selection = nearest(
+            nearestParagraphs(2..3),
+            translated = setOf("p2", "p3", "p4", "p5"),
+            limit = 2,
+            window = 8,
+        )
+
+        assertEquals(listOf("p6", "p7"), selection.candidates.map { it.id })
+        assertEquals(4, selection.remainingAheadCount)
+    }
+
+    @Test
+    fun `nearest selection stops at the window`() {
+        val selection = nearest(
+            nearestParagraphs(2..3),
+            translated = (2..9).map { "p$it" }.toSet(),
+            limit = 2,
+            window = 6,
+        )
+
+        assertEquals(emptyList<String>(), selection.candidates.map { it.id })
+        assertEquals(0, selection.remainingAheadCount)
+    }
+
+    @Test
+    fun `nearest selection reports zero remaining when the limit covers the window`() {
+        val selection = nearest(nearestParagraphs(0..0), limit = 14, window = 14)
+
+        assertEquals(12, selection.candidates.size)
+        assertEquals((0..11).map { "p$it" }, selection.candidates.map { it.id })
+        assertEquals(0, selection.remainingAheadCount)
+    }
+
+    @Test
+    fun `nearest selection without visible paragraphs starts from the top`() {
+        val selection = nearest(nearestParagraphs(IntRange.EMPTY), limit = 2, window = 8)
+
+        assertEquals(listOf("p0", "p1"), selection.candidates.map { it.id })
+        assertEquals(6, selection.remainingAheadCount)
+    }
+
+    @Test
+    fun `nearest selection keeps page order for unsorted input`() {
+        val selection = nearest(
+            nearestParagraphs(2..3).reversed(),
+            limit = 2,
+            window = 8,
+        )
+
+        assertEquals(listOf("p2", "p3", "p4", "p5"), selection.candidates.map { it.id })
+        assertEquals(6, selection.remainingAheadCount)
+    }
+
+    @Test
+    fun `nearest selection never selects paragraphs before the viewport`() {
+        val selection = nearest(nearestParagraphs(5..5), limit = 2, window = 8)
+
+        assertEquals(listOf("p5", "p6", "p7"), selection.candidates.map { it.id })
+    }
 }

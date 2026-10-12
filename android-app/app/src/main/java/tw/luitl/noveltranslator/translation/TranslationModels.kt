@@ -115,6 +115,8 @@ data class TranslationRunResult(
     val deferredRenderCount: Int = 0,
     /** Non-fatal local-cache persistence issue; visible translations remain usable. */
     val cacheWarning: String? = null,
+    /** Untranslated paragraphs inside the look-ahead window that this run did not take. */
+    val remainingAheadCount: Int = 0,
 )
 
 interface PageGateway {
@@ -347,5 +349,53 @@ object ParagraphPrioritizer {
             .toList()
 
         return visible + prefetched.filterNot { it.id in visibleIds }
+    }
+
+    data class NearestSelection(
+        val candidates: List<PageParagraph>,
+        val remainingAheadCount: Int,
+    )
+
+    /**
+     * Visible untranslated paragraphs first, then the nearest untranslated ones after the
+     * viewport. Only the first [aheadWindow] paragraphs after the viewport are considered, so
+     * repeated runs stop once that window is fully translated.
+     */
+    fun selectNearestUntranslated(
+        paragraphs: List<PageParagraph>,
+        isTranslated: (PageParagraph) -> Boolean,
+        aheadLimit: Int,
+        aheadWindow: Int,
+    ): NearestSelection {
+        if (paragraphs.isEmpty()) return NearestSelection(emptyList(), 0)
+
+        val ordered = if (paragraphs.zipWithNext().all { (a, b) -> a.index <= b.index }) {
+            paragraphs
+        } else {
+            paragraphs.sortedBy(PageParagraph::index)
+        }
+        val window = aheadWindow.coerceAtLeast(0)
+        val visible = ordered.filter(PageParagraph::isVisible)
+        if (visible.isEmpty()) {
+            val untranslated = ordered.take(window).filterNot(isTranslated)
+            val limit = aheadLimit.coerceAtLeast(1)
+            return NearestSelection(
+                candidates = untranslated.take(limit),
+                remainingAheadCount = untranslated.size - minOf(limit, untranslated.size),
+            )
+        }
+
+        val lastVisibleIndex = visible.last().index
+        val aheadUntranslated = ordered
+            .asSequence()
+            .filter { it.index > lastVisibleIndex }
+            .take(window)
+            .filterNot(isTranslated)
+            .toList()
+        val limit = aheadLimit.coerceAtLeast(0)
+        return NearestSelection(
+            candidates = visible.filterNot(isTranslated) + aheadUntranslated.take(limit),
+            remainingAheadCount = aheadUntranslated.size - minOf(limit, aheadUntranslated.size),
+        )
     }
 }

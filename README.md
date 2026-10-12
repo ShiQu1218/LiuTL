@@ -85,7 +85,7 @@ flowchart LR
    macOS 的設定命令改成 `[ -f .env ] || cp .env.example .env` 與 `[ -f server/.env ] || cp server/.env.example server/.env`，`curl.exe` 改成 `curl`。Compose 的 HTTP backend 固定發布在 host loopback；Tailscale Serve 仍執行於 host。其他啟動方式見 [Tailscale、Windows、macOS 與容器部署指南](docs/deployment.md)。
 4. 手機與翻譯主機登入同一個 tailnet；翻譯主機執行 `tailscale serve --bg --yes http://127.0.0.1:8787`，或從後端控制台按「全部啟動」。
 5. 手機連上 Tailscale；App 預設使用 `https://luis.tail640157.ts.net/`，長按「文/A」填入與伺服器相同的 API token。
-6. 從下方網址列搜尋或輸入小說網址，進入章節後點按「文/A」。畫面內段落優先，向下捲動會預取，完成結果會寫入快取；要切換原文、雙語或譯文時，長按「文/A」進入翻譯設定。
+6. 從下方網址列搜尋或輸入小說網址，進入章節後點按「文/A」。畫面內段落優先，翻完會自動接續翻譯下方有限段落（不會整頁翻譯），向下捲動會依新位置預取，完成結果會寫入快取；要切換原文、雙語或譯文時，長按「文/A」進入翻譯設定。
 
 > Docker 不是必要條件。伺服器可直接在 Windows 或 macOS 執行；只要 API 契約與 HTTPS Base URL 不變，App 不依賴伺服器作業系統。
 

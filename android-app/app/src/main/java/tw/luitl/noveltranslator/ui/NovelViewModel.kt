@@ -1134,6 +1134,7 @@ class NovelViewModel(
             },
         )
         var retryScheduled = false
+        var chainedAhead = false
         try {
             when (request.mode) {
                 WorkMode.RESTORE_CACHE -> {
@@ -1195,7 +1196,26 @@ class NovelViewModel(
                             }
                         },
                     )
-                    if (request.pageEpoch == pageEpoch) {
+                    val continueAhead = request.pageEpoch == pageEpoch &&
+                        result.remainingAheadCount > 0 &&
+                        result.translatedCount > 0 &&
+                        result.deferredRenderCount == 0 &&
+                        result.cacheWarning == null &&
+                        _uiState.value.translationEnabled
+                    if (continueAhead) {
+                        // Each chained run takes a fresh snapshot, so a scroll in the meantime
+                        // re-prioritises the new viewport; cancelPageWork() ends the chain.
+                        chainedAhead = true
+                        retryTracker.reset()
+                        _uiState.update {
+                            it.copy(
+                                isTranslating = true,
+                                retryNotice = null,
+                                statusMessage = "正在預先翻譯後續內容…",
+                            )
+                        }
+                        workCoordinator.submit(WorkRequest(request.pageEpoch, WorkMode.TRANSLATE_VIEWPORT))
+                    } else if (request.pageEpoch == pageEpoch) {
                         retryTracker.reset()
                         _uiState.update {
                             it.copy(
@@ -1247,6 +1267,7 @@ class NovelViewModel(
             }
         } finally {
             if (!retryScheduled &&
+                !chainedAhead &&
                 request.pageEpoch == pageEpoch &&
                 request.mode == WorkMode.TRANSLATE_VIEWPORT
             ) {
