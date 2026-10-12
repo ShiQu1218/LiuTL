@@ -6,6 +6,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import tw.luitl.noveltranslator.settings.AppSettings
 import tw.luitl.noveltranslator.translation.TranslationCacheMode
+import tw.luitl.noveltranslator.translation.TranslationProvider
 
 class NovelViewModelErrorTest {
     @Test
@@ -42,6 +43,24 @@ class NovelViewModelErrorTest {
 
         assertEquals(TranslationCacheMode.EPHEMERAL, options.cacheMode)
         assertEquals(false, options.novelTerminologyMemoryEnabled)
+    }
+
+    @Test
+    fun `cloud providers pause between look-ahead runs`() {
+        listOf(
+            TranslationProvider.GEMINI,
+            TranslationProvider.OPENAI,
+            TranslationProvider.GROK,
+            TranslationProvider.OPENROUTER,
+        ).forEach { provider ->
+            assertEquals(1_500L, chainPauseMillisFor(provider))
+        }
+    }
+
+    @Test
+    fun `local and ChatGPT Web runs chain immediately`() {
+        assertEquals(0L, chainPauseMillisFor(TranslationProvider.LOCAL_SERVER))
+        assertEquals(0L, chainPauseMillisFor(TranslationProvider.CHATGPT_WEB))
     }
 
     @Test

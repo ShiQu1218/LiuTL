@@ -48,6 +48,12 @@ typealias TranslationDisplayMode =
 
 internal const val TRANSLATE_INTENT_GRACE_MILLIS = 3_000L
 
+internal const val CLOUD_CHAIN_PAUSE_MILLIS = 1_500L
+
+/** Pause before the next automatic look-ahead run; cloud APIs are rate limited, the local model is not. */
+internal fun chainPauseMillisFor(provider: TranslationProvider): Long =
+    if (provider.usesCloudProvider) CLOUD_CHAIN_PAUSE_MILLIS else 0L
+
 /** True when a page-start that follows a translate tap should keep the user's intent. */
 internal fun shouldKeepTranslateIntent(tappedAtMillis: Long?, nowMillis: Long): Boolean =
     tappedAtMillis != null && nowMillis - tappedAtMillis in 0..TRANSLATE_INTENT_GRACE_MILLIS
@@ -168,6 +174,7 @@ class NovelViewModel(
     private var pageNoticeSequence = 0L
     private val retryTracker = TranslationRetryTracker()
     private var retryJob: Job? = null
+    private var chainJob: Job? = null
     private var retryPending = false
     private var translateWhenLoaded = false
     private var translateTappedAtMillis: Long? = null
@@ -1276,7 +1283,20 @@ class NovelViewModel(
                                 statusMessage = "正在預先翻譯後續內容…",
                             )
                         }
-                        workCoordinator.submit(WorkRequest(request.pageEpoch, WorkMode.TRANSLATE_VIEWPORT))
+                        val pause = chainPauseMillisFor(settings.translationProvider)
+                        if (pause == 0L) {
+                            workCoordinator.submit(WorkRequest(request.pageEpoch, WorkMode.TRANSLATE_VIEWPORT))
+                        } else {
+                            chainJob?.cancel()
+                            chainJob = viewModelScope.launch {
+                                delay(pause)
+                                if (request.pageEpoch == pageEpoch && _uiState.value.translationEnabled) {
+                                    workCoordinator.submit(
+                                        WorkRequest(pageEpoch, WorkMode.TRANSLATE_VIEWPORT),
+                                    )
+                                }
+                            }
+                        }
                     } else if (request.pageEpoch == pageEpoch) {
                         retryTracker.reset()
                         _uiState.update {
@@ -1563,6 +1583,8 @@ class NovelViewModel(
         pageReadyWork?.cancel()
         retryJob?.cancel()
         retryJob = null
+        chainJob?.cancel()
+        chainJob = null
         retryPending = false
         retryTracker.reset()
         _uiState.update { it.copy(retryNotice = null, isTranslating = false) }
