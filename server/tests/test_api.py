@@ -734,8 +734,9 @@ def test_truncated_lm_output_is_never_cached(tmp_path: Path) -> None:
     assert first.status_code == 502
     assert second.status_code == 502
     assert first.json()["error"]["code"] == "incomplete_lm_studio_response"
-    assert calls == 2
-    assert requested_models == ["alternate-model", "alternate-model"]
+    # Each request tries the pair, then the first segment alone.
+    assert calls == 4
+    assert requested_models == ["alternate-model"] * 4
 
 
 def test_ready_rejects_unavailable_model(tmp_path: Path) -> None:
