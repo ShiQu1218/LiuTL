@@ -988,6 +988,11 @@ class NovelViewModel(
         _uiState.value.navigationRequest
             ?.takeIf { request -> request.tabId == tabId && request.url == url }
             ?.let { request -> onNavigationRequestConsumed(request.id) }
+        if (translateWhenLoaded) {
+            clearTranslateIntent()
+            startTranslation()
+            return
+        }
         scheduleCacheRestore(pageEpoch)
     }
 
@@ -1124,7 +1129,15 @@ class NovelViewModel(
 
     fun onWebError(tabId: String, instance: Int, message: String) {
         if (!isActiveBrowser(tabId, instance)) return
-        _uiState.update { it.copy(isPageLoading = false) }
+        if (translateWhenLoaded) {
+            // The page will not finish loading, so stop waiting for it.
+            clearTranslateIntent()
+            _uiState.update {
+                it.copy(isPageLoading = false, translationEnabled = false, isTranslating = false)
+            }
+        } else {
+            _uiState.update { it.copy(isPageLoading = false) }
+        }
         showNotice(message)
     }
 
