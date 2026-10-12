@@ -20,10 +20,12 @@ import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
@@ -141,12 +143,14 @@ import tw.luitl.noveltranslator.ui.BrowserMenuAction
 import tw.luitl.noveltranslator.ui.BrowserMenuEntry
 import tw.luitl.noveltranslator.ui.BrowserTabUi
 import tw.luitl.noveltranslator.ui.FailureCard
+import tw.luitl.noveltranslator.ui.Motion
 import tw.luitl.noveltranslator.ui.NovelTranslatorTheme
 import tw.luitl.noveltranslator.ui.NovelUiState
 import tw.luitl.noveltranslator.ui.NovelViewModel
 import tw.luitl.noveltranslator.ui.PageNoticePill
 import tw.luitl.noveltranslator.ui.TranslationDisplayMode
 import tw.luitl.noveltranslator.ui.browserMenuEntries
+import tw.luitl.noveltranslator.ui.lerpFloat
 import tw.luitl.noveltranslator.ui.retryNoticeLabel
 import tw.luitl.noveltranslator.translation.FailureAction
 import tw.luitl.noveltranslator.translation.TranslationFailure
@@ -794,12 +798,13 @@ private fun AddressBar(
         isEditing = false
         onSubmit()
     }
-    val pillHeight = when {
-        isEditing -> 52.dp
-        isCompact -> 42.dp
-        else -> 48.dp
-    }
-    val pillWidthFraction = if (isCompact) 0.68f else 1f
+    // One value drives the whole collapse so width, height, type and controls move together.
+    val collapseProgress by animateFloatAsState(
+        targetValue = if (isCompact) 1f else 0f,
+        animationSpec = Motion.layoutSpring(),
+        label = "chrome-collapse",
+    )
+    val pillHeight = if (isEditing) 52.dp else lerpFloat(48f, 36f, collapseProgress).dp
     val pillColor by animateColorAsState(
         targetValue = if (privateBrowsing) {
             Color(0xFF2C2C2E).copy(alpha = if (isEditing) 0.98f else 0.94f)
@@ -861,40 +866,54 @@ private fun AddressBar(
         }
     }
 
+    val circleEnter = fadeIn(tween(Motion.FADE_IN_MILLIS)) +
+        scaleIn(initialScale = 0.6f, animationSpec = Motion.quickSpring()) +
+        expandHorizontally(Motion.layoutSpring())
+    val circleExit = fadeOut(tween(Motion.FADE_OUT_MILLIS)) +
+        scaleOut(targetScale = 0.6f, animationSpec = Motion.quickSpring()) +
+        shrinkHorizontally(Motion.layoutSpring())
+
     Box(
         modifier = Modifier.fillMaxWidth(),
         contentAlignment = Alignment.Center,
     ) {
         Row(
             modifier = Modifier
-                .fillMaxWidth(pillWidthFraction)
+                .fillMaxWidth(lerpFloat(1f, 0.44f, collapseProgress))
                 .padding(
-                    start = if (isCompact) 0.dp else 10.dp,
+                    start = lerpFloat(10f, 0f, collapseProgress).dp,
                     top = 7.dp,
-                    end = if (isCompact) 0.dp else 10.dp,
+                    end = lerpFloat(10f, 0f, collapseProgress).dp,
                     bottom = 5.dp,
                 ),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            if (!isCompact && !isEditing) {
-                Surface(
-                    modifier = Modifier.size(48.dp),
-                    shape = CircleShape,
-                    color = circleColor,
-                    border = BorderStroke(0.75.dp, circleBorder),
-                    shadowElevation = 3.dp,
-                ) {
-                    IconButton(
-                        onClick = onBack,
-                        enabled = canGoBack,
+            // The 8.dp gap lives inside each animated block so a hidden circle leaves no gap.
+            AnimatedVisibility(
+                visible = !isCompact && !isEditing,
+                enter = circleEnter,
+                exit = circleExit,
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Surface(
+                        modifier = Modifier.size(48.dp),
+                        shape = CircleShape,
+                        color = circleColor,
+                        border = BorderStroke(0.75.dp, circleBorder),
+                        shadowElevation = 3.dp,
                     ) {
-                        Icon(
-                            painter = painterResource(R.drawable.ic_arrow_back_24),
-                            contentDescription = "上一頁",
-                            tint = circleContent.copy(alpha = if (canGoBack) 1f else 0.42f),
-                        )
+                        IconButton(
+                            onClick = onBack,
+                            enabled = canGoBack,
+                        ) {
+                            Icon(
+                                painter = painterResource(R.drawable.ic_arrow_back_24),
+                                contentDescription = "上一頁",
+                                tint = circleContent.copy(alpha = if (canGoBack) 1f else 0.42f),
+                            )
+                        }
                     }
+                    Spacer(Modifier.width(8.dp))
                 }
             }
             Surface(
@@ -962,11 +981,14 @@ private fun AddressBar(
                                     else MaterialTheme.colorScheme.primary,
                                 )
 
-                                isCompact -> Spacer(Modifier.size(8.dp))
+                                collapseProgress >= 1f -> Spacer(Modifier.size(8.dp))
 
-                                else -> Box {
+                                else -> Box(
+                                    modifier = Modifier.graphicsLayer { alpha = 1f - collapseProgress },
+                                ) {
                                     IconButton(
                                         onClick = { menuExpanded = true },
+                                        enabled = !isCompact,
                                         modifier = Modifier.size(40.dp),
                                     ) {
                                         Icon(
@@ -1007,6 +1029,7 @@ private fun AddressBar(
                                         overflow = TextOverflow.Ellipsis,
                                         textAlign = TextAlign.Center,
                                         style = MaterialTheme.typography.bodyMedium,
+                                        fontSize = lerpFloat(14f, 12.5f, collapseProgress).sp,
                                         fontWeight = FontWeight.Medium,
                                     )
                                 } else if (value.isBlank()) {
@@ -1033,11 +1056,14 @@ private fun AddressBar(
                                     )
                                 }
 
-                                isCompact -> Spacer(Modifier.size(8.dp))
+                                collapseProgress >= 1f -> Spacer(Modifier.size(8.dp))
 
                                 currentUrl.isNotBlank() -> IconButton(
                                     onClick = onReload,
-                                    modifier = Modifier.size(40.dp),
+                                    enabled = !isCompact,
+                                    modifier = Modifier
+                                        .size(40.dp)
+                                        .graphicsLayer { alpha = 1f - collapseProgress },
                                 ) {
                                     Icon(
                                         painter = painterResource(R.drawable.ic_refresh_24),
@@ -1055,7 +1081,11 @@ private fun AddressBar(
                 )
             }
 
-            if (!isCompact) {
+            AnimatedVisibility(
+                visible = !isCompact,
+                enter = circleEnter,
+                exit = circleExit,
+            ) {
                 val active = isTranslating || isClearingCache || translationEnabled
                 val translationActionLabel = if (translationEnabled || isTranslating) {
                     "關閉自動翻譯"
@@ -1066,62 +1096,65 @@ private fun AddressBar(
                     targetValue = if (active) MaterialTheme.colorScheme.primary else circleColor,
                     label = "translation-action",
                 )
-                Surface(
-                    modifier = Modifier
-                        .size(48.dp)
-                        .semantics {
-                            contentDescription = if (translationEnabled || isTranslating) {
-                                "關閉自動翻譯"
-                            } else if (privateBrowsing) {
-                                "翻譯目前頁面；隱密瀏覽不寫入持久化翻譯快取"
-                            } else {
-                                "翻譯目前頁面；長按或按住向上滑開啟翻譯設定"
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Spacer(Modifier.width(8.dp))
+                    Surface(
+                        modifier = Modifier
+                            .size(48.dp)
+                            .semantics {
+                                contentDescription = if (translationEnabled || isTranslating) {
+                                    "關閉自動翻譯"
+                                } else if (privateBrowsing) {
+                                    "翻譯目前頁面；隱密瀏覽不寫入持久化翻譯快取"
+                                } else {
+                                    "翻譯目前頁面；長按或按住向上滑開啟翻譯設定"
+                                }
                             }
-                        }
-                        .openTranslationSettingsOnSwipeUp(
-                            enabled = !isClearingCache,
-                            onOpen = onTranslationSettings,
-                        )
-                        .combinedClickable(
-                            enabled = !isClearingCache,
-                            role = Role.Button,
-                            onClickLabel = translationActionLabel,
-                            onLongClickLabel = "長按或按住向上滑開啟翻譯設定",
-                            onLongClick = onTranslationSettings,
-                            onClick = onTranslate,
-                        ),
-                    shape = CircleShape,
-                    color = translationColor,
-                    border = BorderStroke(
-                        0.75.dp,
-                        if (active) MaterialTheme.colorScheme.primary else circleBorder,
-                    ),
-                    shadowElevation = 3.dp,
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        val glyphScale by animateFloatAsState(
-                            targetValue = if (translationEnabled) 1.08f else 1f,
-                            animationSpec = spring(stiffness = 580f),
-                            label = "translation-glyph-scale",
-                        )
-                        Icon(
-                            painter = painterResource(R.drawable.ic_translate_24),
-                            contentDescription = null,
-                            modifier = Modifier
-                                .size(24.dp)
-                                .graphicsLayer(
-                                    scaleX = glyphScale,
-                                    scaleY = glyphScale,
-                                ),
-                            tint = if (active) MaterialTheme.colorScheme.onPrimary else circleContent,
-                        )
-                        if (isTranslating || isClearingCache) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(48.dp),
-                                strokeWidth = 2.5.dp,
-                                color = MaterialTheme.colorScheme.onPrimary,
-                                trackColor = Color.Transparent,
+                            .openTranslationSettingsOnSwipeUp(
+                                enabled = !isClearingCache,
+                                onOpen = onTranslationSettings,
                             )
+                            .combinedClickable(
+                                enabled = !isClearingCache,
+                                role = Role.Button,
+                                onClickLabel = translationActionLabel,
+                                onLongClickLabel = "長按或按住向上滑開啟翻譯設定",
+                                onLongClick = onTranslationSettings,
+                                onClick = onTranslate,
+                            ),
+                        shape = CircleShape,
+                        color = translationColor,
+                        border = BorderStroke(
+                            0.75.dp,
+                            if (active) MaterialTheme.colorScheme.primary else circleBorder,
+                        ),
+                        shadowElevation = 3.dp,
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            val glyphScale by animateFloatAsState(
+                                targetValue = if (translationEnabled) 1.08f else 1f,
+                                animationSpec = spring(stiffness = 580f),
+                                label = "translation-glyph-scale",
+                            )
+                            Icon(
+                                painter = painterResource(R.drawable.ic_translate_24),
+                                contentDescription = null,
+                                modifier = Modifier
+                                    .size(24.dp)
+                                    .graphicsLayer(
+                                        scaleX = glyphScale,
+                                        scaleY = glyphScale,
+                                    ),
+                                tint = if (active) MaterialTheme.colorScheme.onPrimary else circleContent,
+                            )
+                            if (isTranslating || isClearingCache) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(48.dp),
+                                    strokeWidth = 2.5.dp,
+                                    color = MaterialTheme.colorScheme.onPrimary,
+                                    trackColor = Color.Transparent,
+                                )
+                            }
                         }
                     }
                 }
