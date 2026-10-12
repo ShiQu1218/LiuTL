@@ -812,11 +812,11 @@ private fun AddressBar(
     val pillHeight = if (isEditing) 52.dp else lerpFloat(48f, 36f, collapseProgress).dp
     val pillColor by animateColorAsState(
         targetValue = if (privateBrowsing) {
-            Color(0xFF2C2C2E).copy(alpha = if (isEditing) 0.98f else 0.94f)
+            Color(0xFF2C2C2E)
         } else if (isEditing) {
             MaterialTheme.colorScheme.surface
         } else {
-            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.92f)
+            MaterialTheme.colorScheme.surfaceVariant
         },
         label = "address-color",
     )
@@ -835,9 +835,9 @@ private fun AddressBar(
     val circleColor = if (onStartPage) {
         Color.Black.copy(alpha = 0.28f)
     } else if (privateBrowsing) {
-        Color(0xFF2C2C2E).copy(alpha = 0.94f)
+        Color(0xFF2C2C2E)
     } else {
-        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.92f)
+        MaterialTheme.colorScheme.surfaceVariant
     }
     val circleBorder = if (onStartPage || privateBrowsing) {
         Color.White.copy(alpha = 0.2f)
@@ -929,7 +929,7 @@ private fun AddressBar(
                 shape = RoundedCornerShape(24.dp),
                 color = pillColor,
                 border = BorderStroke(0.75.dp, outlineColor),
-                shadowElevation = if (isEditing) 2.dp else 0.dp,
+                shadowElevation = if (isEditing) 2.dp else 3.dp,
             ) {
                 BasicTextField(
                     value = value,
@@ -1074,8 +1074,8 @@ private fun AddressBar(
                                         painter = painterResource(R.drawable.ic_refresh_24),
                                         contentDescription = "重新載入",
                                         modifier = Modifier.size(19.dp),
-                                        tint = if (privateBrowsing) Color.White
-                                        else MaterialTheme.colorScheme.primary,
+                                        tint = if (privateBrowsing) Color.White.copy(alpha = 0.82f)
+                                        else MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
                                 }
 
