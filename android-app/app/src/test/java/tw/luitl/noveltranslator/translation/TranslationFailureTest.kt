@@ -108,7 +108,18 @@ class TranslationFailureTest {
     @Test
     fun `status without error code is still classified`() {
         assertClassified(api(503), FailureKind.PROVIDER_NOT_READY, FailureAction.RETRY, true)
-        assertClassified(api(502), FailureKind.REJECTED, FailureAction.RETRY, false)
+        assertClassified(api(502), FailureKind.UNREACHABLE, FailureAction.RETRY, true)
+    }
+
+    @Test
+    fun `502 with an error code stays rejected`() {
+        assertClassified(api(502, "invalid_lm_studio_response"), FailureKind.REJECTED, FailureAction.RETRY, false)
+        assertClassified(
+            api(502, "cloud_provider_credential_rejected"),
+            FailureKind.MISCONFIGURED,
+            FailureAction.OPEN_SETTINGS,
+            false,
+        )
     }
 
     @Test
@@ -188,7 +199,7 @@ class TranslationFailureTest {
     @Test
     fun `settings message shortens connection failures`() {
         assertEquals(
-            "連不到翻譯主機：請確認手機的 Tailscale 已連線，且翻譯主機已開機。",
+            "連不到翻譯主機：請確認手機的 Tailscale 已連線，且翻譯主機與翻譯 API 都已啟動。",
             settingsErrorMessage(
                 TranslationApiException("很長的技術訊息", isConnectionFailure = true),
                 TranslationProvider.LOCAL_SERVER,

@@ -50,7 +50,7 @@ fun classifyTranslationFailure(
     when (kind) {
         FailureKind.UNREACHABLE -> {
             title = "連不到翻譯主機"
-            hint = "請確認手機的 Tailscale 已連線，且翻譯主機已開機。"
+            hint = "請確認手機的 Tailscale 已連線，且翻譯主機與翻譯 API 都已啟動。"
         }
         FailureKind.UNAUTHORIZED -> {
             title = "伺服器 Token 不正確"
@@ -91,7 +91,8 @@ private fun failureKindOf(error: Throwable): FailureKind {
     if (error !is TranslationApiException) return FailureKind.INTERNAL
     return when {
         error.isConnectionFailure -> FailureKind.UNREACHABLE
-        error.httpStatusCode == 401 -> FailureKind.UNAUTHORIZED
+        error.httpStatusCode == 502 && error.apiErrorCode == null -> FailureKind.UNREACHABLE
+        error.httpStatusCode == 401 ->FailureKind.UNAUTHORIZED
         error.apiErrorCode in CONFIGURATION_ERROR_CODES -> FailureKind.MISCONFIGURED
         error.httpStatusCode == 409 || error.httpStatusCode == 422 -> FailureKind.MISCONFIGURED
         error.httpStatusCode == 504 -> FailureKind.TIMEOUT
