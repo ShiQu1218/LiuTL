@@ -326,14 +326,20 @@ class BackendControlWindow:
             return
 
         busy = self._busy.get()
+        any_pending = False
         for key in self._status_vars:
             process = self.manager.processes[key]
             state = process.state
+            pending = key in (
+                ServiceKey.API,
+                ServiceKey.BRIDGE,
+            ) and self.supervisor.restart_pending(key)
+            any_pending = any_pending or pending
             self._status_vars[key].set(
                 status_text(
                     state,
                     process.pid,
-                    restart_pending=self.supervisor.restart_pending(key),
+                    restart_pending=pending,
                     gave_up=self.supervisor.gave_up(key),
                 )
             )
@@ -343,7 +349,7 @@ class BackendControlWindow:
             )
             self._stop_buttons[key].configure(
                 state="normal"
-                if not busy and state is ProcessState.RUNNING
+                if not busy and (state is ProcessState.RUNNING or pending)
                 else "disabled"
             )
 
@@ -355,7 +361,7 @@ class BackendControlWindow:
         self.start_all_button.configure(state="disabled" if busy else "normal")
         any_running = self.manager.any_running()
         self.stop_all_button.configure(
-            state="normal" if not busy and any_running else "disabled"
+            state="normal" if not busy and (any_running or any_pending) else "disabled"
         )
         self.restart_all_button.configure(
             state="normal" if not busy and any_running else "disabled"
@@ -402,7 +408,9 @@ class BackendControlWindow:
         timestamp = datetime.now(tz=UTC).astimezone().strftime("%H:%M:%S")
         self.log_text.configure(state="normal")
         self.log_text.insert(END, f"[{timestamp}] [{source}] {message}\n")
-        extra = lines_to_trim(int(self.log_text.index("end-1c").split(".")[0]))
+        extra = lines_to_trim(
+            int(self.log_text.index("end-1c").split(".")[0]) - 1
+        )
         if extra:
             self.log_text.delete("1.0", f"{extra + 1}.0")
         self.log_text.see(END)
