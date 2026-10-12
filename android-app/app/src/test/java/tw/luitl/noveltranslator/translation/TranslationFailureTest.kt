@@ -184,4 +184,60 @@ class TranslationFailureTest {
             }
         }
     }
+
+    @Test
+    fun `settings message shortens connection failures`() {
+        assertEquals(
+            "連不到翻譯主機：請確認手機的 Tailscale 已連線，且翻譯主機已開機。",
+            settingsErrorMessage(
+                TranslationApiException("很長的技術訊息", isConnectionFailure = true),
+                TranslationProvider.LOCAL_SERVER,
+                "讀取模型清單失敗",
+            ),
+        )
+    }
+
+    @Test
+    fun `settings message names the provider`() {
+        val message = settingsErrorMessage(
+            TranslationApiException("x", httpStatusCode = 503),
+            TranslationProvider.GEMINI,
+            "設定儲存失敗",
+        )
+        assertTrue(message, message.startsWith("Gemini尚未就緒："))
+    }
+
+    @Test
+    fun `settings message shortens invalid url`() {
+        val message = settingsErrorMessage(
+            InvalidServerUrlException("x"),
+            TranslationProvider.LOCAL_SERVER,
+            "設定儲存失敗",
+        )
+        assertTrue(message, message.startsWith("翻譯設定需要調整："))
+    }
+
+    @Test
+    fun `settings message keeps local validation text`() {
+        assertEquals(
+            "請輸入 gemini API 金鑰",
+            settingsErrorMessage(
+                IllegalArgumentException("  請輸入 gemini API 金鑰  "),
+                TranslationProvider.GEMINI,
+                "設定儲存失敗",
+            ),
+        )
+    }
+
+    @Test
+    fun `settings message falls back when message is blank`() {
+        assertEquals(
+            "設定儲存失敗",
+            settingsErrorMessage(IllegalStateException("   "), TranslationProvider.GEMINI, "設定儲存失敗"),
+        )
+        assertEquals(
+            "設定儲存失敗",
+            settingsErrorMessage(NullPointerException(), TranslationProvider.GEMINI, "設定儲存失敗"),
+        )
+    }
 }

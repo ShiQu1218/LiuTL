@@ -99,3 +99,16 @@ private fun failureKindOf(error: Throwable): FailureKind {
         else -> FailureKind.REJECTED
     }
 }
+
+/** Short settings-sheet wording for server errors; local validation messages pass through. */
+fun settingsErrorMessage(
+    error: Throwable,
+    provider: TranslationProvider,
+    fallback: String,
+): String {
+    if (error is TranslationApiException || error is InvalidServerUrlException) {
+        val failure = classifyTranslationFailure(error, provider)
+        return "${failure.title}：${failure.hint}"
+    }
+    return error.message?.trim()?.takeIf { it.isNotEmpty() } ?: fallback
+}

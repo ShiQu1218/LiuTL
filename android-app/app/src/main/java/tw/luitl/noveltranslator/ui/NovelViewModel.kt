@@ -36,6 +36,7 @@ import tw.luitl.noveltranslator.translation.TranslationFailure
 import tw.luitl.noveltranslator.translation.TranslationOptions
 import tw.luitl.noveltranslator.translation.TranslationProvider
 import tw.luitl.noveltranslator.translation.classifyTranslationFailure
+import tw.luitl.noveltranslator.translation.settingsErrorMessage
 import tw.luitl.noveltranslator.web.WebPageGateway
 import tw.luitl.noveltranslator.web.PRIVATE_PROFILE_PREFIX
 import tw.luitl.noveltranslator.web.browserInputToUrl
@@ -460,7 +461,7 @@ class NovelViewModel(
                         state.copy(
                             isModelListLoading = false,
                             translationSettingsError =
-                            error.message ?: "讀取模型清單失敗",
+                            settingsErrorMessage(error, provider, "讀取模型清單失敗"),
                         )
                     }
                 }
@@ -496,7 +497,11 @@ class NovelViewModel(
                 _uiState.update { state ->
                     state.copy(
                         translationSettingsError =
-                            error.message ?: "讀取雲端 API 金鑰狀態失敗",
+                            settingsErrorMessage(
+                                error,
+                                snapshot.translationProvider,
+                                "讀取雲端 API 金鑰狀態失敗",
+                            ),
                     )
                 }
             }
@@ -649,7 +654,7 @@ class NovelViewModel(
             }.onFailure { error ->
                 _uiState.update {
                     it.copy(
-                        translationSettingsError = error.message ?: "設定儲存失敗",
+                        translationSettingsError = settingsErrorMessage(error, draft.translationProvider, "設定儲存失敗"),
                         isTranslationSettingsSaving = false,
                     )
                 }
