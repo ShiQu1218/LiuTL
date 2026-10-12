@@ -1406,8 +1406,8 @@ private fun BrowserWorkspace(
     }
 }
 
-// 清出動態島 12.dp 的上方偏移加上其高度
-private val TRANSLATION_ISLAND_CLEARANCE = 76.dp
+// 清出動態島（含進度條）：12.dp 上方偏移加上其高度，實機量測約 90.dp
+private val TRANSLATION_ISLAND_CLEARANCE = 92.dp
 
 @Composable
 private fun TranslationProgressIsland(

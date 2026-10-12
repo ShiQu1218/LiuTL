@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -85,10 +86,19 @@ internal fun FailureCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                TextButton(onClick = { detailExpanded = !detailExpanded }) {
+                TextButton(
+                    onClick = { detailExpanded = !detailExpanded },
+                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onErrorContainer),
+                ) {
                     Text(if (detailExpanded) "收合" else "詳細資訊")
                 }
-                Button(onClick = { onAction(failure.action) }) {
+                Button(
+                    onClick = { onAction(failure.action) },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.onErrorContainer,
+                        contentColor = MaterialTheme.colorScheme.errorContainer,
+                    ),
+                ) {
                     Text(failureActionLabel(failure.action))
                 }
             }
