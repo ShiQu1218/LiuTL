@@ -82,6 +82,16 @@ enum class TranslationProvider(
     val wireName: String
         get() = name.lowercase()
 
+    val displayName: String
+        get() = when (this) {
+            LOCAL_SERVER -> "本機翻譯伺服器"
+            GEMINI -> "Gemini"
+            OPENAI -> "OpenAI"
+            GROK -> "xAI Grok"
+            OPENROUTER -> "OpenRouter"
+            CHATGPT_WEB -> "ChatGPT Web"
+        }
+
     companion object {
         fun fromStored(value: String?): TranslationProvider = entries
             .firstOrNull { it.name == value?.trim()?.uppercase() }

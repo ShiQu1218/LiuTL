@@ -1,0 +1,187 @@
+package tw.luitl.noveltranslator.translation
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import tw.luitl.noveltranslator.network.InvalidServerUrlException
+import tw.luitl.noveltranslator.network.TranslationApiException
+
+class TranslationFailureTest {
+    private fun api(status: Int?, code: String? = null, connection: Boolean = false) =
+        TranslationApiException(
+            "原始訊息",
+            httpStatusCode = status,
+            apiErrorCode = code,
+            isConnectionFailure = connection,
+        )
+
+    private fun assertClassified(
+        error: Throwable,
+        kind: FailureKind,
+        action: FailureAction,
+        transient: Boolean,
+        provider: TranslationProvider = TranslationProvider.LOCAL_SERVER,
+    ) {
+        val failure = classifyTranslationFailure(error, provider)
+        assertEquals(kind, failure.kind)
+        assertEquals(action, failure.action)
+        assertEquals(transient, failure.isTransient)
+    }
+
+    @Test
+    fun `connection failure is unreachable`() {
+        assertClassified(api(null, connection = true), FailureKind.UNREACHABLE, FailureAction.RETRY, true)
+    }
+
+    @Test
+    fun `invalid server url opens settings`() {
+        assertClassified(
+            InvalidServerUrlException("x"),
+            FailureKind.MISCONFIGURED,
+            FailureAction.OPEN_SETTINGS,
+            false,
+        )
+    }
+
+    @Test
+    fun `401 is unauthorized`() {
+        assertClassified(api(401, "unauthorized"), FailureKind.UNAUTHORIZED, FailureAction.OPEN_SETTINGS, false)
+    }
+
+    @Test
+    fun `configuration error code overrides 503`() {
+        assertClassified(
+            api(503, "credential_encryption_not_configured"),
+            FailureKind.MISCONFIGURED,
+            FailureAction.OPEN_SETTINGS,
+            false,
+        )
+    }
+
+    @Test
+    fun `rejected credential overrides 502`() {
+        assertClassified(
+            api(502, "cloud_provider_credential_rejected"),
+            FailureKind.MISCONFIGURED,
+            FailureAction.OPEN_SETTINGS,
+            false,
+        )
+    }
+
+    @Test
+    fun `409 and 422 are misconfigured`() {
+        assertClassified(
+            api(409, "provider_credential_missing"),
+            FailureKind.MISCONFIGURED,
+            FailureAction.OPEN_SETTINGS,
+            false,
+        )
+        assertClassified(
+            api(422, "cloud_model_unsupported"),
+            FailureKind.MISCONFIGURED,
+            FailureAction.OPEN_SETTINGS,
+            false,
+        )
+    }
+
+    @Test
+    fun `504 is timeout`() {
+        assertClassified(api(504, "lm_studio_timeout"), FailureKind.TIMEOUT, FailureAction.RETRY, true)
+    }
+
+    @Test
+    fun `429 and 503 are provider not ready`() {
+        assertClassified(
+            api(429, "cloud_provider_rate_limited"),
+            FailureKind.PROVIDER_NOT_READY,
+            FailureAction.RETRY,
+            true,
+        )
+        assertClassified(
+            api(503, "lm_studio_not_ready"),
+            FailureKind.PROVIDER_NOT_READY,
+            FailureAction.RETRY,
+            true,
+        )
+    }
+
+    @Test
+    fun `status without error code is still classified`() {
+        assertClassified(api(503), FailureKind.PROVIDER_NOT_READY, FailureAction.RETRY, true)
+        assertClassified(api(502), FailureKind.REJECTED, FailureAction.RETRY, false)
+    }
+
+    @Test
+    fun `413 and 502 and local validation are rejected`() {
+        assertClassified(api(413, "batch_too_large"), FailureKind.REJECTED, FailureAction.RETRY, false)
+        assertClassified(api(502, "invalid_lm_studio_response"), FailureKind.REJECTED, FailureAction.RETRY, false)
+        assertClassified(api(null), FailureKind.REJECTED, FailureAction.RETRY, false)
+    }
+
+    @Test
+    fun `unknown exception is internal`() {
+        assertClassified(IllegalStateException("boom"), FailureKind.INTERNAL, FailureAction.RETRY, false)
+    }
+
+    @Test
+    fun `detail keeps original message`() {
+        val failure = classifyTranslationFailure(
+            api(503, "lm_studio_not_ready"),
+            TranslationProvider.LOCAL_SERVER,
+        )
+
+        assertEquals("原始訊息", failure.detail)
+    }
+
+    @Test
+    fun `blank message falls back to exception type`() {
+        assertEquals(
+            "操作失敗（NullPointerException）",
+            classifyTranslationFailure(NullPointerException(), TranslationProvider.LOCAL_SERVER).detail,
+        )
+        assertEquals(
+            "操作失敗（IllegalStateException）",
+            classifyTranslationFailure(IllegalStateException("   "), TranslationProvider.LOCAL_SERVER).detail,
+        )
+    }
+
+    @Test
+    fun `provider name appears in title`() {
+        assertTrue(classifyTranslationFailure(api(503), TranslationProvider.GEMINI).title.contains("Gemini"))
+        assertTrue(
+            classifyTranslationFailure(api(504), TranslationProvider.CHATGPT_WEB).title.contains("ChatGPT Web"),
+        )
+        assertTrue(
+            classifyTranslationFailure(api(503), TranslationProvider.LOCAL_SERVER).title.contains("本機翻譯伺服器"),
+        )
+    }
+
+    @Test
+    fun `title and hint are never blank`() {
+        val errors = listOf(
+            api(null, connection = true),
+            InvalidServerUrlException("x"),
+            api(401, "unauthorized"),
+            api(503, "credential_encryption_not_configured"),
+            api(502, "cloud_provider_credential_rejected"),
+            api(409, "provider_credential_missing"),
+            api(422, "cloud_model_unsupported"),
+            api(504, "lm_studio_timeout"),
+            api(429, "cloud_provider_rate_limited"),
+            api(503, "lm_studio_not_ready"),
+            api(503),
+            api(502),
+            api(413, "batch_too_large"),
+            api(502, "invalid_lm_studio_response"),
+            api(null),
+            IllegalStateException("boom"),
+        )
+        TranslationProvider.entries.forEach { provider ->
+            errors.forEach { error ->
+                val failure = classifyTranslationFailure(error, provider)
+                assertTrue(failure.title.isNotBlank() && failure.hint.isNotBlank())
+                assertTrue(failure.title.length <= 20)
+            }
+        }
+    }
+}

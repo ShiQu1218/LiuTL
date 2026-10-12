@@ -348,6 +348,53 @@ class TranslationApiClientTest {
     }
 
     @Test
+    fun `connection failure is flagged`() {
+        val error = describeConnectionFailure(
+            "http://192.168.0.26:8787/health".toHttpUrl(),
+            ConnectException("refused"),
+        )
+
+        assertTrue(error.isConnectionFailure)
+    }
+
+    @Test
+    fun `invalid base url throws InvalidServerUrlException`() = runTest {
+        val error = runCatching {
+            TranslationApiClient(OkHttpClient()).fetchHealth("not a url")
+        }.exceptionOrNull()
+
+        assertTrue(error is InvalidServerUrlException)
+    }
+
+    @Test
+    fun `503 hint names the selected provider`() = runTest {
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(503)
+                .setBody("""{"error":{"code":"cloud_provider_unavailable","message":"x"}}"""),
+        )
+
+        val error = runCatching {
+            TranslationApiClient(OkHttpClient()).translate(
+                baseUrl = server.url("/").toString(),
+                apiToken = "gateway-token",
+                payload = TranslationRequest(
+                    chapterKey = "chapter",
+                    sourceLanguage = "auto",
+                    targetLanguage = "zh-Hant-TW",
+                    items = listOf(TranslationRequestItem("p1", "source")),
+                    model = "gemini-3.7-flash",
+                    provider = TranslationProvider.GEMINI.wireName,
+                ),
+            )
+        }.exceptionOrNull()
+
+        assertTrue(error is TranslationApiException)
+        assertTrue(error?.message.orEmpty().contains("Gemini目前未就緒"))
+        assertFalse(error?.message.orEmpty().contains("本地 LLM"))
+    }
+
+    @Test
     fun `reads response body off the caller dispatcher`() = runTest {
         val body = ThreadRecordingResponseBody(
             """{"model":"qwen3.5-9b","cacheNamespace":"sha256:${"a".repeat(64)}"}""",

@@ -119,7 +119,10 @@ class TranslationApiException(
     cause: Throwable? = null,
     val httpStatusCode: Int? = null,
     val apiErrorCode: String? = null,
+    val isConnectionFailure: Boolean = false,
 ) : Exception(message, cause)
+
+class InvalidServerUrlException(message: String) : IllegalArgumentException(message)
 
 class TranslationApiClient(
     private val client: OkHttpClient,
@@ -310,7 +313,7 @@ class TranslationApiClient(
                 val statusHint = when (response.code) {
                     401 -> "Token 驗證失敗"
                     413 -> "翻譯批次超過伺服器限制"
-                    503 -> "本地 LLM 目前未就緒"
+                    503 -> "${providerDisplayName(payload.provider)}目前未就緒"
                     504 -> translationTimeoutStatusHint(payload.provider)
                     else -> "翻譯請求失敗"
                 }
@@ -438,9 +441,12 @@ private fun translationTimeoutStatusHint(provider: String): String = when (provi
     else -> "本機翻譯伺服器逾時"
 }
 
+private fun providerDisplayName(wireName: String): String =
+    TranslationProvider.entries.firstOrNull { it.wireName == wireName }?.displayName ?: "翻譯服務"
+
 private fun resolveEndpoint(baseUrl: String, relativePath: String): HttpUrl {
     val parsed = baseUrl.trim().toHttpUrlOrNull()
-        ?: throw IllegalArgumentException(
+        ?: throw InvalidServerUrlException(
             if (baseUrl.isBlank()) {
                 "尚未設定翻譯伺服器 URL；請輸入翻譯主機的 Tailscale Serve HTTPS 位址"
             } else {
@@ -448,7 +454,7 @@ private fun resolveEndpoint(baseUrl: String, relativePath: String): HttpUrl {
             },
         )
     return parsed.resolve(relativePath)
-        ?: throw IllegalArgumentException("翻譯伺服器網址無法組成 API 路徑")
+        ?: throw InvalidServerUrlException("翻譯伺服器網址無法組成 API 路徑")
 }
 
 private suspend fun Call.awaitForServer(endpoint: HttpUrl): Response = try {
@@ -481,6 +487,7 @@ internal fun describeConnectionFailure(
             "且翻譯主機的 Tailscale Serve 正在將 HTTPS 轉送至 loopback API；" +
             "目標連線埠為 TCP ${endpoint.port}。",
         error,
+        isConnectionFailure = true,
     )
 }
 
