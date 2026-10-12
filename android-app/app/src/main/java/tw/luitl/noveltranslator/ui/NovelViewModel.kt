@@ -1112,7 +1112,8 @@ class NovelViewModel(
         if (request.pageEpoch != pageEpoch) return
         if (snapshot == null || snapshot.paragraphs.isEmpty()) {
             if (request.mode == WorkMode.TRANSLATE_VIEWPORT) {
-                _uiState.update { it.copy(isTranslating = false) }
+                retryTracker.reset()
+                _uiState.update { it.copy(isTranslating = false, retryNotice = null) }
                 showNotice("目前頁面找不到可翻譯的文字段落")
             }
             return
@@ -1143,7 +1144,6 @@ class NovelViewModel(
                         _uiState.update {
                             it.copy(
                                 statusMessage = "已從本機快取套用 ${result.restoredCount} 段譯文",
-                                failure = null,
                             )
                         }
                     } else if (request.pageEpoch == pageEpoch && result.deferredRenderCount > 0) {
@@ -1219,14 +1219,12 @@ class NovelViewModel(
         } catch (error: CancellationException) {
             throw error
         } catch (error: Throwable) {
-            if (request.pageEpoch == pageEpoch) {
+            if (request.pageEpoch == pageEpoch && request.mode == WorkMode.RESTORE_CACHE) {
+                showNotice(error)
+            } else if (request.pageEpoch == pageEpoch) {
                 Log.e(LOG_TAG, "翻譯劉覽器操作失敗", error)
                 val failure = classifyTranslationFailure(error, settings.translationProvider)
-                val delayMillis = if (request.mode == WorkMode.TRANSLATE_VIEWPORT) {
-                    retryTracker.nextDelayMillis(failure)
-                } else {
-                    null
-                }
+                val delayMillis = retryTracker.nextDelayMillis(failure)
                 if (delayMillis != null) {
                     retryScheduled = true
                     scheduleRetry(request, failure, delayMillis)
@@ -1237,11 +1235,7 @@ class NovelViewModel(
                             failure = failure,
                             retryNotice = null,
                             isTranslating = false,
-                            translationEnabled = if (request.mode == WorkMode.TRANSLATE_VIEWPORT) {
-                                false
-                            } else {
-                                it.translationEnabled
-                            },
+                            translationEnabled = false,
                         )
                     }
                 }
@@ -1479,7 +1473,7 @@ class NovelViewModel(
         retryJob = null
         retryPending = false
         retryTracker.reset()
-        _uiState.update { it.copy(retryNotice = null) }
+        _uiState.update { it.copy(retryNotice = null, isTranslating = false) }
     }
 
     private fun launchBrowserMutation(block: suspend () -> BrowserSession) {
