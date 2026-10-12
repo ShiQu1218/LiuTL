@@ -140,8 +140,6 @@ import androidx.compose.ui.unit.dp
 import tw.luitl.noveltranslator.ui.CompactAddressPill
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.core.content.ContextCompat
 import tw.luitl.noveltranslator.browser.BrowsingMode
@@ -176,7 +174,8 @@ import tw.luitl.noveltranslator.web.WebViewCallbacks
 import tw.luitl.noveltranslator.web.WebContentClipboard
 import tw.luitl.noveltranslator.web.WebContextMenuTarget
 import tw.luitl.noveltranslator.web.WebDownloadRequest
-import tw.luitl.noveltranslator.web.captureTabThumbnail
+import tw.luitl.noveltranslator.web.isBlankBitmap
+import tw.luitl.noveltranslator.web.requestTabThumbnail
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -334,15 +333,24 @@ private fun BrowserScreen(
         }
     }
 
-    fun captureActiveThumbnail() {
-        val view = activeBrowser ?: return
-        if (state.currentUrl.isBlank()) return
+    fun captureActiveThumbnail(onDone: () -> Unit = {}) {
+        val view = activeBrowser
+        if (view == null || state.currentUrl.isBlank()) {
+            onDone()
+            return
+        }
         val tabId = state.activeTabId
-        val bitmap = captureTabThumbnail(view) ?: return
-        rememberThumbnail(tabId, bitmap.asImageBitmap())
-        // Private-browsing pages stay in memory only.
-        if (state.browsingMode == BrowsingMode.OPEN) {
-            coroutineScope.launch { thumbnailStore.save(tabId, bitmap) }
+        val isOpenMode = state.browsingMode == BrowsingMode.OPEN
+        requestTabThumbnail(view) { bitmap ->
+            // A failed copy never replaces an existing thumbnail.
+            if (bitmap != null) {
+                rememberThumbnail(tabId, bitmap.asImageBitmap())
+                // Private-browsing pages stay in memory only.
+                if (isOpenMode) {
+                    coroutineScope.launch { thumbnailStore.save(tabId, bitmap) }
+                }
+            }
+            onDone()
         }
     }
 
@@ -355,8 +363,12 @@ private fun BrowserScreen(
 
     fun openTabs() {
         focusManager.clearFocus()
-        captureActiveThumbnail()
-        showTabs = true
+        // The overview covers the page, so the screen copy has to happen first.
+        captureActiveThumbnail(onDone = { showTabs = true })
+        coroutineScope.launch {
+            delay(180)
+            showTabs = true
+        }
     }
 
     fun updateBrowserChrome(scrollY: Int, oldScrollY: Int) {
@@ -380,10 +392,6 @@ private fun BrowserScreen(
         chromeScrollTracker.reset()
     }
 
-    LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) {
-        captureActiveThumbnail()
-    }
-
     LaunchedEffect(state.activeTabId, state.currentUrl, state.isPageLoading) {
         if (!state.isPageLoading && state.currentUrl.isNotBlank()) {
             delay(700)
@@ -395,7 +403,12 @@ private fun BrowserScreen(
         if (!showTabs || state.browsingMode != BrowsingMode.OPEN) return@LaunchedEffect
         for (tab in state.tabs) {
             if (tab.url.isBlank() || tab.id in tabThumbnails) continue
-            thumbnailStore.load(tab.id)?.let { rememberThumbnail(tab.id, it.asImageBitmap()) }
+            val bitmap = thumbnailStore.load(tab.id) ?: continue
+            if (isBlankBitmap(bitmap)) {
+                thumbnailStore.delete(tab.id)
+            } else {
+                rememberThumbnail(tab.id, bitmap.asImageBitmap())
+            }
         }
     }
 

@@ -1,6 +1,7 @@
 package tw.luitl.noveltranslator.web
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -46,5 +47,29 @@ class TabThumbnailsTest {
     fun `file name is null for blank ids`() {
         assertNull(tabThumbnailFileName(""))
         assertNull(tabThumbnailFileName("   "))
+    }
+
+    @Test
+    fun `source size uses the full width and the card aspect`() {
+        assertEquals(1080 to 1636, tabThumbnailSourceSize(1080, 2200))
+    }
+
+    @Test
+    fun `source size is capped by the view height`() {
+        assertEquals(1080 to 600, tabThumbnailSourceSize(1080, 600))
+    }
+
+    @Test
+    fun `source size is null for an unlaid-out view`() {
+        assertNull(tabThumbnailSourceSize(0, 100))
+        assertNull(tabThumbnailSourceSize(100, 0))
+    }
+
+    @Test
+    fun `uniform colour detection`() {
+        assertTrue(isUniformColor(intArrayOf()))
+        assertTrue(isUniformColor(intArrayOf(5, 5, 5)))
+        assertFalse(isUniformColor(intArrayOf(5, 5, 6)))
+        assertTrue(isUniformColor(intArrayOf(7)))
     }
 }
