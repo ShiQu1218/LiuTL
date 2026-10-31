@@ -26,6 +26,7 @@ import tw.luitl.noveltranslator.browser.PrivateBrowserSession
 import tw.luitl.noveltranslator.browser.PrivateBrowserSessionController
 import tw.luitl.noveltranslator.browser.PersistentWebViewStateStore
 import tw.luitl.noveltranslator.browser.defaultBrowserSession
+import tw.luitl.noveltranslator.network.TranslationApiException
 import tw.luitl.noveltranslator.settings.AppSettings
 import tw.luitl.noveltranslator.settings.DEFAULT_SERVER_BASE_URL
 import tw.luitl.noveltranslator.settings.SettingsRepository
@@ -127,6 +128,7 @@ data class NovelUiState(
     val translationSettingsError: String? = null,
     val isTranslationSettingsSaving: Boolean = false,
     val translationSettingsSaveId: Long = 0,
+    val translationSettingsRequestId: Long = 0,
     val displayMode: TranslationDisplayMode = TranslationDisplayMode.BILINGUAL,
     val tabs: List<BrowserTabUi> = emptyList(),
     val activeTabId: String = "",
@@ -394,6 +396,10 @@ class NovelViewModel(
                 translationSettingsError = null,
             )
         }
+    }
+
+    fun onTranslationSettingsRequestHandled() {
+        _uiState.update { it.copy(translationSettingsRequestId = 0) }
     }
 
     fun onTranslationSettingsOpened() {
@@ -1326,6 +1332,11 @@ class NovelViewModel(
         } catch (error: CancellationException) {
             throw error
         } catch (error: Throwable) {
+            if (request.pageEpoch == pageEpoch && error is TranslationApiException &&
+                error.apiErrorCode == "local_model_missing" && request.mode == WorkMode.TRANSLATE_VIEWPORT
+            ) {
+                _uiState.update { it.copy(translationSettingsRequestId = it.translationSettingsRequestId + 1) }
+            }
             if (request.pageEpoch == pageEpoch && request.mode == WorkMode.RESTORE_CACHE) {
                 showNotice(error)
             } else if (request.pageEpoch == pageEpoch) {
@@ -1348,6 +1359,7 @@ class NovelViewModel(
                 }
             }
         } finally {
+            translationEngine.takeLocalNotice()?.let(::showNotice)
             if (!retryScheduled &&
                 !chainedAhead &&
                 request.pageEpoch == pageEpoch &&

@@ -45,6 +45,12 @@ fun classifyTranslationFailure(
     error: Throwable,
     provider: TranslationProvider,
 ): TranslationFailure {
+    if (error is TranslationApiException && error.apiErrorCode == "local_model_missing") {
+        return TranslationFailure(
+            FailureKind.MISCONFIGURED, "請先下載本地模型",
+            "請在翻譯設定中下載並選擇本地模型。", error.message.orEmpty(), FailureAction.OPEN_SETTINGS,
+        )
+    }
     val kind = failureKindOf(error)
     val name = provider.displayName
     val title: String

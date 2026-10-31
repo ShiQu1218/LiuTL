@@ -56,6 +56,15 @@ class SettingsRepositoryTest {
     }
 
     @Test
+    fun `on device accepts unused blank or invalid server URL without token`() {
+        val repository = SettingsRepository(MemorySettingsStore())
+        listOf("", "http://remote.example/").forEach { url ->
+            val settings = AppSettings(serverBaseUrl = url, apiToken = "", translationProvider = TranslationProvider.ON_DEVICE)
+            assertEquals(url, repository.normalize(settings).serverBaseUrl)
+        }
+    }
+
+    @Test
     fun `fresh settings use on device without gateway credentials`() = runTest {
         val repository = SettingsRepository(MemorySettingsStore())
         val settings = repository.settings.first()

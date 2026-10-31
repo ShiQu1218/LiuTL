@@ -14,6 +14,7 @@ import tw.luitl.noveltranslator.network.TranslationResponseItem
 interface LocalTranslator {
     suspend fun translate(request: TranslationRequest): TranslationResponse
     suspend fun cacheNamespace(): String
+    fun takeNotice(): String? = null
 }
 
 data class ActiveLocalModel(val path: String, val sha256: String, val useGpu: Boolean)
@@ -31,6 +32,8 @@ class LlamaLocalTranslator(
     @Volatile
     var gpuFallbackNotice: String? = null
         private set
+
+    override fun takeNotice(): String? = gpuFallbackNotice.also { gpuFallbackNotice = null }
 
     private suspend fun requireModel(): ActiveLocalModel = activeModel()
         ?: throw TranslationApiException("請先下載本地模型", apiErrorCode = "local_model_missing")

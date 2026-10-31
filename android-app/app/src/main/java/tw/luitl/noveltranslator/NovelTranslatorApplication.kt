@@ -1,7 +1,12 @@
 package tw.luitl.noveltranslator
 
 import android.app.Application
+import android.content.ComponentCallbacks2
 import androidx.room.Room
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 import tw.luitl.noveltranslator.browser.BrowserRepository
 import tw.luitl.noveltranslator.browser.PersistentWebViewStateStore
@@ -9,6 +14,7 @@ import tw.luitl.noveltranslator.browser.TabThumbnailStore
 import tw.luitl.noveltranslator.cache.AppDatabase
 import tw.luitl.noveltranslator.cache.RoomTranslationCache
 import tw.luitl.noveltranslator.network.TranslationApiClient
+import tw.luitl.noveltranslator.local.LlamaSession
 import tw.luitl.noveltranslator.local.LlamaLocalTranslator
 import tw.luitl.noveltranslator.local.ModelRepository
 import tw.luitl.noveltranslator.settings.SettingsRepository
@@ -18,6 +24,16 @@ import java.io.File
 import java.util.concurrent.TimeUnit
 
 class NovelTranslatorApplication : Application() {
+    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+    @Suppress("DEPRECATION")
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) {
+            appScope.launch { LlamaSession.instance.unload() }
+        }
+    }
+
     override fun onCreate() {
         super.onCreate()
         PrivateBrowsingProfile.clearStaleProfiles()

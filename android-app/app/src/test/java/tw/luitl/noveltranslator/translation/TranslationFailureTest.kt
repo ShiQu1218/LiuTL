@@ -7,6 +7,17 @@ import tw.luitl.noveltranslator.network.InvalidServerUrlException
 import tw.luitl.noveltranslator.network.TranslationApiException
 
 class TranslationFailureTest {
+    @Test
+    fun `missing local model directs user to settings`() {
+        val failure = classifyTranslationFailure(
+            TranslationApiException("Missing model", apiErrorCode = "local_model_missing"),
+            TranslationProvider.ON_DEVICE,
+        )
+        assertEquals("請先下載本地模型", failure.title)
+        assertEquals(FailureAction.OPEN_SETTINGS, failure.action)
+        assertEquals(FailureKind.MISCONFIGURED, failure.kind)
+    }
+
     private fun api(status: Int?, code: String? = null, connection: Boolean = false) =
         TranslationApiException(
             "原始訊息",

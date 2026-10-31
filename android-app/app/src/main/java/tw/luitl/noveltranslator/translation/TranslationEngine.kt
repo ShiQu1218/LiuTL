@@ -28,6 +28,8 @@ class TranslationEngine(
     private val clock: () -> Long = System::currentTimeMillis,
     private val localTranslator: LocalTranslator = LlamaLocalTranslator(activeModel = { null }),
 ) {
+    fun takeLocalNotice(): String? = localTranslator.takeNotice()
+
     private val confirmedNamespaces = mutableMapOf<String, ConfirmedNamespace>()
     private val ephemeralTranslations = linkedMapOf<String, MutableMap<String, String>>()
     private val recentPersistentTranslations =

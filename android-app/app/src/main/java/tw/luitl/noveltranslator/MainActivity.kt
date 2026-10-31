@@ -153,6 +153,8 @@ import tw.luitl.noveltranslator.ui.BrowserMenuAction
 import tw.luitl.noveltranslator.ui.BrowserMenuEntry
 import tw.luitl.noveltranslator.ui.BrowserTabUi
 import tw.luitl.noveltranslator.ui.FailureCard
+import tw.luitl.noveltranslator.ui.LocalModelSettingsSection
+import tw.luitl.noveltranslator.ui.LocalModelViewModel
 import tw.luitl.noveltranslator.ui.Motion
 import tw.luitl.noveltranslator.ui.NovelTranslatorTheme
 import tw.luitl.noveltranslator.ui.NovelUiState
@@ -185,6 +187,9 @@ class MainActivity : ComponentActivity() {
     private val viewModel by viewModels<NovelViewModel> {
         NovelViewModel.factory(application as NovelTranslatorApplication)
     }
+    private val localModelViewModel by viewModels<LocalModelViewModel> {
+        LocalModelViewModel.factory(application as NovelTranslatorApplication)
+    }
     private var activeBrowserBinding: BrowserBinding? = null
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -192,6 +197,7 @@ class MainActivity : ComponentActivity() {
             NovelTranslatorTheme {
                 BrowserScreen(
                     viewModel = viewModel,
+                    localModelViewModel = localModelViewModel,
                     onActiveBrowserChanged = { binding -> activeBrowserBinding = binding },
                 )
             }
@@ -239,6 +245,7 @@ private const val MAX_TAB_THUMBNAILS_IN_MEMORY = 24
 @Composable
 private fun BrowserScreen(
     viewModel: NovelViewModel,
+    localModelViewModel: LocalModelViewModel,
     onActiveBrowserChanged: (BrowserBinding?) -> Unit,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -443,6 +450,13 @@ private fun BrowserScreen(
             }
     }
 
+    LaunchedEffect(state.translationSettingsRequestId) {
+        if (state.translationSettingsRequestId > 0) {
+            openTranslationSettings()
+            viewModel.onTranslationSettingsRequestHandled()
+        }
+    }
+
     LaunchedEffect(state.translationSettingsSaveId) {
         if (showTranslationSettings && state.translationSettingsSaveId > 0) {
             showTranslationSettings = false
@@ -605,6 +619,7 @@ private fun BrowserScreen(
     if (showTranslationSettings) {
         TranslationSettingsSheet(
             state = state,
+            localModelViewModel = localModelViewModel,
             onDismiss = ::dismissTranslationSettings,
             onProviderChanged = viewModel::onTranslationProviderChanged,
             onModelChanged = viewModel::onModelNameChanged,
@@ -2484,6 +2499,7 @@ private fun CookiePreferenceRow(
 @Composable
 private fun TranslationSettingsSheet(
     state: NovelUiState,
+    localModelViewModel: LocalModelViewModel,
     onDismiss: () -> Unit,
     onProviderChanged: (TranslationProvider) -> Unit,
     onModelChanged: (String) -> Unit,
@@ -2563,17 +2579,22 @@ private fun TranslationSettingsSheet(
                     )
                 }
             }
+            if (state.translationProvider == TranslationProvider.ON_DEVICE) {
+                item { LocalModelSettingsSection(localModelViewModel) }
+            }
             item {
-                TranslationModelSetting(
-                    provider = state.translationProvider,
-                    value = state.modelName,
-                    availableModels = state.availableModels,
-                    savedModelNames = state.savedModelNames[state.translationProvider].orEmpty(),
-                    loading = state.isModelListLoading,
-                    onSelected = onModelChanged,
-                    onManualModelChanged = onManualModelChanged,
-                    onRemoveSavedModel = onRemoveSavedModel,
-                )
+                if (state.translationProvider != TranslationProvider.ON_DEVICE) {
+                    TranslationModelSetting(
+                        provider = state.translationProvider,
+                        value = state.modelName,
+                        availableModels = state.availableModels,
+                        savedModelNames = state.savedModelNames[state.translationProvider].orEmpty(),
+                        loading = state.isModelListLoading,
+                        onSelected = onModelChanged,
+                        onManualModelChanged = onManualModelChanged,
+                        onRemoveSavedModel = onRemoveSavedModel,
+                    )
+                }
                 state.translationSettingsError?.let { error ->
                     Text(
                         text = error,
@@ -2642,59 +2663,61 @@ private fun TranslationSettingsSheet(
                 }
             }
             item { HorizontalDivider() }
-            item {
-                TextButton(onClick = { connectionExpanded = !connectionExpanded }) {
-                    val label = "伺服器連線與快取"
-                    Text(if (connectionExpanded) "收合$label" else label)
-                }
-            }
-            if (connectionExpanded) {
+            if (state.translationProvider != TranslationProvider.ON_DEVICE) {
                 item {
-                    OutlinedTextField(
-                        value = state.serverBaseUrl,
-                        onValueChange = onServerUrlChanged,
-                        modifier = Modifier.fillMaxWidth(),
-                        label = { Text("翻譯伺服器 URL") },
-                        placeholder = { Text("https://luis.tail640157.ts.net/") },
-                        supportingText = {
-                            Text(
-                                when {
-                                    state.translationProvider == TranslationProvider.CHATGPT_WEB ->
-                                        "ChatGPT Web 會由翻譯伺服器連到同機的本機 Browser Bridge。"
-                                    state.translationProvider.usesCloudProvider ->
-                                        "雲端 API 會由這台伺服器代理；連線經 Tailscale Serve HTTPS。"
-                                    else ->
-                                        "手機與翻譯主機需加入同一個 tailnet，並使用 MagicDNS HTTPS 位址。"
-                                },
-                            )
-                        },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-                    )
+                    TextButton(onClick = { connectionExpanded = !connectionExpanded }) {
+                        val label = "伺服器連線與快取"
+                        Text(if (connectionExpanded) "收合$label" else label)
+                    }
                 }
-                item {
-                    OutlinedTextField(
-                        value = state.apiToken,
-                        onValueChange = onTokenChanged,
-                        modifier = Modifier.fillMaxWidth(),
-                        label = { Text("翻譯伺服器 Token") },
-                        supportingText = {
-                            if (state.translationProvider.usesGatewayProvider) {
-                                Text("遠端 Provider 必填；此 Token 與 Provider 登入或 API 金鑰分開。")
-                            }
-                        },
-                        singleLine = true,
-                        visualTransformation = PasswordVisualTransformation(),
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                    )
-                }
-                item {
-                    OutlinedButton(
-                        onClick = onRequestClearCache,
-                        enabled = !state.isClearingCache,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text(if (state.isClearingCache) "正在清除快取…" else "清除翻譯快取")
+                if (connectionExpanded) {
+                    item {
+                        OutlinedTextField(
+                            value = state.serverBaseUrl,
+                            onValueChange = onServerUrlChanged,
+                            modifier = Modifier.fillMaxWidth(),
+                            label = { Text("翻譯伺服器 URL") },
+                            placeholder = { Text("https://luis.tail640157.ts.net/") },
+                            supportingText = {
+                                Text(
+                                    when {
+                                        state.translationProvider == TranslationProvider.CHATGPT_WEB ->
+                                            "ChatGPT Web 會由翻譯伺服器連到同機的本機 Browser Bridge。"
+                                        state.translationProvider.usesCloudProvider ->
+                                            "雲端 API 會由這台伺服器代理；連線經 Tailscale Serve HTTPS。"
+                                        else ->
+                                            "手機與翻譯主機需加入同一個 tailnet，並使用 MagicDNS HTTPS 位址。"
+                                    },
+                                )
+                            },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                        )
+                    }
+                    item {
+                        OutlinedTextField(
+                            value = state.apiToken,
+                            onValueChange = onTokenChanged,
+                            modifier = Modifier.fillMaxWidth(),
+                            label = { Text("翻譯伺服器 Token") },
+                            supportingText = {
+                                if (state.translationProvider.usesGatewayProvider) {
+                                    Text("遠端 Provider 必填；此 Token 與 Provider 登入或 API 金鑰分開。")
+                                }
+                            },
+                            singleLine = true,
+                            visualTransformation = PasswordVisualTransformation(),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                        )
+                    }
+                    item {
+                        OutlinedButton(
+                            onClick = onRequestClearCache,
+                            enabled = !state.isClearingCache,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(if (state.isClearingCache) "正在清除快取…" else "清除翻譯快取")
+                        }
                     }
                 }
             }

@@ -322,7 +322,11 @@ private fun validateSettings(settings: AppSettings): AppSettings {
     ) { "所選模型不適用於目前的翻譯服務" }
     require(sourceLanguage.isNotEmpty()) { "請選擇來源語言" }
     require(targetLanguage.isNotEmpty()) { "請選擇目標語言" }
-    val serverBaseUrl = normalizeBaseUrl(settings.serverBaseUrl)
+    val serverBaseUrl = if (settings.translationProvider == TranslationProvider.ON_DEVICE) {
+        settings.serverBaseUrl
+    } else {
+        normalizeBaseUrl(settings.serverBaseUrl)
+    }
     val apiToken = settings.apiToken.trim()
     require(!settings.translationProvider.usesGatewayProvider || apiToken.isNotEmpty()) {
         "使用遠端翻譯 Provider 前，請輸入翻譯伺服器 Token"

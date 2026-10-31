@@ -1,0 +1,114 @@
+package tw.luitl.noveltranslator.ui
+
+import android.text.format.Formatter
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
+import java.util.Locale
+
+@Composable
+fun LocalModelSettingsSection(viewModel: LocalModelViewModel) {
+    val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val context = LocalContext.current
+    LaunchedEffect(viewModel, lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { viewModel.observeVisible() }
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text("本地模型", style = MaterialTheme.typography.titleMedium)
+        OutlinedTextField(
+            value = state.repo,
+            onValueChange = viewModel::onRepoChanged,
+            label = { Text("Hugging Face repo") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Button(onClick = viewModel::listFiles, enabled = !state.busy) {
+            Text(if (state.busy) "處理中…" else "列出檔案")
+        }
+        state.files.forEach { file ->
+            Column {
+                Text(file.path)
+                Text(Formatter.formatFileSize(context, file.size))
+                if (file.path == "LFM3-1.7B-Uncensored-AD-Q4_K_M.gguf") Text("建議")
+                val installed = state.settings.installed.any { it.model.repo == file.repo && it.model.path == file.path }
+                val pending = state.settings.pending.any { it.model.repo == file.repo && it.model.path == file.path }
+                TextButton(onClick = { viewModel.download(file) }, enabled = !installed && !pending && !state.busy) {
+                    Text(if (installed) "已安裝" else if (pending) "下載中" else "下載")
+                }
+            }
+        }
+        state.settings.pending.forEach { pending ->
+            Column {
+                Text(pending.model.path)
+                val progress = state.progress.firstOrNull { it.downloadId == pending.downloadId }
+                val error = pending.error ?: progress?.error
+                if (error != null) {
+                    Text(error, color = MaterialTheme.colorScheme.error)
+                } else if (progress != null && progress.totalBytes > 0) {
+                    LinearProgressIndicator(
+                        progress = { (progress.downloadedBytes.toFloat() / progress.totalBytes).coerceIn(0f, 1f) },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Text("${Formatter.formatFileSize(context, progress.downloadedBytes)} / ${Formatter.formatFileSize(context, progress.totalBytes)}")
+                } else {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                }
+                TextButton(onClick = { viewModel.cancelDownload(pending.downloadId) }, enabled = !state.busy) {
+                    Text(if (error == null) "取消下載" else "移除下載紀錄")
+                }
+            }
+        }
+        Text("已安裝模型", style = MaterialTheme.typography.titleSmall)
+        state.settings.installed.forEach { model ->
+            Column {
+                Text(model.model.path)
+                Text(model.model.repo, style = MaterialTheme.typography.bodySmall)
+                val active = model.path == state.settings.activePath
+                Row {
+                    TextButton(onClick = { viewModel.activate(model) }, enabled = !active && !state.busy) {
+                        Text(if (active) "使用中" else "使用")
+                    }
+                    TextButton(onClick = { viewModel.requestDelete(model) }, enabled = !state.busy) { Text("刪除") }
+                }
+            }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("GPU 加速（實驗）", modifier = Modifier.weight(1f))
+            Switch(checked = state.settings.useGpu, onCheckedChange = viewModel::setUseGpu, enabled = !state.busy)
+        }
+        state.stats?.let { stats ->
+            Text(String.format(Locale.TAIWAN, "讀取 %.1f tok/s・生成 %.1f tok/s", stats.promptTokensPerSec, stats.genTokensPerSec))
+        }
+        state.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+    }
+    state.deleteConfirmation?.let { model ->
+        AlertDialog(
+            onDismissRequest = { viewModel.requestDelete(null) },
+            title = { Text("刪除本地模型？") },
+            text = { Text("將刪除 ${model.model.path}，之後需重新下載才能使用。") },
+            confirmButton = { TextButton(onClick = viewModel::confirmDelete) { Text("刪除") } },
+            dismissButton = { TextButton(onClick = { viewModel.requestDelete(null) }) { Text("取消") } },
+        )
+    }
+}

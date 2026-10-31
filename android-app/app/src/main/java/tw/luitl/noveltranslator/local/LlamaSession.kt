@@ -2,6 +2,8 @@ package tw.luitl.noveltranslator.local
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -23,9 +25,9 @@ class LlamaSession internal constructor(private val native: LlamaNativeApi) {
     private var model: Model? = null
     private var activeGeneration: Any? = null
 
-    @Volatile
-    var lastStats: LlamaStats? = null
-        private set
+    private val _stats = MutableStateFlow<LlamaStats?>(null)
+    val stats = _stats.asStateFlow()
+    val lastStats: LlamaStats? get() = stats.value
 
     suspend fun load(
         path: String,
@@ -63,7 +65,7 @@ class LlamaSession internal constructor(private val native: LlamaNativeApi) {
         mutex.withLock {
             check(handle != 0L) { "No model is loaded" }
             coroutineContext.ensureActive()
-            lastStats = null
+            _stats.value = null
             val generation = Any()
             synchronized(stateLock) {
                 // Reset before registering cancellation so a cancellation before JNI entry is preserved.
@@ -80,7 +82,7 @@ class LlamaSession internal constructor(private val native: LlamaNativeApi) {
                     try {
                         val result = native.nativeGenerate(handle, systemPrompt, userMessage, grammar, maxTokens)
                         val stats = native.nativeLastStats(handle)
-                        lastStats = LlamaStats(stats[0].toInt(), stats[1], stats[2].toInt(), stats[3])
+                        _stats.value = LlamaStats(stats[0].toInt(), stats[1], stats[2].toInt(), stats[3])
                         continuation.resume(result)
                     } catch (error: Exception) {
                         continuation.resumeWithException(error)
@@ -107,7 +109,7 @@ class LlamaSession internal constructor(private val native: LlamaNativeApi) {
         if (handle != 0L) native.nativeFree(handle)
         handle = 0L
         model = null
-        lastStats = null
+        _stats.value = null
     }
 
     private data class Model(val path: String, val useGpu: Boolean, val nCtx: Int, val nThreads: Int)
