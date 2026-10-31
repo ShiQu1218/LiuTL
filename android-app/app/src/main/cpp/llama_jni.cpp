@@ -181,8 +181,8 @@ Java_tw_luitl_noveltranslator_local_LlamaNative_nativeGenerate(
                 offset = state.checkpoint_tokens.size();
             }
             const size_t reused = offset;
-            const bool capture = prefix > 0 &&
-                (state.checkpoint_bytes.empty() || prefix > state.checkpoint_tokens.size());
+            // Replace an unusable (too long) checkpoint too, or reuse would stop after the user message changes.
+            const bool capture = prefix > reused;
             const auto prompt_start = std::chrono::steady_clock::now();
             while (offset < prompt.size()) {
                 const size_t end = capture && offset < prefix ? prefix : prompt.size();
