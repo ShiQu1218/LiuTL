@@ -5,6 +5,7 @@
 #include "common.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -30,7 +31,8 @@ struct Session {
     std::vector<llama_token> prev_prompt;
     std::vector<llama_token> checkpoint_tokens;
     std::vector<uint8_t> checkpoint_bytes;
-    double stats[4] = {};
+    // Read by nativeLastStats from another thread while generation runs.
+    std::array<std::atomic<double>, 4> stats{};
 };
 
 Session & session(jlong handle) {
@@ -167,7 +169,7 @@ Java_tw_luitl_noveltranslator_local_LlamaNative_nativeGenerate(
         auto & state = session(handle);
         try {
             check_cancelled(state);
-            std::fill(std::begin(state.stats), std::end(state.stats), 0.0);
+            for (auto & value : state.stats) value.store(0.0);
             if (max_tokens <= 0) throw std::runtime_error("Maximum token count must be positive");
             const auto formatted = format_prompt(state, utf8(env, system), utf8(env, user));
             const auto vocab = llama_model_get_vocab(state.model.get());
@@ -217,10 +219,10 @@ Java_tw_luitl_noveltranslator_local_LlamaNative_nativeGenerate(
                 }
             }
             state.prev_prompt = prompt;
-            state.stats[0] = prompt.size() - reused;
-            state.stats[1] = state.stats[0] / seconds_since(prompt_start);
+            state.stats[0].store(static_cast<double>(prompt.size() - reused));
+            state.stats[1].store(state.stats[0].load() / seconds_since(prompt_start));
             __android_log_print(ANDROID_LOG_INFO, "llama_jni", "prompt: %zu tokens (%zu reused), %.1f tok/s",
-                                prompt.size() - reused, reused, state.stats[1]);
+                                prompt.size() - reused, reused, state.stats[1].load());
             const auto generation_start = std::chrono::steady_clock::now();
             std::string output;
             double sample_seconds = 0;
@@ -234,17 +236,19 @@ Java_tw_luitl_noveltranslator_local_LlamaNative_nativeGenerate(
                 llama_sampler_accept(sampler.get(), token);
                 output += common_token_to_piece(vocab, token, false);
                 decode(state, &token, 1);
-                ++state.stats[2];
-                if (static_cast<int>(state.stats[2]) % 16 == 0) {
+                const int generated = static_cast<int>(state.stats[2].load()) + 1;
+                state.stats[2].store(generated);
+                state.stats[3].store(generated / seconds_since(generation_start));
+                if (generated % 16 == 0) {
                     __android_log_print(ANDROID_LOG_INFO, "llama_jni", "generated %d tokens, %.1f tok/s, sampling %.0f%%",
-                                        static_cast<int>(state.stats[2]), state.stats[2] / seconds_since(generation_start),
+                                        generated, state.stats[3].load(),
                                         100.0 * sample_seconds / seconds_since(generation_start));
                 }
             }
             check_cancelled(state);
-            state.stats[3] = state.stats[2] / seconds_since(generation_start);
+            state.stats[3].store(state.stats[2].load() / seconds_since(generation_start));
             __android_log_print(ANDROID_LOG_INFO, "llama_jni", "done: %d tokens, %.1f tok/s",
-                                static_cast<int>(state.stats[2]), state.stats[3]);
+                                static_cast<int>(state.stats[2].load()), state.stats[3].load());
             return java_string(env, output);
         } catch (...) {
             llama_memory_clear(llama_get_memory(state.context.get()), true);
@@ -272,7 +276,9 @@ Java_tw_luitl_noveltranslator_local_LlamaNative_nativeLastStats(JNIEnv * env, jo
     try {
         auto & state = session(handle);
         auto result = env->NewDoubleArray(4);
-        if (result) env->SetDoubleArrayRegion(result, 0, 4, state.stats);
+        double values[4];
+        for (int i = 0; i < 4; ++i) values[i] = state.stats[i].load();
+        if (result) env->SetDoubleArrayRegion(result, 0, 4, values);
         return result;
     } catch (const std::exception & error) { java_error(env, error); return nullptr; }
 }

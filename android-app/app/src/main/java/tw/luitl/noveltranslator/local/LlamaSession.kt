@@ -1,9 +1,11 @@
 package tw.luitl.noveltranslator.local
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -72,6 +74,12 @@ class LlamaSession internal constructor(private val native: LlamaNativeApi) {
                 native.nativeResetCancel(handle)
                 activeGeneration = generation
             }
+            val liveStats = launch {
+                while (true) {
+                    delay(LIVE_STATS_INTERVAL_MS)
+                    publishLiveStats(generation)
+                }
+            }
             try {
                 suspendCancellableCoroutine { continuation ->
                     continuation.invokeOnCancellation {
@@ -81,17 +89,24 @@ class LlamaSession internal constructor(private val native: LlamaNativeApi) {
                     }
                     try {
                         val result = native.nativeGenerate(handle, systemPrompt, userMessage, grammar, maxTokens)
-                        val stats = native.nativeLastStats(handle)
-                        _stats.value = LlamaStats(stats[0].toInt(), stats[1], stats[2].toInt(), stats[3])
+                        _stats.value = native.nativeLastStats(handle).toLlamaStats()
                         continuation.resume(result)
                     } catch (error: Exception) {
                         continuation.resumeWithException(error)
                     }
                 }
             } finally {
+                liveStats.cancel()
                 synchronized(stateLock) { activeGeneration = null }
             }
         }
+    }
+
+    private fun publishLiveStats(generation: Any) {
+        val stats = synchronized(stateLock) {
+            if (activeGeneration === generation) native.nativeLastStats(handle) else null
+        }
+        if (stats != null) _stats.value = stats.toLlamaStats()
     }
 
     fun cancel() = synchronized(stateLock) {
@@ -118,6 +133,10 @@ class LlamaSession internal constructor(private val native: LlamaNativeApi) {
         val instance: LlamaSession by lazy { LlamaSession(LlamaNative) }
     }
 }
+
+private const val LIVE_STATS_INTERVAL_MS = 500L
+
+private fun DoubleArray.toLlamaStats() = LlamaStats(this[0].toInt(), this[1], this[2].toInt(), this[3])
 
 internal interface LlamaNativeApi {
     fun nativeLoad(path: String, nCtx: Int, nThreads: Int, nGpuLayers: Int): Long

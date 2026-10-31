@@ -1,8 +1,11 @@
 package tw.luitl.noveltranslator
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import tw.luitl.noveltranslator.local.LlamaStats
 import tw.luitl.noveltranslator.translation.FailureAction
 import tw.luitl.noveltranslator.translation.FailureKind
 import tw.luitl.noveltranslator.translation.TranslationFailure
@@ -11,6 +14,13 @@ import tw.luitl.noveltranslator.ui.PageNotice
 import tw.luitl.noveltranslator.ui.RetryNotice
 
 class TranslationProgressIslandTest {
+    @Test
+    fun `local speed label shows reading before tokens and rate afterwards`() {
+        assertNull(localSpeedLabel(null))
+        assertEquals("讀取中", localSpeedLabel(LlamaStats(470, 116.0, 0, 0.0)))
+        assertEquals("11.2 tok/s", localSpeedLabel(LlamaStats(470, 116.0, 96, 11.24)))
+    }
+
     @Test
     fun `island hides after active translation completes while automatic translation remains enabled`() {
         assertFalse(

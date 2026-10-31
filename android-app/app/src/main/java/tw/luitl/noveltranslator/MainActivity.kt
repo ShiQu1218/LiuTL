@@ -167,6 +167,8 @@ import tw.luitl.noveltranslator.ui.lerpFloat
 import tw.luitl.noveltranslator.ui.retryNoticeLabel
 import tw.luitl.noveltranslator.translation.FailureAction
 import tw.luitl.noveltranslator.translation.TranslationFailure
+import tw.luitl.noveltranslator.local.LlamaSession
+import tw.luitl.noveltranslator.local.LlamaStats
 import tw.luitl.noveltranslator.translation.TranslationProvider
 import tw.luitl.noveltranslator.web.CookieClearResult
 import tw.luitl.noveltranslator.web.CookieSummary
@@ -178,6 +180,7 @@ import tw.luitl.noveltranslator.web.WebContextMenuTarget
 import tw.luitl.noveltranslator.web.WebDownloadRequest
 import tw.luitl.noveltranslator.web.isBlankBitmap
 import tw.luitl.noveltranslator.web.requestTabThumbnail
+import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -249,6 +252,7 @@ private fun BrowserScreen(
     onActiveBrowserChanged: (BrowserBinding?) -> Unit,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val localStats by LlamaSession.instance.stats.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val focusManager = LocalFocusManager.current
     val coroutineScope = rememberCoroutineScope()
@@ -611,6 +615,9 @@ private fun BrowserScreen(
                     .align(Alignment.TopCenter)
                     .padding(top = 12.dp),
                 state = state,
+                localStats = localStats.takeIf {
+                    state.translationProvider == TranslationProvider.ON_DEVICE
+                },
                 onCancel = viewModel::onCancelTranslation,
             )
         }
@@ -1591,9 +1598,11 @@ private val TRANSLATION_ISLAND_CLEARANCE = 92.dp
 private fun TranslationProgressIsland(
     modifier: Modifier = Modifier,
     state: NovelUiState,
+    localStats: LlamaStats?,
     onCancel: () -> Unit,
 ) {
     val hasProgress = state.isTranslating && state.totalInRun > 0
+    val speedSuffix = localSpeedLabel(localStats)?.takeIf { state.isTranslating }?.let { "・$it" }.orEmpty()
     val progress = if (hasProgress) {
         state.completedInRun.coerceIn(0, state.totalInRun).toFloat() / state.totalInRun
     } else {
@@ -1604,7 +1613,7 @@ private fun TranslationProgressIsland(
         retryNotice != null -> retryNoticeLabel(retryNotice)
         !state.isTranslating -> "目前區域完成，捲動時會繼續"
         hasProgress ->
-            "已完成 ${state.completedInRun.coerceIn(0, state.totalInRun)} / ${state.totalInRun} 段"
+            "已完成 ${state.completedInRun.coerceIn(0, state.totalInRun)} / ${state.totalInRun} 段$speedSuffix"
         else -> "正在擷取畫面內文字…"
     }
 
@@ -1711,6 +1720,13 @@ private fun TranslationProgressIsland(
             }
         }
     }
+}
+
+/** Live on-device speed for the progress island; null when no local generation has reported yet. */
+internal fun localSpeedLabel(stats: LlamaStats?): String? = when {
+    stats == null -> null
+    stats.genTokens == 0 -> "讀取中"
+    else -> String.format(Locale.US, "%.1f tok/s", stats.genTokensPerSec)
 }
 
 internal fun shouldShowTranslationProgressIsland(state: NovelUiState): Boolean =
