@@ -27,7 +27,9 @@ FetchContent_Declare(opencl_loader
 set(OPENCL_HEADERS_BUILD_TESTING OFF CACHE BOOL "" FORCE)
 set(OPENCL_HEADERS_BUILD_CXX_TESTS OFF CACHE BOOL "" FORCE)
 set(ENABLE_OPENCL_LAYERS OFF CACHE BOOL "" FORCE)
-set(OPENCL_ICD_LOADER_BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
+# Link-time stub only: a statically linked ICD loader exports cl* symbols that clash with the
+# vendor driver and deadlock in clGetPlatformIDs. The APK excludes it so the vendor library loads.
+set(OPENCL_ICD_LOADER_BUILD_SHARED_LIBS ON CACHE BOOL "" FORCE)
 FetchContent_MakeAvailable(opencl_headers opencl_loader)
 set(OpenCL_INCLUDE_DIR "${opencl_headers_SOURCE_DIR}" CACHE PATH "" FORCE)
 set(OpenCL_LIBRARY OpenCL CACHE STRING "" FORCE)

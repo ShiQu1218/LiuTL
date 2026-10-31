@@ -98,8 +98,6 @@ Java_tw_luitl_noveltranslator_local_LlamaNative_nativeLoad(
         if (n_ctx <= 0 || n_threads <= 0 || n_gpu_layers < 0) throw std::runtime_error("Invalid model parameters");
         static std::once_flag initialized;
         std::call_once(initialized, [] {
-            // Android exposes the vendor driver directly instead of an /etc/OpenCL/vendors directory.
-            setenv("OCL_ICD_FILENAMES", "libOpenCL.so", 0);
             llama_log_set([](ggml_log_level level, const char * text, void *) {
                 if (level == GGML_LOG_LEVEL_ERROR) native_error = text;
                 __android_log_write(level == GGML_LOG_LEVEL_ERROR ? ANDROID_LOG_ERROR : ANDROID_LOG_DEBUG, "llama", text);

@@ -47,6 +47,8 @@ android {
 
     packaging {
         resources.excludes += "/META-INF/{AL2.0,LGPL2.1}"
+        // The vendor OpenCL driver (/vendor/lib64/libOpenCL.so) must be the one loaded at runtime.
+        jniLibs.excludes += "**/libOpenCL.so"
     }
 }
 
