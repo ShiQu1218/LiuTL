@@ -6,6 +6,8 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -20,6 +22,7 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.io.IOException
 import tw.luitl.noveltranslator.translation.TranslationProvider
 import tw.luitl.noveltranslator.translation.acceptsModelName
+import tw.luitl.noveltranslator.local.LocalModelSettings
 
 // Tailscale Serve provides the private HTTPS endpoint for this deployment.
 const val DEFAULT_SERVER_BASE_URL = "https://luis.tail640157.ts.net/"
@@ -69,9 +72,12 @@ private val Context.dataStore by preferencesDataStore(name = "app_settings")
 internal interface SettingsStore {
     val settings: Flow<AppSettings>
     suspend fun write(settings: AppSettings)
+    val localModels: Flow<LocalModelSettings>
+    suspend fun updateLocalModels(transform: (LocalModelSettings) -> LocalModelSettings)
 }
 
-private class DataStoreSettingsStore(context: Context) : SettingsStore {
+internal class DataStoreSettingsStore(private val dataStore: DataStore<Preferences>) : SettingsStore {
+    constructor(context: Context) : this(context.dataStore)
     private object Keys {
         val serverBaseUrl = stringPreferencesKey("server_base_url")
         val serverBaseUrlConfigured = booleanPreferencesKey("server_base_url_configured")
@@ -84,6 +90,7 @@ private class DataStoreSettingsStore(context: Context) : SettingsStore {
         val translationProvider = stringPreferencesKey("translation_provider")
         val novelTerminologyMemoryEnabled = booleanPreferencesKey("novel_terminology_memory_enabled")
         val savedModelNames = stringPreferencesKey("saved_model_names")
+        val localModels = stringPreferencesKey("local_models")
         // Version 0.2.4 stored cloud API keys in the app. Remove these legacy keys as
         // soon as settings are opened; cloud credentials now live only on the server.
         val legacyGeminiApiKey = stringPreferencesKey("gemini_api_key")
@@ -91,7 +98,16 @@ private class DataStoreSettingsStore(context: Context) : SettingsStore {
         val legacyGrokApiKey = stringPreferencesKey("grok_api_key")
     }
 
-    private val dataStore = context.dataStore
+    override val localModels: Flow<LocalModelSettings> = dataStore.data
+        .map { decodeLocalModelSettings(it[Keys.localModels]) }
+
+    override suspend fun updateLocalModels(transform: (LocalModelSettings) -> LocalModelSettings) {
+        dataStore.edit { preferences ->
+            preferences[Keys.localModels] = savedModelNamesJson.encodeToString(
+                transform(decodeLocalModelSettings(preferences[Keys.localModels])),
+            )
+        }
+    }
 
     override val settings: Flow<AppSettings> = dataStore.data
         .catch { error ->
@@ -236,6 +252,12 @@ class SettingsRepository private constructor(
 
     internal constructor(store: SettingsStore, testOnly: Unit = Unit) : this(store)
 
+    val localModels: Flow<LocalModelSettings> = store.localModels.distinctUntilChanged()
+
+    suspend fun updateLocalModels(transform: (LocalModelSettings) -> LocalModelSettings) {
+        store.updateLocalModels(transform)
+    }
+
     /**
      * Every value emitted to callers is normalized. Missing keys from installations created by
      * older releases naturally use [AppSettings] defaults, while malformed persisted values are
@@ -281,6 +303,9 @@ class SettingsRepository private constructor(
 
     suspend fun reset(): AppSettings = AppSettings().also { store.write(it) }
 }
+
+internal fun decodeLocalModelSettings(value: String?): LocalModelSettings =
+    value?.let { savedModelNamesJson.decodeFromString<LocalModelSettings>(it) } ?: LocalModelSettings()
 
 private fun validateSettings(settings: AppSettings): AppSettings {
     val model = settings.translationModel.trim()

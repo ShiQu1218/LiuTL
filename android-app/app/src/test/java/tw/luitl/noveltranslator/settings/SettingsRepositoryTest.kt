@@ -8,8 +8,53 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import tw.luitl.noveltranslator.translation.TranslationProvider
+import tw.luitl.noveltranslator.local.LocalModelSettings
+import tw.luitl.noveltranslator.local.InstalledModel
+import tw.luitl.noveltranslator.local.PendingModelDownload
+import tw.luitl.noveltranslator.local.RemoteModelFile
+import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.runBlocking
+import org.junit.Rule
+import org.junit.rules.TemporaryFolder
 
 class SettingsRepositoryTest {
+    @get:Rule val temporary = TemporaryFolder()
+
+    @Test
+    fun `local model records persist independently of translation settings`() = runBlocking {
+        val file = temporary.root.resolve("settings.preferences_pb")
+        val model = RemoteModelFile("owner/model", "model.gguf", 3, "a".repeat(64))
+        val records = LocalModelSettings(
+            installed = listOf(InstalledModel(model, "/models/owner__model/model.gguf")),
+            pending = listOf(PendingModelDownload(42, model, "Verification failed")),
+            activePath = "/models/owner__model/model.gguf",
+            useGpu = true,
+        )
+        val firstJob = Job()
+        val firstStore = PreferenceDataStoreFactory.create(scope = CoroutineScope(Dispatchers.IO + firstJob)) { file }
+        val first = SettingsRepository(DataStoreSettingsStore(firstStore))
+        assertEquals(LocalModelSettings(), first.localModels.first())
+        first.updateLocalModels { records }
+        first.save(AppSettings())
+        assertEquals(records, first.localModels.first())
+        firstJob.cancel()
+        firstJob.join()
+        val secondJob = Job()
+        try {
+            val secondStore = PreferenceDataStoreFactory.create(scope = CoroutineScope(Dispatchers.IO + secondJob)) { file }
+            val second = SettingsRepository(DataStoreSettingsStore(secondStore))
+            assertEquals(records, second.localModels.first())
+            second.reset()
+            assertEquals(records, second.localModels.first())
+        } finally {
+            secondJob.cancel()
+            secondJob.join()
+        }
+    }
+
     @Test
     fun `fresh settings use on device without gateway credentials`() = runTest {
         val repository = SettingsRepository(MemorySettingsStore())
@@ -422,6 +467,12 @@ class SettingsRepositoryTest {
 private class MemorySettingsStore(initial: AppSettings = AppSettings()) : SettingsStore {
     private val state = MutableStateFlow(initial)
     override val settings: Flow<AppSettings> = state
+    private val models = MutableStateFlow(LocalModelSettings())
+    override val localModels: Flow<LocalModelSettings> = models
+
+    override suspend fun updateLocalModels(transform: (LocalModelSettings) -> LocalModelSettings) {
+        models.value = transform(models.value)
+    }
 
     override suspend fun write(settings: AppSettings) {
         state.value = settings

@@ -33,6 +33,7 @@ data class BrowserDownload(
 class BrowserDownloadManager(context: Context) {
     private val appContext = context.applicationContext
     private val downloadManager = appContext.getSystemService(DownloadManager::class.java)
+    private val modelsPath = appContext.getExternalFilesDir("models")?.absolutePath
 
     @Suppress("DEPRECATION")
     fun enqueue(download: WebDownloadRequest): Long {
@@ -86,6 +87,10 @@ class BrowserDownloadManager(context: Context) {
             )
             buildList {
                 while (cursor.moveToNext()) {
+                    val localUri = cursor.getString(uriColumn)
+                    if (modelsPath != null && Uri.parse(localUri.orEmpty()).path?.startsWith("$modelsPath/") == true) {
+                        continue
+                    }
                     add(
                         BrowserDownload(
                             id = cursor.getLong(idColumn),
@@ -94,7 +99,7 @@ class BrowserDownloadManager(context: Context) {
                             downloadedBytes = cursor.getLong(downloadedColumn).coerceAtLeast(0),
                             totalBytes = cursor.getLong(totalColumn),
                             mimeType = cursor.getString(mimeColumn),
-                            localUri = cursor.getString(uriColumn),
+                            localUri = localUri,
                             reason = cursor.getInt(reasonColumn),
                             lastModifiedEpochMillis = cursor.getLong(modifiedColumn),
                         ),

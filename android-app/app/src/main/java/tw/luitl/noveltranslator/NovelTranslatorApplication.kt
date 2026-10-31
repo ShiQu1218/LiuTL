@@ -10,6 +10,7 @@ import tw.luitl.noveltranslator.cache.AppDatabase
 import tw.luitl.noveltranslator.cache.RoomTranslationCache
 import tw.luitl.noveltranslator.network.TranslationApiClient
 import tw.luitl.noveltranslator.local.LlamaLocalTranslator
+import tw.luitl.noveltranslator.local.ModelRepository
 import tw.luitl.noveltranslator.settings.SettingsRepository
 import tw.luitl.noveltranslator.translation.TranslationEngine
 import tw.luitl.noveltranslator.web.PrivateBrowsingProfile
@@ -26,15 +27,10 @@ class NovelTranslatorApplication : Application() {
     val browserRepository by lazy { BrowserRepository(this) }
     val webViewStateStore by lazy { PersistentWebViewStateStore(this) }
     val tabThumbnailStore by lazy { TabThumbnailStore(File(cacheDir, "tab-thumbnails")) }
+    val modelRepository by lazy { ModelRepository(this, settingsRepository, httpClient) }
 
-    val translationEngine by lazy {
-        val database = Room.databaseBuilder(
-            applicationContext,
-            AppDatabase::class.java,
-            "translation-cache.db",
-        ).build()
-
-        val httpClient = OkHttpClient.Builder()
+    private val httpClient by lazy {
+        OkHttpClient.Builder()
             .connectTimeout(15, TimeUnit.SECONDS)
             // The gateway may wait up to 10 minutes for a non-streaming cloud
             // response. Keep this longer than CLOUD_API_TIMEOUT_SECONDS so a
@@ -45,10 +41,18 @@ class NovelTranslatorApplication : Application() {
             .callTimeout(12, TimeUnit.MINUTES)
             .retryOnConnectionFailure(true)
             .build()
+    }
+
+    val translationEngine by lazy {
+        val database = Room.databaseBuilder(
+            applicationContext,
+            AppDatabase::class.java,
+            "translation-cache.db",
+        ).build()
 
         TranslationEngine(
             apiClient = TranslationApiClient(httpClient),
-            localTranslator = LlamaLocalTranslator(activeModel = { null }),
+            localTranslator = LlamaLocalTranslator(activeModel = { modelRepository.activeModel() }),
             cache = RoomTranslationCache(database.translationDao()),
         )
     }
