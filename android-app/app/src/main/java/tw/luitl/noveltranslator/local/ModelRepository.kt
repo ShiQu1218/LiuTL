@@ -10,7 +10,6 @@ import java.security.MessageDigest
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -77,8 +76,7 @@ class ModelRepository internal constructor(
         }
     }
 
-    // Like browser download queries, synchronous calls must run on an IO dispatcher.
-    fun download(file: RemoteModelFile): Long = runBlocking(Dispatchers.IO) {
+    suspend fun download(file: RemoteModelFile): Long = withContext(Dispatchers.IO) {
         mutex.withLock {
             validateRemoteModel(file)
             val target = modelFile(file)
@@ -116,6 +114,7 @@ class ModelRepository internal constructor(
                                 state.copy(
                                     pending = state.pending.filterNot { it.downloadId == pending.downloadId },
                                     installed = state.installed.filterNot { it.path == installed.path } + installed,
+                                    activePath = state.activePath ?: installed.path,
                                 )
                             }
                             progress
@@ -132,7 +131,7 @@ class ModelRepository internal constructor(
         }
     }
 
-    fun installed(): List<InstalledModel> = runBlocking(Dispatchers.IO) {
+    suspend fun installed(): List<InstalledModel> = withContext(Dispatchers.IO) {
         mutex.withLock { installedModels() }
     }
 
@@ -185,6 +184,20 @@ class ModelRepository internal constructor(
                     installed = current.installed.filterNot { it.path == model.path },
                     pending = current.pending.filterNot { it in pending },
                 )
+            }
+        }
+    }
+
+    /** Cancels a running download or dismisses a failed one, deleting any partial file. */
+    suspend fun cancelDownload(downloadId: Long) = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val pending = settings.localModels.first().pending.firstOrNull { it.downloadId == downloadId }
+                ?: return@withLock
+            downloads.remove(downloadId)
+            val target = modelFile(pending.model)
+            check(!target.exists() || target.delete()) { "無法刪除模型檔案" }
+            settings.updateLocalModels { state ->
+                state.copy(pending = state.pending.filterNot { it.downloadId == downloadId })
             }
         }
     }

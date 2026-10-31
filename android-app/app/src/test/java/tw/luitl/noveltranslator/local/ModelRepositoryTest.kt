@@ -109,9 +109,9 @@ class ModelRepositoryTest {
         assertEquals(1L, repo.download(model))
         assertEquals(listOf(PendingModelDownload(1, model)), settings.localModels.first().pending)
         assertEquals(File(temporary.root, "owner__model/test.gguf"), downloads.target)
-        assertThrows(IllegalArgumentException::class.java) { repo.download(model) }
+        assertThrows(IllegalArgumentException::class.java) { runBlocking { repo.download(model) } }
         settings.updateLocalModels { LocalModelSettings() }
-        assertThrows(IllegalArgumentException::class.java) { repository(space = 500_000_002).download(model) }
+        assertThrows(IllegalArgumentException::class.java) { runBlocking { repository(space = 500_000_002).download(model) } }
         assertEquals(1, downloads.enqueues)
     }
 
@@ -128,6 +128,29 @@ class ModelRepositoryTest {
         assertTrue(settings.localModels.first().pending.isEmpty())
         assertTrue(downloads.removed.isEmpty())
         assertTrue(repository().queryProgress().isEmpty())
+    }
+
+    @Test
+    fun `first verified model becomes active`() = runBlocking {
+        repository().download(model)
+        val installed = install()
+        downloads.status = ModelDownloadStatus.COMPLETE
+        repository().queryProgress()
+        assertEquals(installed.path, settings.localModels.first().activePath)
+    }
+
+    @Test
+    fun `cancelling a failed download allows downloading it again`() = runBlocking {
+        val repo = repository()
+        repo.download(model)
+        val partial = install()
+        downloads.status = ModelDownloadStatus.FAILED
+        repo.queryProgress()
+        install()
+        repo.cancelDownload(1L)
+        assertFalse(File(partial.path).exists())
+        assertTrue(settings.localModels.first().pending.isEmpty())
+        assertEquals(2L, repo.download(model))
     }
 
     @Test
