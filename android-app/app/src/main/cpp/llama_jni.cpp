@@ -199,6 +199,8 @@ Java_tw_luitl_noveltranslator_local_LlamaNative_nativeGenerate(
             state.prev_prompt = prompt;
             state.stats[0] = prompt.size() - reused;
             state.stats[1] = state.stats[0] / seconds_since(prompt_start);
+            __android_log_print(ANDROID_LOG_INFO, "llama_jni", "prompt: %zu tokens (%zu reused), %.1f tok/s",
+                                prompt.size() - reused, reused, state.stats[1]);
             const auto generation_start = std::chrono::steady_clock::now();
             std::string output;
             for (int i = 0; i < max_tokens; ++i) {
@@ -210,9 +212,15 @@ Java_tw_luitl_noveltranslator_local_LlamaNative_nativeGenerate(
                 output += common_token_to_piece(vocab, token, false);
                 decode(state, &token, 1);
                 ++state.stats[2];
+                if (static_cast<int>(state.stats[2]) % 16 == 0) {
+                    __android_log_print(ANDROID_LOG_INFO, "llama_jni", "generated %d tokens, %.1f tok/s",
+                                        static_cast<int>(state.stats[2]), state.stats[2] / seconds_since(generation_start));
+                }
             }
             check_cancelled(state);
             state.stats[3] = state.stats[2] / seconds_since(generation_start);
+            __android_log_print(ANDROID_LOG_INFO, "llama_jni", "done: %d tokens, %.1f tok/s",
+                                static_cast<int>(state.stats[2]), state.stats[3]);
             return java_string(env, output);
         } catch (...) {
             llama_memory_clear(llama_get_memory(state.context.get()), true);
