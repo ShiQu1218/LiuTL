@@ -14,6 +14,10 @@ import org.junit.Before
 import org.junit.Test
 import tw.luitl.noveltranslator.cache.CachedTranslationEntity
 import tw.luitl.noveltranslator.cache.TranslationCache
+import tw.luitl.noveltranslator.local.LocalTranslator
+import tw.luitl.noveltranslator.network.TranslationRequest
+import tw.luitl.noveltranslator.network.TranslationResponse
+import tw.luitl.noveltranslator.network.TranslationResponseItem
 import tw.luitl.noveltranslator.network.TranslationApiClient
 
 class TranslationEngineTest {
@@ -28,6 +32,68 @@ class TranslationEngineTest {
     @After
     fun tearDown() {
         server.shutdown()
+    }
+
+    @Test
+    fun `on device translates and restores with local namespace without network calls`() = runTest {
+        var namespace = "on-device:first:1"
+        val requests = mutableListOf<TranslationRequest>()
+        val local = object : LocalTranslator {
+            override suspend fun cacheNamespace() = namespace
+            override suspend fun translate(request: TranslationRequest): TranslationResponse {
+                requests += request
+                return TranslationResponse(
+                    request.items.map { TranslationResponseItem(it.id, "translated:${it.text}", false) },
+                    "test.gguf", namespace,
+                )
+            }
+        }
+        val client = OkHttpClient.Builder().addInterceptor { error("Unexpected network call") }.build()
+        val engine = TranslationEngine(TranslationApiClient(client), MemoryTranslationCache(), localTranslator = local)
+        val options = TranslationOptions(provider = TranslationProvider.ON_DEVICE)
+        val snapshot = PageSnapshot(
+            1, "https://example.com/chapter", "Chapter",
+            (0 until 20).map { PageParagraph("p$it", "$it".padEnd(100, 'x'), it, isVisible = it < 6) },
+        )
+        val result = engine.translateViewport(snapshot, "", "", render = { true }, options = options)
+        assertEquals(8, result.translatedCount)
+        assertEquals(listOf(4, 4), requests.map { it.items.size })
+        assertTrue(requests.all { it.provider == "on_device" })
+        val restore = engine.restoreCached(snapshot, "https://changed.example/", options = options, render = { true })
+        assertEquals(8, restore.restoredCount)
+        namespace = "on-device:second:1"
+        assertEquals(0, engine.restoreCached(snapshot, "", options = options, render = { true }).restoredCount)
+        assertTrue(engine.fetchModelCatalog("", provider = TranslationProvider.ON_DEVICE).models.isEmpty())
+        assertEquals(0, server.requestCount)
+    }
+
+    @Test
+    fun `on device limits characters and isolates ephemeral cache when model changes`() = runTest {
+        var namespace = "on-device:first:1"
+        val sizes = mutableListOf<Int>()
+        val local = object : LocalTranslator {
+            override suspend fun cacheNamespace() = namespace
+            override suspend fun translate(request: TranslationRequest): TranslationResponse {
+                sizes += request.items.sumOf { it.text.length }
+                return TranslationResponse(
+                    request.items.map { TranslationResponseItem(it.id, "translated", false) },
+                    "test.gguf", namespace,
+                )
+            }
+        }
+        val client = OkHttpClient.Builder().addInterceptor { error("Unexpected network call") }.build()
+        val engine = TranslationEngine(TranslationApiClient(client), MemoryTranslationCache(), localTranslator = local)
+        val options = TranslationOptions(provider = TranslationProvider.ON_DEVICE, cacheMode = TranslationCacheMode.EPHEMERAL)
+        val snapshot = PageSnapshot(
+            1, "https://example.com/chapter", "Chapter",
+            (0 until 4).map { PageParagraph("p$it", "$it".padEnd(1100, 'x'), it, isVisible = true) },
+        )
+        assertEquals(4, engine.translateViewport(snapshot, "", "", render = { true }, options = options).translatedCount)
+        assertEquals(listOf(2200, 2200), sizes)
+        assertEquals(0, engine.translateViewport(snapshot, "", "", render = { true }, options = options).translatedCount)
+        namespace = "on-device:second:1"
+        assertEquals(4, engine.translateViewport(snapshot, "", "", render = { true }, options = options).translatedCount)
+        assertEquals(0, server.requestCount)
     }
 
     @Test

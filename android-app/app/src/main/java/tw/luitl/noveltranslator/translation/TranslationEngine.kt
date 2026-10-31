@@ -3,6 +3,8 @@ package tw.luitl.noveltranslator.translation
 import kotlinx.coroutines.CancellationException
 import tw.luitl.noveltranslator.cache.CachedTranslationEntity
 import tw.luitl.noveltranslator.cache.TranslationCache
+import tw.luitl.noveltranslator.local.LlamaLocalTranslator
+import tw.luitl.noveltranslator.local.LocalTranslator
 import tw.luitl.noveltranslator.network.TranslationApiClient
 import tw.luitl.noveltranslator.network.TranslationApiException
 import tw.luitl.noveltranslator.network.TranslationModelCatalog
@@ -24,6 +26,7 @@ class TranslationEngine(
     private val prefetchCount: Int = 14,
     private val aheadWindow: Int = 14,
     private val clock: () -> Long = System::currentTimeMillis,
+    private val localTranslator: LocalTranslator = LlamaLocalTranslator(activeModel = { null }),
 ) {
     private val confirmedNamespaces = mutableMapOf<String, ConfirmedNamespace>()
     private val ephemeralTranslations = linkedMapOf<String, MutableMap<String, String>>()
@@ -145,13 +148,14 @@ class TranslationEngine(
             )
         }
 
-        val isCloudProvider = options.provider.usesCloudProvider
-        val aheadLimit = if (isCloudProvider) {
+        val isOnDevice = options.provider == TranslationProvider.ON_DEVICE
+        val useSmallWindows = options.provider.usesCloudProvider || isOnDevice
+        val aheadLimit = if (useSmallWindows) {
             minOf(prefetchCount, CLOUD_PREFETCH_COUNT)
         } else {
             prefetchCount
         }
-        val effectiveAheadWindow = if (isCloudProvider) {
+        val effectiveAheadWindow = if (useSmallWindows) {
             maxOf(minOf(aheadWindow, CLOUD_AHEAD_WINDOW), aheadLimit)
         } else {
             maxOf(aheadWindow, aheadLimit)
@@ -185,12 +189,16 @@ class TranslationEngine(
         var remainingAheadCount = selection.remainingAheadCount
         var expectedNamespace = scope?.namespace
         onProgress(completed, selectedCandidates.size)
-        val effectiveBatchSize = if (isCloudProvider) {
+        val effectiveBatchSize = if (isOnDevice) {
+            minOf(batchSize, 4)
+        } else if (useSmallWindows) {
             minOf(batchSize, CLOUD_BATCH_SIZE)
         } else {
             batchSize
         }
-        val effectiveMaxBatchChars = if (isCloudProvider) {
+        val effectiveMaxBatchChars = if (isOnDevice) {
+            minOf(maxBatchChars, 3_000)
+        } else if (useSmallWindows) {
             minOf(maxBatchChars, CLOUD_MAX_BATCH_CHARS)
         } else {
             maxBatchChars
@@ -208,11 +216,15 @@ class TranslationEngine(
                     it == TranslationCacheMode.EPHEMERAL
                 },
             )
-            val response = translateWithContextFallback(
-                baseUrl = baseUrl,
-                apiToken = apiToken,
-                payload = payload,
-            )
+            val response = if (isOnDevice) {
+                localTranslator.translate(payload)
+            } else {
+                translateWithContextFallback(
+                    baseUrl = baseUrl,
+                    apiToken = apiToken,
+                    payload = payload,
+                )
+            }
             if (scope != null && expectedNamespace != null &&
                 response.cacheNamespace != expectedNamespace
             ) {
@@ -313,7 +325,11 @@ class TranslationEngine(
         baseUrl: String,
         apiToken: String = "",
         provider: TranslationProvider = TranslationProvider.LOCAL_SERVER,
-    ): TranslationModelCatalog = apiClient.fetchModelCatalog(baseUrl, apiToken, provider)
+    ): TranslationModelCatalog = if (provider == TranslationProvider.ON_DEVICE) {
+        TranslationModelCatalog(provider.defaultModel, emptyList())
+    } else {
+        apiClient.fetchModelCatalog(baseUrl, apiToken, provider)
+    }
 
     suspend fun isProviderCredentialConfigured(
         provider: TranslationProvider,
@@ -369,6 +385,15 @@ class TranslationEngine(
         options: TranslationOptions,
         contextStateKey: String,
     ): CacheScope {
+        if (options.provider == TranslationProvider.ON_DEVICE) {
+            val namespace = localTranslator.cacheNamespace()
+            return CacheScope(
+                serverBaseKey = "on-device",
+                namespaceStateKey = namespaceStateKeyFor("on-device", options.provider, namespace, contextStateKey),
+                languageCacheKey = languageCacheKeyFor(options.sourceLanguage, options.targetLanguage),
+                namespace = namespace,
+            )
+        }
         val serverBaseKey = serverBaseKeyFor(baseUrl)
         val namespaceStateKey = namespaceStateKeyFor(
             serverBaseKey,
@@ -513,14 +538,18 @@ class TranslationEngine(
         author = context.author,
     )
 
-    private fun ephemeralCacheKey(
+    private suspend fun ephemeralCacheKey(
         snapshot: PageSnapshot,
         baseUrl: String,
         options: TranslationOptions,
         context: TranslationRequestContext,
     ): String {
         val identity = listOf(
-            serverBaseKeyFor(baseUrl),
+            if (options.provider == TranslationProvider.ON_DEVICE) {
+                localTranslator.cacheNamespace()
+            } else {
+                serverBaseKeyFor(baseUrl)
+            },
             options.provider.wireName,
             options.model,
             options.sourceLanguage,

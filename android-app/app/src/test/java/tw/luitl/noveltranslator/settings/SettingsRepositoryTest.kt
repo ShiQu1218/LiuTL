@@ -11,6 +11,22 @@ import tw.luitl.noveltranslator.translation.TranslationProvider
 
 class SettingsRepositoryTest {
     @Test
+    fun `fresh settings use on device without gateway credentials`() = runTest {
+        val repository = SettingsRepository(MemorySettingsStore())
+        val settings = repository.settings.first()
+        assertEquals(TranslationProvider.ON_DEVICE, settings.translationProvider)
+        assertEquals("", settings.translationModel)
+        assertEquals(settings, repository.save(settings))
+        assertEquals(TranslationProvider.ON_DEVICE, TranslationProvider.fromStored(null))
+        TranslationProvider.entries.forEach {
+            assertEquals(it, TranslationProvider.fromStored(it.name))
+        }
+        assertEquals(TranslationProvider.LOCAL_SERVER, TranslationProvider.fromStored("unknown"))
+        assertTrue(!settings.translationProvider.usesCloudProvider)
+        assertTrue(!settings.translationProvider.usesGatewayProvider)
+    }
+
+    @Test
     fun `default uses the deployed Tailscale Serve endpoint`() {
         assertEquals("https://luis.tail640157.ts.net/", DEFAULT_SERVER_BASE_URL)
         assertEquals(DEFAULT_SERVER_BASE_URL, AppSettings().serverBaseUrl)
@@ -137,6 +153,8 @@ class SettingsRepositoryTest {
     @Test
     fun `legacy settings receive browser translation defaults`() {
         val legacy = AppSettings(
+            translationProvider = TranslationProvider.LOCAL_SERVER,
+            translationModel = DEFAULT_TRANSLATION_MODEL,
             serverBaseUrl = "https://translate.example.com/",
             apiToken = "legacy-token",
         )
@@ -150,7 +168,7 @@ class SettingsRepositoryTest {
 
     @Test
     fun `translation settings survive repository recreation`() = runTest {
-        val store = MemorySettingsStore()
+        val store = MemorySettingsStore(AppSettings(translationProvider = TranslationProvider.LOCAL_SERVER))
         val firstRepository = SettingsRepository(store)
 
         firstRepository.saveTranslationSettings(
@@ -320,6 +338,7 @@ class SettingsRepositoryTest {
     fun `legacy connection save preserves translation settings`() = runTest {
         val store = MemorySettingsStore(
             AppSettings(
+                translationProvider = TranslationProvider.LOCAL_SERVER,
                 translationModel = "custom-model",
                 sourceLanguage = "en",
                 targetLanguage = "zh-TW",
@@ -334,6 +353,7 @@ class SettingsRepositoryTest {
             AppSettings(
                 serverBaseUrl = "https://translate.example.com/",
                 apiToken = "token",
+                translationProvider = TranslationProvider.LOCAL_SERVER,
                 translationModel = "custom-model",
                 sourceLanguage = "en",
                 targetLanguage = "zh-TW",
@@ -371,6 +391,7 @@ class SettingsRepositoryTest {
             AppSettings(
                 serverBaseUrl = "https://translate.example.com/",
                 apiToken = "token",
+                translationProvider = TranslationProvider.LOCAL_SERVER,
                 translationModel = "custom-model",
                 sourceLanguage = "en",
                 targetLanguage = "zh-TW",

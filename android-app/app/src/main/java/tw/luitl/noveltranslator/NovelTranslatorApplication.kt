@@ -9,6 +9,7 @@ import tw.luitl.noveltranslator.browser.TabThumbnailStore
 import tw.luitl.noveltranslator.cache.AppDatabase
 import tw.luitl.noveltranslator.cache.RoomTranslationCache
 import tw.luitl.noveltranslator.network.TranslationApiClient
+import tw.luitl.noveltranslator.local.LlamaLocalTranslator
 import tw.luitl.noveltranslator.settings.SettingsRepository
 import tw.luitl.noveltranslator.translation.TranslationEngine
 import tw.luitl.noveltranslator.web.PrivateBrowsingProfile
@@ -47,6 +48,7 @@ class NovelTranslatorApplication : Application() {
 
         TranslationEngine(
             apiClient = TranslationApiClient(httpClient),
+            localTranslator = LlamaLocalTranslator(activeModel = { null }),
             cache = RoomTranslationCache(database.translationDao()),
         )
     }

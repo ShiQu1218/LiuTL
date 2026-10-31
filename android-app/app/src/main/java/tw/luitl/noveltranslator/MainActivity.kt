@@ -2723,6 +2723,7 @@ private fun TranslationSettingsSheet(
 }
 
 private fun providerLabel(provider: TranslationProvider): String = when (provider) {
+    TranslationProvider.ON_DEVICE -> "手機本地模型"
     TranslationProvider.LOCAL_SERVER -> "本機翻譯伺服器"
     TranslationProvider.GEMINI -> "Gemini API"
     TranslationProvider.OPENAI -> "OpenAI GPT API"

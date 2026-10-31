@@ -122,7 +122,7 @@ data class NovelUiState(
     val sourceLanguage: String = AppSettings().sourceLanguage,
     val targetLanguage: String = AppSettings().targetLanguage,
     val novelTerminologyMemoryEnabled: Boolean = AppSettings().novelTerminologyMemoryEnabled,
-    val availableModels: List<String> = TranslationProvider.LOCAL_SERVER.builtInModels,
+    val availableModels: List<String> = AppSettings().translationProvider.builtInModels,
     val isModelListLoading: Boolean = false,
     val translationSettingsError: String? = null,
     val isTranslationSettingsSaving: Boolean = false,

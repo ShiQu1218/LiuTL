@@ -43,11 +43,11 @@ enum class TranslationDisplayPreference {
 data class AppSettings(
     val serverBaseUrl: String = DEFAULT_SERVER_BASE_URL,
     val apiToken: String = "",
-    val translationModel: String = DEFAULT_TRANSLATION_MODEL,
+    val translationModel: String = TranslationProvider.ON_DEVICE.defaultModel,
     val sourceLanguage: String = DEFAULT_SOURCE_LANGUAGE,
     val targetLanguage: String = DEFAULT_TARGET_LANGUAGE,
     val displayMode: TranslationDisplayPreference = TranslationDisplayPreference.BILINGUAL,
-    val translationProvider: TranslationProvider = TranslationProvider.LOCAL_SERVER,
+    val translationProvider: TranslationProvider = TranslationProvider.ON_DEVICE,
     /** Enables scoped novel terminology lookup and candidate retention. */
     val novelTerminologyMemoryEnabled: Boolean = true,
     /** Manually entered cloud model identifiers, scoped to their selected provider. */
@@ -136,7 +136,9 @@ private class DataStoreSettingsStore(context: Context) : SettingsStore {
                 apiToken = runCatching { preferences[Keys.apiToken] }.getOrNull().orEmpty(),
                 translationModel = runCatching { preferences[Keys.translationModel] }
                     .getOrNull()
-                    ?: DEFAULT_TRANSLATION_MODEL,
+                    ?: TranslationProvider.fromStored(
+                        runCatching { preferences[Keys.translationProvider] }.getOrNull(),
+                    ).defaultModel,
                 sourceLanguage = runCatching { preferences[Keys.sourceLanguage] }
                     .getOrNull()
                     ?: DEFAULT_SOURCE_LANGUAGE,
@@ -285,9 +287,12 @@ private fun validateSettings(settings: AppSettings): AppSettings {
     val savedModelNames = normalizeSavedModelNames(settings.savedModelNames)
     val sourceLanguage = settings.sourceLanguage.trim()
     val targetLanguage = settings.targetLanguage.trim()
-    require(model.isNotEmpty()) { "請選擇翻譯模型" }
+    require(settings.translationProvider == TranslationProvider.ON_DEVICE || model.isNotEmpty()) {
+        "請選擇翻譯模型"
+    }
     require(
-        settings.translationProvider == TranslationProvider.LOCAL_SERVER ||
+        settings.translationProvider == TranslationProvider.ON_DEVICE ||
+            settings.translationProvider == TranslationProvider.LOCAL_SERVER ||
             settings.translationProvider.acceptsModelName(model),
     ) { "所選模型不適用於目前的翻譯服務" }
     require(sourceLanguage.isNotEmpty()) { "請選擇來源語言" }
@@ -312,7 +317,8 @@ internal fun sanitizeStoredSettings(settings: AppSettings): AppSettings {
     val savedModelNames = normalizeSavedModelNames(settings.savedModelNames)
     val model = storedModel.takeIf { value ->
         value.isNotEmpty() && (
-            settings.translationProvider == TranslationProvider.LOCAL_SERVER ||
+            settings.translationProvider == TranslationProvider.ON_DEVICE ||
+                settings.translationProvider == TranslationProvider.LOCAL_SERVER ||
                 settings.translationProvider.acceptsModelName(value)
             )
     } ?: settings.translationProvider.defaultModel

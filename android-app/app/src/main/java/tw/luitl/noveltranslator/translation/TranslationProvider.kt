@@ -6,6 +6,11 @@ enum class TranslationProvider(
     val builtInModels: List<String>,
     val supportsModelCatalog: Boolean = true,
 ) {
+    ON_DEVICE(
+        defaultModel = "",
+        builtInModels = emptyList(),
+        supportsModelCatalog = false,
+    ),
     LOCAL_SERVER(
         defaultModel = DEFAULT_TRANSLATION_MODEL,
         builtInModels = listOf(DEFAULT_TRANSLATION_MODEL),
@@ -77,13 +82,14 @@ enum class TranslationProvider(
         get() = this == GEMINI || this == OPENAI || this == GROK || this == OPENROUTER
 
     val usesGatewayProvider: Boolean
-        get() = this != LOCAL_SERVER
+        get() = this != LOCAL_SERVER && this != ON_DEVICE
 
     val wireName: String
         get() = name.lowercase()
 
     val displayName: String
         get() = when (this) {
+            ON_DEVICE -> "手機本地模型"
             LOCAL_SERVER -> "本機翻譯伺服器"
             GEMINI -> "Gemini"
             OPENAI -> "OpenAI"
@@ -95,7 +101,7 @@ enum class TranslationProvider(
     companion object {
         fun fromStored(value: String?): TranslationProvider = entries
             .firstOrNull { it.name == value?.trim()?.uppercase() }
-            ?: LOCAL_SERVER
+            ?: if (value == null) ON_DEVICE else LOCAL_SERVER
     }
 }
 
@@ -106,6 +112,7 @@ internal fun TranslationProvider.acceptsModelName(modelId: String): Boolean {
     val id = modelId.trim().lowercase()
     if (id.isEmpty() || id.length > 256) return false
     return when (this) {
+        TranslationProvider.ON_DEVICE -> false
         TranslationProvider.LOCAL_SERVER -> true
         TranslationProvider.GEMINI ->
             CLOUD_MODEL_ID_PATTERN.matches(id) && id.startsWith("gemini-")

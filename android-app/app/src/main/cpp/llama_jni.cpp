@@ -27,7 +27,9 @@ struct Session {
     std::unique_ptr<llama_context, decltype(&llama_free)> context{nullptr, llama_free};
     common_chat_templates_ptr templates;
     std::atomic<bool> cancelled{false};
-    std::vector<llama_token> previous;
+    std::vector<llama_token> prev_prompt;
+    std::vector<llama_token> checkpoint_tokens;
+    std::vector<uint8_t> checkpoint_bytes;
     double stats[4] = {};
 };
 
@@ -82,7 +84,6 @@ void decode(Session & state, llama_token * tokens, int count) {
     const int result = llama_decode(state.context.get(), llama_batch_get_one(tokens, count));
     check_cancelled(state);
     if (result != 0) throw std::runtime_error("Prompt decode failed (" + std::to_string(result) + "): " + native_error);
-    state.previous.insert(state.previous.end(), tokens, tokens + count);
 }
 
 double seconds_since(std::chrono::steady_clock::time_point start) {
@@ -165,22 +166,40 @@ Java_tw_luitl_noveltranslator_local_LlamaNative_nativeGenerate(
 
             const auto memory = llama_get_memory(state.context.get());
             size_t prefix = 0;
-            while (prefix < prompt.size() && prefix < state.previous.size() && prompt[prefix] == state.previous[prefix]) ++prefix;
-            // Decode at least the final prompt token to restore the next-token logits.
+            while (prefix < prompt.size() && prefix < state.prev_prompt.size() &&
+                   prompt[prefix] == state.prev_prompt[prefix]) ++prefix;
+            // Decode the final prompt token to restore next-token logits.
             prefix = std::min(prefix, prompt.size() - 1);
-            if (!llama_memory_seq_rm(memory, 0, prefix, -1)) {
-                // Recurrent model memory may not support removing a partial sequence.
-                llama_memory_clear(memory, true);
-                prefix = 0;
+            llama_memory_clear(memory, true);
+            size_t offset = 0;
+            if (!state.checkpoint_bytes.empty() && state.checkpoint_tokens.size() <= prefix &&
+                std::equal(state.checkpoint_tokens.begin(), state.checkpoint_tokens.end(), prompt.begin())) {
+                if (!llama_state_seq_set_data(state.context.get(), state.checkpoint_bytes.data(),
+                                              state.checkpoint_bytes.size(), 0)) {
+                    throw std::runtime_error("Cannot restore prompt checkpoint");
+                }
+                offset = state.checkpoint_tokens.size();
             }
-            state.previous.resize(prefix);
+            const size_t reused = offset;
+            const bool capture = prefix > 0 &&
+                (state.checkpoint_bytes.empty() || prefix > state.checkpoint_tokens.size());
             const auto prompt_start = std::chrono::steady_clock::now();
-            for (size_t offset = prefix; offset < prompt.size();) {
-                const int count = std::min<size_t>(llama_n_batch(state.context.get()), prompt.size() - offset);
+            while (offset < prompt.size()) {
+                const size_t end = capture && offset < prefix ? prefix : prompt.size();
+                const int count = std::min<size_t>(llama_n_batch(state.context.get()), end - offset);
                 decode(state, prompt.data() + offset, count);
                 offset += count;
+                if (capture && offset == prefix) {
+                    std::vector<uint8_t> bytes(llama_state_seq_get_size(state.context.get(), 0));
+                    if (bytes.empty() || llama_state_seq_get_data(state.context.get(), bytes.data(), bytes.size(), 0) != bytes.size()) {
+                        throw std::runtime_error("Cannot capture prompt checkpoint");
+                    }
+                    state.checkpoint_tokens.assign(prompt.begin(), prompt.begin() + prefix);
+                    state.checkpoint_bytes = std::move(bytes);
+                }
             }
-            state.stats[0] = prompt.size() - prefix;
+            state.prev_prompt = prompt;
+            state.stats[0] = prompt.size() - reused;
             state.stats[1] = state.stats[0] / seconds_since(prompt_start);
             const auto generation_start = std::chrono::steady_clock::now();
             std::string output;
@@ -199,7 +218,7 @@ Java_tw_luitl_noveltranslator_local_LlamaNative_nativeGenerate(
             return java_string(env, output);
         } catch (...) {
             llama_memory_clear(llama_get_memory(state.context.get()), true);
-            state.previous.clear();
+            state.prev_prompt.clear();
             throw;
         }
     } catch (const std::exception & error) {
