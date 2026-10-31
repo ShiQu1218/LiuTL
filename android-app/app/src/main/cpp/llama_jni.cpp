@@ -3,11 +3,11 @@
 #include "llama.h"
 #include "chat.h"
 #include "common.h"
-#include "sampling.h"
 
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <codecvt>
 #include <cstdlib>
 #include <locale>
@@ -86,6 +86,28 @@ void decode(Session & state, llama_token * tokens, int count) {
     if (result != 0) throw std::runtime_error("Prompt decode failed (" + std::to_string(result) + "): " + native_error);
 }
 
+// Greedy pick checked against the grammar; only a rejected argmax pays for masking the whole
+// vocabulary, which with a 128k vocabulary otherwise dominates per-token time.
+llama_token sample_greedy(llama_context * context, const llama_vocab * vocab, llama_sampler * grammar,
+                          std::vector<llama_token_data> & candidates) {
+    const float * logits = llama_get_logits_ith(context, -1);
+    const int n_vocab = llama_vocab_n_tokens(vocab);
+    const auto best = static_cast<llama_token>(std::max_element(logits, logits + n_vocab) - logits);
+    llama_token_data single{best, logits[best], 0.0f};
+    llama_token_data_array one{&single, 1, -1, false};
+    llama_sampler_apply(grammar, &one);
+    if (std::isfinite(single.logit)) return best;
+
+    candidates.resize(n_vocab);
+    for (int id = 0; id < n_vocab; ++id) candidates[id] = {id, logits[id], 0.0f};
+    llama_token_data_array all{candidates.data(), candidates.size(), -1, false};
+    llama_sampler_apply(grammar, &all);
+    const auto allowed = std::max_element(all.data, all.data + all.size,
+        [](const llama_token_data & a, const llama_token_data & b) { return a.logit < b.logit; });
+    if (!std::isfinite(allowed->logit)) throw std::runtime_error("Grammar rejected every token");
+    return allowed->id;
+}
+
 double seconds_since(std::chrono::steady_clock::time_point start) {
     return std::max(1e-9, std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count());
 }
@@ -153,14 +175,12 @@ Java_tw_luitl_noveltranslator_local_LlamaNative_nativeGenerate(
             if (prompt.empty() || prompt.size() + static_cast<size_t>(max_tokens) > llama_n_ctx(state.context.get())) {
                 throw std::runtime_error("Prompt and output budget exceed the model context size");
             }
-            common_params_sampling params;
-            params.temp = 0.0f;
-            params.samplers = {COMMON_SAMPLER_TYPE_TEMPERATURE};
             const auto grammar_text = utf8(env, grammar);
             if (grammar_text.empty()) throw std::runtime_error("Grammar must not be empty");
-            params.grammar = {COMMON_GRAMMAR_TYPE_USER, grammar_text};
-            common_sampler_ptr sampler(common_sampler_init(state.model.get(), params));
+            std::unique_ptr<llama_sampler, decltype(&llama_sampler_free)> sampler(
+                llama_sampler_init_grammar(vocab, grammar_text.c_str(), "root"), llama_sampler_free);
             if (!sampler) throw std::runtime_error("Cannot initialize grammar sampler");
+            std::vector<llama_token_data> candidates;
 
             const auto memory = llama_get_memory(state.context.get());
             size_t prefix = 0;
@@ -203,18 +223,22 @@ Java_tw_luitl_noveltranslator_local_LlamaNative_nativeGenerate(
                                 prompt.size() - reused, reused, state.stats[1]);
             const auto generation_start = std::chrono::steady_clock::now();
             std::string output;
+            double sample_seconds = 0;
             for (int i = 0; i < max_tokens; ++i) {
                 check_cancelled(state);
-                auto token = common_sampler_sample(sampler.get(), state.context.get(), -1, true);
+                const auto sample_start = std::chrono::steady_clock::now();
+                auto token = sample_greedy(state.context.get(), vocab, sampler.get(), candidates);
+                sample_seconds += seconds_since(sample_start);
                 check_cancelled(state);
                 if (llama_vocab_is_eog(vocab, token)) break;
-                common_sampler_accept(sampler.get(), token, true);
+                llama_sampler_accept(sampler.get(), token);
                 output += common_token_to_piece(vocab, token, false);
                 decode(state, &token, 1);
                 ++state.stats[2];
                 if (static_cast<int>(state.stats[2]) % 16 == 0) {
-                    __android_log_print(ANDROID_LOG_INFO, "llama_jni", "generated %d tokens, %.1f tok/s",
-                                        static_cast<int>(state.stats[2]), state.stats[2] / seconds_since(generation_start));
+                    __android_log_print(ANDROID_LOG_INFO, "llama_jni", "generated %d tokens, %.1f tok/s, sampling %.0f%%",
+                                        static_cast<int>(state.stats[2]), state.stats[2] / seconds_since(generation_start),
+                                        100.0 * sample_seconds / seconds_since(generation_start));
                 }
             }
             check_cancelled(state);
