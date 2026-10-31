@@ -1,0 +1,236 @@
+#include <jni.h>
+#include <android/log.h>
+#include "llama.h"
+#include "chat.h"
+#include "common.h"
+#include "sampling.h"
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <codecvt>
+#include <cstdlib>
+#include <locale>
+#include <memory>
+#include <mutex>
+#include <stdexcept>
+
+namespace {
+thread_local std::string native_error;
+
+struct Cancelled : std::runtime_error {
+    Cancelled() : std::runtime_error("Generation cancelled") {}
+};
+
+struct Session {
+    std::unique_ptr<llama_model, decltype(&llama_model_free)> model{nullptr, llama_model_free};
+    std::unique_ptr<llama_context, decltype(&llama_free)> context{nullptr, llama_free};
+    common_chat_templates_ptr templates;
+    std::atomic<bool> cancelled{false};
+    std::vector<llama_token> previous;
+    double stats[4] = {};
+};
+
+Session & session(jlong handle) {
+    if (!handle) throw std::runtime_error("No model is loaded");
+    return *reinterpret_cast<Session *>(handle);
+}
+
+std::string utf8(JNIEnv * env, jstring value) {
+    if (!value) throw std::runtime_error("String argument must not be null");
+    const jchar * chars = env->GetStringChars(value, nullptr);
+    if (!chars) throw std::runtime_error("Cannot read Java string");
+    std::u16string text(reinterpret_cast<const char16_t *>(chars), env->GetStringLength(value));
+    env->ReleaseStringChars(value, chars);
+    return std::wstring_convert<std::codecvt_utf8_utf16<char16_t>, char16_t>{}.to_bytes(text);
+}
+
+jstring java_string(JNIEnv * env, const std::string & value) {
+    const auto text = std::wstring_convert<std::codecvt_utf8_utf16<char16_t>, char16_t>{}.from_bytes(value);
+    return env->NewString(reinterpret_cast<const jchar *>(text.data()), text.size());
+}
+
+void java_error(JNIEnv * env, const std::exception & error) {
+    if (env->ExceptionCheck()) return;
+    const char * type = dynamic_cast<const Cancelled *>(&error)
+        ? "java/util/concurrent/CancellationException" : "java/lang/IllegalStateException";
+    env->ThrowNew(env->FindClass(type), error.what());
+}
+
+void check_cancelled(const Session & state) {
+    if (state.cancelled.load()) throw Cancelled();
+}
+
+common_chat_params format_prompt(Session & state, const std::string & system, const std::string & user) {
+    common_chat_templates_inputs inputs;
+    common_chat_msg system_message;
+    system_message.role = "system";
+    system_message.content = system;
+    common_chat_msg user_message;
+    user_message.role = "user";
+    user_message.content = user;
+    inputs.messages = {system_message, user_message};
+    inputs.enable_thinking = false;
+    inputs.add_generation_prompt = true;
+    inputs.use_jinja = true;
+    return common_chat_templates_apply(state.templates.get(), inputs);
+}
+
+void decode(Session & state, llama_token * tokens, int count) {
+    check_cancelled(state);
+    native_error.clear();
+    const int result = llama_decode(state.context.get(), llama_batch_get_one(tokens, count));
+    check_cancelled(state);
+    if (result != 0) throw std::runtime_error("Prompt decode failed (" + std::to_string(result) + "): " + native_error);
+    state.previous.insert(state.previous.end(), tokens, tokens + count);
+}
+
+double seconds_since(std::chrono::steady_clock::time_point start) {
+    return std::max(1e-9, std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count());
+}
+}
+
+extern "C" JNIEXPORT jlong JNICALL
+Java_tw_luitl_noveltranslator_local_LlamaNative_nativeLoad(
+    JNIEnv * env, jobject, jstring path, jint n_ctx, jint n_threads, jint n_gpu_layers) {
+    try {
+        if (n_ctx <= 0 || n_threads <= 0 || n_gpu_layers < 0) throw std::runtime_error("Invalid model parameters");
+        static std::once_flag initialized;
+        std::call_once(initialized, [] {
+            // Android exposes the vendor driver directly instead of an /etc/OpenCL/vendors directory.
+            setenv("OCL_ICD_FILENAMES", "libOpenCL.so", 0);
+            llama_log_set([](ggml_log_level level, const char * text, void *) {
+                if (level == GGML_LOG_LEVEL_ERROR) native_error = text;
+                __android_log_write(level == GGML_LOG_LEVEL_ERROR ? ANDROID_LOG_ERROR : ANDROID_LOG_DEBUG, "llama", text);
+            }, nullptr);
+            llama_backend_init();
+        });
+        auto state = std::make_unique<Session>();
+        auto model_params = llama_model_default_params();
+        model_params.load_mode = LLAMA_LOAD_MODE_MMAP;
+        model_params.n_gpu_layers = n_gpu_layers;
+        native_error.clear();
+        state->model.reset(llama_model_load_from_file(utf8(env, path).c_str(), model_params));
+        if (!state->model) throw std::runtime_error("Model load failed: " + native_error);
+        const char * chat_template = llama_model_chat_template(state->model.get(), nullptr);
+        if (!chat_template || !*chat_template) throw std::runtime_error("Model has no embedded chat template");
+        state->templates = common_chat_templates_init(state->model.get(), "");
+        format_prompt(*state, "System prompt", "User message");
+        auto context_params = llama_context_default_params();
+        context_params.n_ctx = n_ctx;
+        context_params.n_batch = std::min(n_ctx, 512);
+        context_params.n_ubatch = context_params.n_batch;
+        context_params.n_threads = n_threads;
+        context_params.n_threads_batch = n_threads;
+        context_params.abort_callback = [](void * data) { return static_cast<Session *>(data)->cancelled.load(); };
+        context_params.abort_callback_data = state.get();
+        native_error.clear();
+        state->context.reset(llama_init_from_model(state->model.get(), context_params));
+        if (!state->context) throw std::runtime_error("Context creation failed: " + native_error);
+        return reinterpret_cast<jlong>(state.release());
+    } catch (const std::exception & error) {
+        java_error(env, error);
+        return 0;
+    }
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_tw_luitl_noveltranslator_local_LlamaNative_nativeFree(JNIEnv *, jobject, jlong handle) {
+    delete reinterpret_cast<Session *>(handle);
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_tw_luitl_noveltranslator_local_LlamaNative_nativeGenerate(
+    JNIEnv * env, jobject, jlong handle, jstring system, jstring user, jstring grammar, jint max_tokens) {
+    try {
+        auto & state = session(handle);
+        try {
+            check_cancelled(state);
+            std::fill(std::begin(state.stats), std::end(state.stats), 0.0);
+            if (max_tokens <= 0) throw std::runtime_error("Maximum token count must be positive");
+            const auto formatted = format_prompt(state, utf8(env, system), utf8(env, user));
+            const auto vocab = llama_model_get_vocab(state.model.get());
+            auto prompt = common_tokenize(vocab, formatted.prompt.str(), true, true);
+            if (prompt.empty() || prompt.size() + static_cast<size_t>(max_tokens) > llama_n_ctx(state.context.get())) {
+                throw std::runtime_error("Prompt and output budget exceed the model context size");
+            }
+            common_params_sampling params;
+            params.temp = 0.0f;
+            params.samplers = {COMMON_SAMPLER_TYPE_TEMPERATURE};
+            const auto grammar_text = utf8(env, grammar);
+            if (grammar_text.empty()) throw std::runtime_error("Grammar must not be empty");
+            params.grammar = {COMMON_GRAMMAR_TYPE_USER, grammar_text};
+            common_sampler_ptr sampler(common_sampler_init(state.model.get(), params));
+            if (!sampler) throw std::runtime_error("Cannot initialize grammar sampler");
+
+            const auto memory = llama_get_memory(state.context.get());
+            size_t prefix = 0;
+            while (prefix < prompt.size() && prefix < state.previous.size() && prompt[prefix] == state.previous[prefix]) ++prefix;
+            // Decode at least the final prompt token to restore the next-token logits.
+            prefix = std::min(prefix, prompt.size() - 1);
+            if (!llama_memory_seq_rm(memory, 0, prefix, -1)) {
+                // Recurrent model memory may not support removing a partial sequence.
+                llama_memory_clear(memory, true);
+                prefix = 0;
+            }
+            state.previous.resize(prefix);
+            const auto prompt_start = std::chrono::steady_clock::now();
+            for (size_t offset = prefix; offset < prompt.size();) {
+                const int count = std::min<size_t>(llama_n_batch(state.context.get()), prompt.size() - offset);
+                decode(state, prompt.data() + offset, count);
+                offset += count;
+            }
+            state.stats[0] = prompt.size() - prefix;
+            state.stats[1] = state.stats[0] / seconds_since(prompt_start);
+            const auto generation_start = std::chrono::steady_clock::now();
+            std::string output;
+            for (int i = 0; i < max_tokens; ++i) {
+                check_cancelled(state);
+                auto token = common_sampler_sample(sampler.get(), state.context.get(), -1, true);
+                check_cancelled(state);
+                if (llama_vocab_is_eog(vocab, token)) break;
+                common_sampler_accept(sampler.get(), token, true);
+                output += common_token_to_piece(vocab, token, false);
+                decode(state, &token, 1);
+                ++state.stats[2];
+            }
+            check_cancelled(state);
+            state.stats[3] = state.stats[2] / seconds_since(generation_start);
+            return java_string(env, output);
+        } catch (...) {
+            llama_memory_clear(llama_get_memory(state.context.get()), true);
+            state.previous.clear();
+            throw;
+        }
+    } catch (const std::exception & error) {
+        java_error(env, error);
+        return nullptr;
+    }
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_tw_luitl_noveltranslator_local_LlamaNative_nativeCancel(JNIEnv * env, jobject, jlong handle) {
+    try { session(handle).cancelled.store(true); } catch (const std::exception & error) { java_error(env, error); }
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_tw_luitl_noveltranslator_local_LlamaNative_nativeResetCancel(JNIEnv * env, jobject, jlong handle) {
+    try { session(handle).cancelled.store(false); } catch (const std::exception & error) { java_error(env, error); }
+}
+
+extern "C" JNIEXPORT jdoubleArray JNICALL
+Java_tw_luitl_noveltranslator_local_LlamaNative_nativeLastStats(JNIEnv * env, jobject, jlong handle) {
+    try {
+        auto & state = session(handle);
+        auto result = env->NewDoubleArray(4);
+        if (result) env->SetDoubleArrayRegion(result, 0, 4, state.stats);
+        return result;
+    } catch (const std::exception & error) { java_error(env, error); return nullptr; }
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_tw_luitl_noveltranslator_local_LlamaNative_nativeCountTokens(JNIEnv * env, jobject, jlong handle, jstring text) {
+    try {
+        return common_tokenize(session(handle).context.get(), utf8(env, text), false, false).size();
+    } catch (const std::exception & error) { java_error(env, error); return 0; }
+}

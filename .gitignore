@@ -18,6 +18,8 @@ Thumbs.db
 
 # Android / Gradle
 .gradle/
+.kotlin/
+.cxx/
 **/build/
 captures/
 *.apk
