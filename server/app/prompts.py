@@ -4,7 +4,7 @@ import json
 from typing import Any, Iterable
 
 from .glossary import GlossaryTerm
-from .models import TranslationContentType
+from .models import PrecedingContextItem, TranslationContentType
 
 
 _PROFILE_INSTRUCTIONS: dict[TranslationContentType, str] = {
@@ -44,8 +44,11 @@ def build_translation_system_prompt(
 
     prompt = (
         "You are a precise translation engine, not a conversational assistant. "
-        "Translate every input segment independently into the requested target "
-        "language. Each text value must contain only the complete, direct "
+        "Translate every item in items accurately into the requested target "
+        "language. Use any provided precedingContext and neighboring segments to "
+        "maintain consistent character voice, pronouns, honorifics, tone, and "
+        "continuity, but never translate or include precedingContext in "
+        "translations. Each text value must contain only the complete, direct "
         "translation of its matching source segment. Do not add translator notes, "
         "comments, explanations, glosses, labels, alternatives, summaries, "
         "introductions, conclusions, markdown, or any other text that is not part "
@@ -154,3 +157,30 @@ def translation_response_schema(*, collect_term_candidates: bool) -> dict[str, A
         }
         schema["required"].append("termCandidates")
     return schema
+
+
+def build_translation_user_payload(
+    *,
+    source_language: str,
+    target_language: str,
+    items: Iterable[dict[str, str]],
+    preceding_context: Iterable[PrecedingContextItem] = (),
+) -> str:
+    """Serialize the translation request payload sent as user input to a model."""
+
+    payload: dict[str, Any] = {
+        "sourceLanguage": source_language,
+        "targetLanguage": target_language,
+        "items": list(items),
+    }
+    context_entries = [
+        (
+            {"source": item.source, "translation": item.translation}
+            if item.translation is not None
+            else {"source": item.source}
+        )
+        for item in preceding_context
+    ]
+    if context_entries:
+        payload["precedingContext"] = context_entries
+    return json.dumps(payload, ensure_ascii=False, separators=(",", ":"))

@@ -27,6 +27,12 @@ import tw.luitl.noveltranslator.translation.TranslationCacheMode
 import tw.luitl.noveltranslator.translation.TranslationProvider
 
 @Serializable
+data class PrecedingContextItem(
+    val source: String,
+    val translation: String? = null,
+)
+
+@Serializable
 data class TranslationRequest(
     val chapterKey: String,
     val sourceLanguage: String,
@@ -36,6 +42,7 @@ data class TranslationRequest(
     val provider: String = TranslationProvider.LOCAL_SERVER.wireName,
     val context: TranslationRequestContext? = null,
     val cacheMode: TranslationCacheMode? = null,
+    val precedingContext: List<PrecedingContextItem>? = null,
 )
 
 /**
@@ -329,12 +336,16 @@ class TranslationApiClient(
                 }
                 val errorCode = apiError?.code?.takeIf(String::isNotBlank)
                 val detail = apiError?.message?.takeIf(String::isNotBlank)
-                val normalizedErrorCode = if (
-                    errorCode == null && isContextUnsupported(response.code, body, payload)
-                ) {
-                    "context_unsupported"
-                } else {
-                    errorCode
+                val normalizedErrorCode = when {
+                    errorCode != null -> errorCode
+                    isContextUnsupported(response.code, body, payload) &&
+                        isPrecedingContextUnsupported(response.code, body, payload) ->
+                        "context_and_preceding_context_unsupported"
+                    isPrecedingContextUnsupported(response.code, body, payload) ->
+                        "preceding_context_unsupported"
+                    isContextUnsupported(response.code, body, payload) ->
+                        "context_unsupported"
+                    else -> null
                 }
                 throw TranslationApiException(
                     "$statusHint（HTTP ${response.code}" +
@@ -381,6 +392,15 @@ class TranslationApiClient(
     ): Boolean = responseCode == 422 &&
         payload.context != null &&
         body.contains("\"context\"") &&
+        (body.contains("extra_forbidden") || body.contains("value_error.extra"))
+
+    private fun isPrecedingContextUnsupported(
+        responseCode: Int,
+        body: String,
+        payload: TranslationRequest,
+    ): Boolean = responseCode == 422 &&
+        !payload.precedingContext.isNullOrEmpty() &&
+        body.contains("\"precedingContext\"") &&
         (body.contains("extra_forbidden") || body.contains("value_error.extra"))
 
     companion object {

@@ -3,7 +3,9 @@ from __future__ import annotations
 import asyncio
 import hmac
 import json
+import re
 import sqlite3
+import unicodedata
 from collections.abc import AsyncIterator, Awaitable
 from contextlib import asynccontextmanager
 from typing import TypeVar
@@ -700,12 +702,12 @@ def create_app(
                 unique_missing.setdefault(identity.key, identity)
 
         fresh_values: dict[str, str] = {}
-        blank_writes: list[CacheWrite] = []
+        passthrough_writes: list[CacheWrite] = []
         translatable: list[tuple[str, CacheIdentity]] = []
         for index, (cache_key, identity) in enumerate(unique_missing.items()):
-            if not identity.source_text.strip():
+            if _is_non_translatable_text(identity.source_text):
                 fresh_values[cache_key] = identity.source_text
-                blank_writes.append(
+                passthrough_writes.append(
                     CacheWrite(identity=identity, translated_text=identity.source_text)
                 )
             else:
@@ -731,16 +733,24 @@ def create_app(
                 segments: list[SourceSegment],
                 *,
                 collect_candidates: bool,
+                include_preceding_context: bool = True,
             ) -> TranslationResult:
+                context_window = (
+                    payload.preceding_context if include_preceding_context else ()
+                )
                 if provider is TranslationProvider.LOCAL_SERVER:
-                    return await request.app.state.lm_studio.translate(
-                        segments,
-                        source_language=payload.source_language,
-                        target_language=payload.target_language,
-                        model=selected_model,
-                        glossary_terms=matched_terms,
-                        content_type=resolved_context.content_type,
-                        collect_term_candidates=collect_candidates,
+                    return await _await_or_cancel_on_disconnect(
+                        request,
+                        request.app.state.lm_studio.translate(
+                            segments,
+                            source_language=payload.source_language,
+                            target_language=payload.target_language,
+                            model=selected_model,
+                            glossary_terms=matched_terms,
+                            content_type=resolved_context.content_type,
+                            collect_term_candidates=collect_candidates,
+                            preceding_context=context_window,
+                        ),
                     )
                 if provider is TranslationProvider.CHATGPT_WEB:
                     return await _await_or_cancel_on_disconnect(
@@ -753,17 +763,22 @@ def create_app(
                             glossary_terms=matched_terms,
                             content_type=resolved_context.content_type,
                             collect_term_candidates=collect_candidates,
+                            preceding_context=context_window,
                         ),
                     )
-                return await request.app.state.cloud_providers.translate(
-                    provider,
-                    segments,
-                    source_language=payload.source_language,
-                    target_language=payload.target_language,
-                    model=selected_model,
-                    glossary_terms=matched_terms,
-                    content_type=resolved_context.content_type,
-                    collect_term_candidates=collect_candidates,
+                return await _await_or_cancel_on_disconnect(
+                    request,
+                    request.app.state.cloud_providers.translate(
+                        provider,
+                        segments,
+                        source_language=payload.source_language,
+                        target_language=payload.target_language,
+                        model=selected_model,
+                        glossary_terms=matched_terms,
+                        content_type=resolved_context.content_type,
+                        collect_term_candidates=collect_candidates,
+                        preceding_context=context_window,
+                    ),
                 )
 
             translation_result = await translate_segments(
@@ -786,6 +801,7 @@ def create_app(
                 repair_result = await translate_segments(
                     repair_segments,
                     collect_candidates=False,
+                    include_preceding_context=False,
                 )
                 for source_id, plan in repair_plans.items():
                     translated_by_id[source_id] = plan.render(
@@ -813,7 +829,9 @@ def create_app(
                 )
 
         if use_persistent_cache:
-            await request.app.state.cache.put_many([*blank_writes, *translated_writes])
+            await request.app.state.cache.put_many(
+                [*passthrough_writes, *translated_writes]
+            )
         if candidate_analysis_succeeded and term_candidates:
             await request.app.state.glossary.record_candidates(
                 resolved_context,
@@ -903,6 +921,16 @@ def _validate_runtime_limits(payload: TranslateRequest, settings: Settings) -> N
             "batch_text_too_large",
             f"combined text exceeds MAX_BATCH_CHARS ({settings.max_batch_chars})",
         )
+
+
+_LINK_MARKER_PATTERN = re.compile(r"\[\[NT_LINK_\d+_(?:START|END)\]\]")
+
+
+def _is_non_translatable_text(text: str) -> bool:
+    """Return True when text has no Unicode letters after removing link markers."""
+
+    stripped = _LINK_MARKER_PATTERN.sub("", text)
+    return not any(unicodedata.category(ch).startswith("L") for ch in stripped)
 
 
 def _model_ids_match(configured_model: str, advertised_model: str) -> bool:

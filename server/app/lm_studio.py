@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 from collections.abc import Iterable, Iterator, Mapping
@@ -10,8 +11,16 @@ import httpx
 
 from .config import Settings
 from .glossary import GlossaryCandidate, GlossaryTerm
-from .models import MODEL_ID_MAX_LENGTH, TranslationContentType
-from .prompts import build_translation_system_prompt, translation_response_schema
+from .models import (
+    MODEL_ID_MAX_LENGTH,
+    PrecedingContextItem,
+    TranslationContentType,
+)
+from .prompts import (
+    build_translation_system_prompt,
+    build_translation_user_payload,
+    translation_response_schema,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -74,6 +83,10 @@ class LMStudioClient:
             transport=transport,
             trust_env=False,
         )
+        # Local models share limited GPU/system memory; serialize inference calls
+        # at the single-request leaf so concurrent requests never overlap and
+        # recursive split-and-retry in translate() cannot deadlock.
+        self._inference_semaphore = asyncio.Semaphore(1)
 
     async def close(self) -> None:
         await self._client.aclose()
@@ -144,12 +157,14 @@ class LMStudioClient:
         glossary_terms: Iterable[GlossaryTerm] = (),
         content_type: TranslationContentType = TranslationContentType.GENERIC,
         collect_term_candidates: bool = False,
+        preceding_context: Iterable[PrecedingContextItem] = (),
     ) -> TranslationResult:
         """Translate a batch, splitting it in half when the model output is
         incomplete or malformed so smaller requests can still succeed."""
 
         segment_list = list(segments)
         glossary = tuple(glossary_terms)
+        context_items = tuple(preceding_context)
         try:
             return await self._translate_once(
                 segment_list,
@@ -159,6 +174,7 @@ class LMStudioClient:
                 glossary_terms=glossary,
                 content_type=content_type,
                 collect_term_candidates=collect_term_candidates,
+                preceding_context=context_items,
             )
         except LMStudioError as exc:
             if len(segment_list) <= 1 or exc.code not in _SPLITTABLE_ERROR_CODES:
@@ -176,6 +192,7 @@ class LMStudioClient:
                     glossary_terms=glossary,
                     content_type=content_type,
                     collect_term_candidates=collect_term_candidates,
+                    preceding_context=context_items,
                 )
             )
         translations: dict[str, str] = {}
@@ -197,6 +214,7 @@ class LMStudioClient:
         glossary_terms: Iterable[GlossaryTerm] = (),
         content_type: TranslationContentType = TranslationContentType.GENERIC,
         collect_term_candidates: bool = False,
+        preceding_context: Iterable[PrecedingContextItem] = (),
     ) -> TranslationResult:
         segment_list = list(segments)
         glossary = tuple(glossary_terms)
@@ -207,15 +225,15 @@ class LMStudioClient:
             "max_tokens": self.settings.lm_studio_max_tokens,
             "stream": False,
             "response_format": {
-                    "type": "json_schema",
-                    "json_schema": {
-                        "name": "translation_response",
-                        "strict": True,
-                        "schema": translation_response_schema(
-                            collect_term_candidates=collect_term_candidates
-                        ),
-                    },
+                "type": "json_schema",
+                "json_schema": {
+                    "name": "translation_response",
+                    "strict": True,
+                    "schema": translation_response_schema(
+                        collect_term_candidates=collect_term_candidates
+                    ),
                 },
+            },
             "messages": [
                 {
                     "role": "system",
@@ -227,26 +245,24 @@ class LMStudioClient:
                 },
                 {
                     "role": "user",
-                    "content": json.dumps(
-                        {
-                            "sourceLanguage": source_language,
-                            "targetLanguage": target_language,
-                            "items": [
-                                {"id": segment.id, "text": segment.text}
-                                for segment in segment_list
-                            ],
-                        },
-                        ensure_ascii=False,
-                        separators=(",", ":"),
+                    "content": build_translation_user_payload(
+                        source_language=source_language,
+                        target_language=target_language,
+                        items=[
+                            {"id": segment.id, "text": segment.text}
+                            for segment in segment_list
+                        ],
+                        preceding_context=preceding_context,
                     ),
                 },
             ],
         }
 
         try:
-            response = await self._client.post(
-                "chat/completions", json=request_payload
-            )
+            async with self._inference_semaphore:
+                response = await self._client.post(
+                    "chat/completions", json=request_payload
+                )
         except httpx.TimeoutException as exc:
             raise LMStudioError(
                 504,
@@ -282,6 +298,7 @@ class LMStudioClient:
             content,
             expected_sources,
             collect_term_candidates=collect_term_candidates,
+            allow_plain_text_fallback=False,
         )
 
 
@@ -328,6 +345,37 @@ def _extract_message_content(payload: Any) -> str:
     )
 
 
+_REASONING_TAG_NAMES = "think|thinking|thought|analysis|reasoning"
+_CLOSED_REASONING_TAG_PATTERN = re.compile(
+    rf"<({_REASONING_TAG_NAMES})>.*?</\1>",
+    flags=re.IGNORECASE | re.DOTALL,
+)
+_STRAY_CLOSING_REASONING_TAG_PATTERN = re.compile(
+    rf"^.*?</(?:{_REASONING_TAG_NAMES})>",
+    flags=re.IGNORECASE | re.DOTALL,
+)
+_UNCLOSED_LEADING_REASONING_TAG_PATTERN = re.compile(
+    rf"^\s*<(?:{_REASONING_TAG_NAMES})>\s*",
+    flags=re.IGNORECASE,
+)
+_TRANSLATION_TEXT_FIELD_NAMES = (
+    "text",
+    "translation",
+    "translatedText",
+    "translated_text",
+    "translated",
+    "target",
+    "output",
+    "content",
+)
+_JSON_FRAGMENT_KEY_PATTERN = re.compile(
+    r'"(?:translations|termCandidates|translatedText|translated_text|'
+    r'translation|id|text|items|results|data)"\s*:',
+    flags=re.IGNORECASE,
+)
+_TRAILING_DIGITS_PATTERN = re.compile(r"(\d+)$")
+
+
 def parse_translation_content(
     content: str, expected_sources: dict[str, str]
 ) -> dict[str, str]:
@@ -341,65 +389,59 @@ def parse_translation_result(
     expected_sources: dict[str, str],
     *,
     collect_term_candidates: bool = False,
+    allow_plain_text_fallback: bool = True,
 ) -> TranslationResult:
     """Extract translations and optional terminology from JSON model output."""
 
-    cleaned = re.sub(
-        r"<(think|analysis)>.*?</\1>",
-        "",
-        content,
-        flags=re.IGNORECASE | re.DOTALL,
-    ).strip()
-    json_candidates = [cleaned]
-    json_candidates.extend(
-        match.group(1).strip()
-        for match in re.finditer(
-            r"```(?:json)?\s*(.*?)```", cleaned, flags=re.IGNORECASE | re.DOTALL
+    cleaned, has_unclosed_reasoning = _strip_reasoning_tags(content)
+    expected_ids = tuple(expected_sources.keys())
+    candidates = _extract_json_candidates(cleaned)
+
+    for value in _decode_json_values(candidates):
+        result = _normalise_translation_payload(
+            value,
+            collect_term_candidates,
+            expected_ids=expected_ids,
         )
-    )
-
-    decoder = json.JSONDecoder()
-    parsed_values: list[Any] = []
-    for candidate in json_candidates:
-        try:
-            parsed_values.append(json.loads(candidate))
-        except json.JSONDecodeError:
-            for match in re.finditer(r"[\[{]", candidate):
-                try:
-                    value, _ = decoder.raw_decode(candidate[match.start() :])
-                except json.JSONDecodeError:
-                    continue
-                parsed_values.append(value)
-
-    for value in parsed_values:
-        result = _normalise_translation_payload(value, collect_term_candidates)
         if result is None:
             continue
-        translations, term_candidates = result
-        if translations.keys() != expected_sources.keys():
+        raw_translations, term_candidates = result
+        remapped = _remap_translation_ids(
+            raw_translations,
+            expected_ids,
+            require_all=True,
+        )
+        if remapped is None:
             continue
-        translations = {
-            segment_id: _clean_translation_text(
-                translated_text,
-                expected_sources[segment_id],
-            )
-            for segment_id, translated_text in translations.items()
-        }
-        if any(
-            expected_sources[segment_id].strip() and not translated_text.strip()
-            for segment_id, translated_text in translations.items()
-        ):
+        cleaned_translations = _clean_and_validate_translations(
+            remapped,
+            expected_sources,
+        )
+        if cleaned_translations is None:
             continue
         return TranslationResult(
             translations={
-                segment_id: translations[segment_id] for segment_id in expected_sources
+                segment_id: cleaned_translations[segment_id]
+                for segment_id in expected_sources
             },
             term_candidates=tuple(term_candidates),
         )
 
-    labelled_translations = _parse_labelled_translations(cleaned, expected_sources)
-    if labelled_translations is not None:
-        return TranslationResult(translations=labelled_translations)
+    if not has_unclosed_reasoning:
+        labelled_translations = _parse_labelled_translations(
+            cleaned,
+            expected_sources,
+        )
+        if labelled_translations is not None:
+            return TranslationResult(translations=labelled_translations)
+
+        if allow_plain_text_fallback and len(expected_sources) == 1:
+            plain_translations = _parse_single_segment_plain_text(
+                cleaned,
+                expected_sources,
+            )
+            if plain_translations is not None:
+                return TranslationResult(translations=plain_translations)
 
     raise LMStudioError(
         502,
@@ -408,9 +450,247 @@ def parse_translation_result(
     )
 
 
+def extract_partial_translations(
+    content: str,
+    expected_sources: dict[str, str],
+    *,
+    collect_term_candidates: bool = False,
+) -> TranslationResult | None:
+    """Extract any valid subset of expected translation ids from JSON output."""
+
+    if not expected_sources or not content.strip():
+        return None
+
+    cleaned, _ = _strip_reasoning_tags(content)
+    expected_ids = tuple(expected_sources.keys())
+    candidates = _extract_json_candidates(cleaned)
+
+    best_translations: dict[str, str] = {}
+    best_term_candidates: tuple[GlossaryCandidate, ...] = ()
+
+    for value in _decode_json_values(candidates):
+        result = _normalise_translation_payload(
+            value,
+            collect_term_candidates,
+            expected_ids=expected_ids,
+            allow_partial_items=True,
+        )
+        if result is None:
+            continue
+        raw_translations, term_candidates = result
+        remapped = _remap_translation_ids(
+            raw_translations,
+            expected_ids,
+            require_all=False,
+        )
+        if not remapped:
+            continue
+        cleaned_subset = _clean_partial_translations(remapped, expected_sources)
+        if len(cleaned_subset) > len(best_translations):
+            best_translations = cleaned_subset
+            best_term_candidates = tuple(term_candidates)
+
+    if not best_translations:
+        salvaged_items = _extract_individual_item_objects(candidates, expected_sources)
+        if salvaged_items:
+            best_translations = salvaged_items
+
+    if not best_translations:
+        return None
+
+    ordered = {
+        segment_id: best_translations[segment_id]
+        for segment_id in expected_sources
+        if segment_id in best_translations
+    }
+    return TranslationResult(
+        translations=ordered,
+        term_candidates=best_term_candidates,
+    )
+
+
+def _strip_reasoning_tags(content: str) -> tuple[str, bool]:
+    cleaned = _CLOSED_REASONING_TAG_PATTERN.sub("", content)
+    if _STRAY_CLOSING_REASONING_TAG_PATTERN.search(cleaned):
+        cleaned = _STRAY_CLOSING_REASONING_TAG_PATTERN.sub("", cleaned, count=1)
+    cleaned = cleaned.strip()
+    has_unclosed = _UNCLOSED_LEADING_REASONING_TAG_PATTERN.match(cleaned) is not None
+    return cleaned, has_unclosed
+
+
+def _extract_json_candidates(cleaned: str) -> list[str]:
+    candidates: list[str] = [cleaned]
+    for match in re.finditer(
+        r"```(?:json)?\s*(.*?)```",
+        cleaned,
+        flags=re.IGNORECASE | re.DOTALL,
+    ):
+        inner = match.group(1).strip()
+        if inner and inner not in candidates:
+            candidates.append(inner)
+    unclosed_fence = re.search(
+        r"```(?:json)?\s*(.+)$",
+        cleaned,
+        flags=re.IGNORECASE | re.DOTALL,
+    )
+    if unclosed_fence is not None:
+        inner = unclosed_fence.group(1).strip()
+        if inner and inner not in candidates:
+            candidates.append(inner)
+    return candidates
+
+
+def _decode_json_values(candidates: list[str]) -> Iterator[Any]:
+    decoder = json.JSONDecoder()
+    for replace_smart_quotes in (None, False, True):
+        for raw_candidate in candidates:
+            if replace_smart_quotes is None:
+                candidate = raw_candidate
+            else:
+                candidate = _repair_json_text(
+                    raw_candidate,
+                    replace_smart_quotes=replace_smart_quotes,
+                )
+                if candidate == raw_candidate:
+                    continue
+            try:
+                yield json.loads(candidate)
+            except json.JSONDecodeError:
+                for match in re.finditer(r"[\[{]", candidate):
+                    try:
+                        value, _ = decoder.raw_decode(candidate[match.start() :])
+                    except json.JSONDecodeError:
+                        continue
+                    yield value
+
+
+def _repair_json_text(text: str, *, replace_smart_quotes: bool = False) -> str:
+    """Repair common LLM JSON syntax errors conservatively.
+
+    Fixes unescaped raw newlines/tabs inside JSON strings and trailing commas
+    before ``}`` or ``]`` outside strings. Optionally normalizes curly double
+    quotes as a last-resort fallback.
+    """
+
+    source = text
+    if replace_smart_quotes:
+        source = source.replace("\u201c", '"').replace("\u201d", '"')
+
+    out: list[str] = []
+    in_string = False
+    escaped = False
+    length = len(source)
+    index = 0
+    while index < length:
+        ch = source[index]
+        if in_string:
+            if escaped:
+                out.append(ch)
+                escaped = False
+            elif ch == "\\":
+                out.append(ch)
+                escaped = True
+            elif ch == '"':
+                out.append(ch)
+                in_string = False
+            elif ch == "\n":
+                out.append("\\n")
+            elif ch == "\r":
+                if index + 1 < length and source[index + 1] == "\n":
+                    out.append("\\n")
+                    index += 1
+                else:
+                    out.append("\\r")
+            elif ch == "\t":
+                out.append("\\t")
+            else:
+                out.append(ch)
+        else:
+            if ch == '"':
+                out.append(ch)
+                in_string = True
+            elif ch == ",":
+                lookahead = index + 1
+                while lookahead < length and source[lookahead] in " \t\r\n":
+                    lookahead += 1
+                if lookahead < length and source[lookahead] in "}]":
+                    index += 1
+                    continue
+                out.append(ch)
+            else:
+                out.append(ch)
+        index += 1
+    return "".join(out)
+
+
+def _extract_individual_item_objects(
+    candidates: list[str],
+    expected_sources: dict[str, str],
+) -> dict[str, str]:
+    """Salvage complete item objects from truncated JSON streams."""
+
+    expected_ids = tuple(expected_sources.keys())
+    decoder = json.JSONDecoder()
+    best: dict[str, str] = {}
+
+    for raw_candidate in candidates:
+        for candidate in (
+            raw_candidate,
+            _repair_json_text(raw_candidate, replace_smart_quotes=False),
+        ):
+            raw_items: dict[str, str] = {}
+            for match in re.finditer(r"\{", candidate):
+                try:
+                    obj, _ = decoder.raw_decode(candidate[match.start() :])
+                except json.JSONDecodeError:
+                    continue
+                if not isinstance(obj, dict):
+                    continue
+                extracted = _extract_translation_item(obj)
+                if extracted is None:
+                    continue
+                item_id, item_text = extracted
+                if item_id not in raw_items:
+                    raw_items[item_id] = item_text
+            if not raw_items:
+                continue
+            remapped = _remap_translation_ids(
+                raw_items,
+                expected_ids,
+                require_all=False,
+            )
+            if not remapped:
+                continue
+            cleaned = _clean_partial_translations(remapped, expected_sources)
+            if len(cleaned) > len(best):
+                best = cleaned
+    return best
+
+
+def _extract_translation_item(item: dict[str, Any]) -> tuple[str, str] | None:
+    raw_id = item.get("id")
+    if isinstance(raw_id, bool) or not isinstance(raw_id, (str, int)):
+        return None
+    item_id = str(raw_id)
+    text = next(
+        (
+            item[key]
+            for key in _TRANSLATION_TEXT_FIELD_NAMES
+            if isinstance(item.get(key), str)
+        ),
+        None,
+    )
+    if text is None:
+        return None
+    return item_id, text
+
+
 def _normalise_translation_payload(
     value: Any,
     collect_term_candidates: bool,
+    *,
+    expected_ids: tuple[str, ...] = (),
+    allow_partial_items: bool = False,
 ) -> tuple[dict[str, str], list[GlossaryCandidate]] | None:
     candidates: list[GlossaryCandidate] = []
     if isinstance(value, dict):
@@ -418,7 +698,11 @@ def _normalise_translation_payload(
             candidates = _normalise_term_candidates(value.get("termCandidates"))
         for key in ("translations", "items", "results", "data"):
             if key in value:
-                translations = _normalise_translation_values(value[key])
+                translations = _normalise_translation_values(
+                    value[key],
+                    expected_ids=expected_ids,
+                    allow_partial_items=allow_partial_items,
+                )
                 if translations is not None:
                     return translations, candidates
         if (
@@ -429,17 +713,30 @@ def _normalise_translation_payload(
             return dict(value), candidates
         return None
 
-    translations = _normalise_translation_values(value)
+    translations = _normalise_translation_values(
+        value,
+        expected_ids=expected_ids,
+        allow_partial_items=allow_partial_items,
+    )
     if translations is not None:
         return translations, candidates
     return None
 
 
-def _normalise_translation_values(value: Any) -> dict[str, str] | None:
+def _normalise_translation_values(
+    value: Any,
+    *,
+    expected_ids: tuple[str, ...] = (),
+    allow_partial_items: bool = False,
+) -> dict[str, str] | None:
     if isinstance(value, dict):
         for key in ("translations", "items", "results", "data"):
             if key in value:
-                return _normalise_translation_values(value[key])
+                return _normalise_translation_values(
+                    value[key],
+                    expected_ids=expected_ids,
+                    allow_partial_items=allow_partial_items,
+                )
         if (
             value
             and all(isinstance(key, str) for key in value)
@@ -451,22 +748,168 @@ def _normalise_translation_values(value: Any) -> dict[str, str] | None:
     if not isinstance(value, list):
         return None
 
+    if (
+        expected_ids
+        and len(value) == len(expected_ids)
+        and all(isinstance(item, str) for item in value)
+    ):
+        return dict(zip(expected_ids, value, strict=True))
+
     translations: dict[str, str] = {}
     for item in value:
-        if not isinstance(item, dict) or not isinstance(item.get("id"), str):
+        if not isinstance(item, dict):
+            if allow_partial_items:
+                continue
             return None
-        text = next(
-            (
-                item[key]
-                for key in ("text", "translation", "translatedText")
-                if isinstance(item.get(key), str)
-            ),
-            None,
-        )
-        if text is None or item["id"] in translations:
+        extracted = _extract_translation_item(item)
+        if extracted is None:
+            if allow_partial_items:
+                continue
             return None
-        translations[item["id"]] = text
+        item_id, text = extracted
+        if item_id in translations:
+            if allow_partial_items:
+                continue
+            return None
+        translations[item_id] = text
+    if allow_partial_items and not translations:
+        return None
     return translations
+
+
+def _normalize_id_token(value: str) -> str:
+    return re.sub(r"[\s_]+", "-", value.strip().casefold())
+
+
+def _remap_translation_ids(
+    translations: dict[str, str],
+    expected_ids: tuple[str, ...],
+    *,
+    require_all: bool,
+) -> dict[str, str] | None:
+    expected_set = set(expected_ids)
+    if set(translations.keys()) == expected_set:
+        return translations
+
+    remapped: dict[str, str] = {}
+    unmatched_returned: list[tuple[str, str]] = []
+    for raw_id, text in translations.items():
+        if raw_id in expected_set and raw_id not in remapped:
+            remapped[raw_id] = text
+        else:
+            unmatched_returned.append((raw_id, text))
+
+    remaining_expected = [
+        segment_id for segment_id in expected_ids if segment_id not in remapped
+    ]
+
+    if unmatched_returned and remaining_expected:
+        norm_to_expected: dict[str, list[str]] = {}
+        digit_to_expected: dict[str, list[str]] = {}
+        for segment_id in remaining_expected:
+            norm_to_expected.setdefault(_normalize_id_token(segment_id), []).append(
+                segment_id
+            )
+            digit_match = _TRAILING_DIGITS_PATTERN.search(segment_id)
+            if digit_match is not None:
+                digit_to_expected.setdefault(digit_match.group(1), []).append(
+                    segment_id
+                )
+
+        still_unmatched: list[tuple[str, str]] = []
+        for raw_id, text in unmatched_returned:
+            norm_raw = _normalize_id_token(raw_id)
+            candidates = [
+                eid
+                for eid in norm_to_expected.get(norm_raw, ())
+                if eid not in remapped
+            ]
+            if len(candidates) == 1:
+                remapped[candidates[0]] = text
+                continue
+            stripped = raw_id.strip()
+            if stripped.isdigit():
+                digit_candidates = [
+                    eid
+                    for eid in digit_to_expected.get(stripped, ())
+                    if eid not in remapped
+                ]
+                if len(digit_candidates) == 1:
+                    remapped[digit_candidates[0]] = text
+                    continue
+            still_unmatched.append((raw_id, text))
+        unmatched_returned = still_unmatched
+
+    if require_all:
+        if unmatched_returned or len(remapped) != len(expected_ids):
+            return None
+        return remapped
+
+    return remapped or None
+
+
+def _clean_and_validate_translations(
+    translations: dict[str, str],
+    expected_sources: dict[str, str],
+) -> dict[str, str] | None:
+    cleaned = {
+        segment_id: _clean_translation_text(
+            translated_text,
+            expected_sources[segment_id],
+        )
+        for segment_id, translated_text in translations.items()
+    }
+    if any(
+        expected_sources[segment_id].strip() and not translated_text.strip()
+        for segment_id, translated_text in cleaned.items()
+    ):
+        return None
+    return cleaned
+
+
+def _clean_partial_translations(
+    translations: dict[str, str],
+    expected_sources: dict[str, str],
+) -> dict[str, str]:
+    cleaned: dict[str, str] = {}
+    for segment_id, translated_text in translations.items():
+        if segment_id not in expected_sources:
+            continue
+        cleaned_text = _clean_translation_text(
+            translated_text,
+            expected_sources[segment_id],
+        )
+        if expected_sources[segment_id].strip() and not cleaned_text.strip():
+            continue
+        cleaned[segment_id] = cleaned_text
+    return cleaned
+
+
+def _parse_single_segment_plain_text(
+    content: str,
+    expected_sources: dict[str, str],
+) -> dict[str, str] | None:
+    """Accept clean plain-text output when only one segment was requested."""
+
+    if len(expected_sources) != 1:
+        return None
+    stripped = content.strip()
+    if not stripped:
+        return None
+    if stripped.startswith(("{", "[")):
+        return None
+    if _JSON_FRAGMENT_KEY_PATTERN.search(stripped) is not None:
+        return None
+
+    segment_id, source_text = next(iter(expected_sources.items()))
+    cleaned_text = _clean_translation_text(stripped, source_text).strip()
+    if not cleaned_text and source_text.strip():
+        return None
+    if cleaned_text.startswith(("{", "[")):
+        return None
+    if _JSON_FRAGMENT_KEY_PATTERN.search(cleaned_text) is not None:
+        return None
+    return {segment_id: cleaned_text}
 
 
 def _parse_labelled_translations(

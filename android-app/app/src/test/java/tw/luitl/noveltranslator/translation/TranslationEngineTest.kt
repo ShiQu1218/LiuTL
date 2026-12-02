@@ -954,17 +954,17 @@ class TranslationEngineTest {
     }
 
     @Test
-    fun `cloud translation limits the first request and prefetches only two paragraphs`() = runTest {
+    fun `cloud translation uses progressive batching and prefetches six paragraphs`() = runTest {
         val namespace = "sha256:${"d".repeat(64)}"
         val model = "anthropic/claude-sonnet-4.6"
         server.enqueue(
             MockResponse().setBody(
-                """{"translations":[{"id":"p0","text":"譯文 0","cached":false},{"id":"p1","text":"譯文 1","cached":false}],"model":"$model","cacheNamespace":"$namespace"}""",
+                """{"translations":[{"id":"p0","text":"譯文 0","cached":false},{"id":"p1","text":"譯文 1","cached":false},{"id":"p2","text":"譯文 2","cached":false}],"model":"$model","cacheNamespace":"$namespace"}""",
             ),
         )
         server.enqueue(
             MockResponse().setBody(
-                """{"translations":[{"id":"p2","text":"譯文 2","cached":false}],"model":"$model","cacheNamespace":"$namespace"}""",
+                """{"translations":[{"id":"p3","text":"譯文 3","cached":false},{"id":"p4","text":"譯文 4","cached":false},{"id":"p5","text":"譯文 5","cached":false},{"id":"p6","text":"譯文 6","cached":false}],"model":"$model","cacheNamespace":"$namespace"}""",
             ),
         )
         val engine = TranslationEngine(
@@ -978,7 +978,7 @@ class TranslationEngineTest {
                 generation = 1,
                 pageUrl = "https://novel.example/chapter/cloud-batch",
                 title = "Cloud batch",
-                paragraphs = (0..3).map { index ->
+                paragraphs = (0..7).map { index ->
                     PageParagraph(
                         id = "p$index",
                         text = "source $index",
@@ -999,15 +999,18 @@ class TranslationEngineTest {
             },
         )
 
-        assertEquals(3, result.candidateCount)
-        assertEquals(3, result.translatedCount)
-        assertEquals(listOf("p0", "p1", "p2"), rendered.map(RenderedTranslation::paragraphId))
+        assertEquals(7, result.candidateCount)
+        assertEquals(7, result.translatedCount)
+        assertEquals((0..6).map { "p$it" }, rendered.map(RenderedTranslation::paragraphId))
         val firstRequest = server.takeRequest().body.readUtf8()
         val secondRequest = server.takeRequest().body.readUtf8()
         assertTrue(firstRequest.contains("\"id\":\"p0\""))
         assertTrue(firstRequest.contains("\"id\":\"p1\""))
-        assertFalse(firstRequest.contains("\"id\":\"p2\""))
-        assertTrue(secondRequest.contains("\"id\":\"p2\""))
+        assertTrue(firstRequest.contains("\"id\":\"p2\""))
+        assertFalse(firstRequest.contains("\"id\":\"p3\""))
+        assertTrue(secondRequest.contains("\"id\":\"p3\""))
+        assertTrue(secondRequest.contains("\"id\":\"p6\""))
+        assertFalse(secondRequest.contains("\"id\":\"p7\""))
         assertEquals(2, server.requestCount)
     }
 
@@ -1070,11 +1073,14 @@ class TranslationEngineTest {
         answerTranslationsByRequestedIds(requested)
         val engine = TranslationEngine(TranslationApiClient(OkHttpClient()), MemoryTranslationCache())
 
-        val result = engine.translateAhead(aheadSnapshot(12))
+        val result = engine.translateAhead(aheadSnapshot(16))
 
-        assertEquals(3, result.translatedCount)
+        assertEquals(7, result.translatedCount)
         assertEquals(6, result.remainingAheadCount)
-        assertEquals(listOf(listOf("p0", "p1"), listOf("p2")), requested)
+        assertEquals(
+            listOf(listOf("p0", "p1", "p2"), listOf("p3", "p4", "p5", "p6")),
+            requested,
+        )
         assertEquals(2, server.requestCount)
     }
 
@@ -1083,15 +1089,18 @@ class TranslationEngineTest {
         val requested = mutableListOf<List<String>>()
         answerTranslationsByRequestedIds(requested)
         val engine = TranslationEngine(TranslationApiClient(OkHttpClient()), MemoryTranslationCache())
-        val snapshot = aheadSnapshot(12)
+        val snapshot = aheadSnapshot(16)
 
         engine.translateAhead(snapshot)
         requested.clear()
         val second = engine.translateAhead(snapshot)
 
-        assertEquals(listOf(listOf("p3", "p4")), requested)
-        assertEquals(2, second.translatedCount)
-        assertEquals(4, second.remainingAheadCount)
+        assertEquals(
+            listOf(listOf("p7", "p8", "p9"), listOf("p10", "p11", "p12")),
+            requested,
+        )
+        assertEquals(6, second.translatedCount)
+        assertEquals(0, second.remainingAheadCount)
     }
 
     @Test
@@ -1099,7 +1108,7 @@ class TranslationEngineTest {
         val requested = mutableListOf<List<String>>()
         answerTranslationsByRequestedIds(requested)
         val engine = TranslationEngine(TranslationApiClient(OkHttpClient()), MemoryTranslationCache())
-        val snapshot = aheadSnapshot(12)
+        val snapshot = aheadSnapshot(16)
 
         var total = 0
         var runs = 0
@@ -1111,9 +1120,9 @@ class TranslationEngineTest {
         }
 
         val sent = requested.flatten().toSet()
-        assertFalse(sent.any { it in setOf("p9", "p10", "p11") })
-        assertEquals(9, total)
-        assertEquals((0..8).map { "p$it" }.toSet(), sent)
+        assertFalse(sent.any { it in setOf("p13", "p14", "p15") })
+        assertEquals(13, total)
+        assertEquals((0..12).map { "p$it" }.toSet(), sent)
     }
 
     @Test
@@ -1128,6 +1137,270 @@ class TranslationEngineTest {
         assertEquals(15, result.translatedCount)
         assertEquals(0, result.remainingAheadCount)
         assertEquals(listOf(8, 7), requested.map { it.size })
+    }
+
+    @Test
+    fun `attaches up to 3 preceding paragraphs with translations to subsequent batches`() = runTest {
+        val capturedRequests = mutableListOf<TranslationRequest>()
+        val local = object : LocalTranslator {
+            override suspend fun cacheNamespace() = "on-device:ctx:1"
+            override suspend fun translate(request: TranslationRequest): TranslationResponse {
+                capturedRequests += request
+                return TranslationResponse(
+                    request.items.map { TranslationResponseItem(it.id, "譯文:${it.text}", false) },
+                    "test.gguf",
+                    "on-device:ctx:1",
+                )
+            }
+        }
+        val client = OkHttpClient.Builder().addInterceptor { error("Unexpected network call") }.build()
+        val engine = TranslationEngine(
+            apiClient = TranslationApiClient(client),
+            cache = MemoryTranslationCache(),
+            batchSize = 4,
+            localTranslator = local,
+        )
+        val snapshot = PageSnapshot(
+            generation = 1,
+            pageUrl = "https://novel.example/books/hero/chapter/1",
+            title = "Hero — Chapter 1",
+            paragraphs = (0 until 6).map { index ->
+                PageParagraph("p$index", "source-$index", index, isVisible = true)
+            },
+        )
+
+        val result = engine.translateViewport(
+            snapshot = snapshot,
+            baseUrl = "",
+            apiToken = "",
+            render = { true },
+            options = TranslationOptions(provider = TranslationProvider.ON_DEVICE),
+        )
+
+        assertEquals(6, result.translatedCount)
+        assertEquals(2, capturedRequests.size)
+        assertEquals(null, capturedRequests[0].precedingContext)
+        val secondContext = capturedRequests[1].precedingContext
+        assertEquals(
+            listOf("source-1" to "譯文:source-1", "source-2" to "譯文:source-2", "source-3" to "譯文:source-3"),
+            secondContext?.map { it.source to it.translation },
+        )
+    }
+
+    @Test
+    fun `retries without precedingContext when an older server rejects it with 422`() = runTest {
+        val namespace = "sha256:${"d".repeat(64)}"
+        server.enqueue(
+            MockResponse().setBody(
+                """{"translations":[{"id":"p0","text":"譯文 0","cached":false},{"id":"p1","text":"譯文 1","cached":false},{"id":"p2","text":"譯文 2","cached":false}],"model":"$cloudModel","cacheNamespace":"$namespace"}""",
+            ),
+        )
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(422)
+                .setBody(
+                    """{"detail":[{"type":"extra_forbidden","loc":["body","precedingContext"],"msg":"Extra inputs are not permitted"}]}""",
+                ),
+        )
+        server.enqueue(
+            MockResponse().setBody(
+                """{"translations":[{"id":"p3","text":"譯文 3","cached":false}],"model":"$cloudModel","cacheNamespace":"$namespace"}""",
+            ),
+        )
+        val engine = TranslationEngine(
+            apiClient = TranslationApiClient(OkHttpClient()),
+            cache = MemoryTranslationCache(),
+        )
+        val snapshot = PageSnapshot(
+            generation = 1,
+            pageUrl = "https://novel.example/books/skyline/chapter/1",
+            title = "Skyline — Chapter 1",
+            paragraphs = (0..3).map { index ->
+                PageParagraph("p$index", "source $index", index, isVisible = true)
+            },
+        )
+
+        val result = engine.translateViewport(
+            snapshot = snapshot,
+            baseUrl = server.url("/").toString(),
+            apiToken = "",
+            options = TranslationOptions(provider = TranslationProvider.OPENROUTER, model = cloudModel),
+            render = { true },
+        )
+
+        assertEquals(4, result.translatedCount)
+        assertEquals(3, server.requestCount)
+        server.takeRequest()
+        val rejectedBody = server.takeRequest().body.readUtf8()
+        val fallbackBody = server.takeRequest().body.readUtf8()
+        assertTrue(rejectedBody.contains("\"precedingContext\""))
+        assertTrue(rejectedBody.contains("\"context\""))
+        assertFalse(fallbackBody.contains("\"precedingContext\""))
+        assertTrue(fallbackBody.contains("\"context\""))
+    }
+
+    @Test
+    fun `batchParagraphs isolates an oversized single paragraph instead of crashing`() {
+        val paragraphs = listOf(
+            PageParagraph("p0", "short", 0, isVisible = true),
+            PageParagraph("p1", "x".repeat(5_000), 1, isVisible = true),
+            PageParagraph("p2", "tail", 2, isVisible = true),
+        )
+
+        val batches = batchParagraphs(paragraphs, maxItems = 4, maxChars = 3_000)
+
+        assertEquals(
+            listOf(listOf("p0"), listOf("p1"), listOf("p2")),
+            batches.map { batch -> batch.map(PageParagraph::id) },
+        )
+    }
+
+    @Test
+    fun `batchParagraphs supports smaller first batch followed by larger batches`() {
+        val paragraphs = (0 until 10).map { index ->
+            PageParagraph("p$index", "source $index", index, isVisible = true)
+        }
+
+        val batches = batchParagraphs(
+            paragraphs = paragraphs,
+            maxItems = 6,
+            maxChars = 14_000,
+            firstBatchMaxItems = 3,
+        )
+
+        assertEquals(
+            listOf(3, 6, 1),
+            batches.map { it.size },
+        )
+    }
+
+    @Test
+    fun `mid-run namespace change adopts the new namespace without discarding the valid batch`() = runTest {
+        val namespaceA = "sha256:${"a".repeat(64)}"
+        val namespaceB = "sha256:${"b".repeat(64)}"
+        server.enqueue(
+            MockResponse().setBody(
+                """{"translations":[{"id":"p0","text":"譯文 0","cached":false},{"id":"p1","text":"譯文 1","cached":false},{"id":"p2","text":"譯文 2","cached":false}],"model":"$cloudModel","cacheNamespace":"$namespaceA"}""",
+            ),
+        )
+        server.enqueue(
+            MockResponse().setBody(
+                """{"translations":[{"id":"p3","text":"譯文 3","cached":false}],"model":"$cloudModel","cacheNamespace":"$namespaceB"}""",
+            ),
+        )
+        val cache = MemoryTranslationCache()
+        val rendered = mutableListOf<RenderedTranslation>()
+        val engine = TranslationEngine(
+            apiClient = TranslationApiClient(OkHttpClient()),
+            cache = cache,
+        )
+        val snapshot = PageSnapshot(
+            generation = 1,
+            pageUrl = "https://novel.example/books/glossary/chapter/1",
+            title = "Glossary — Chapter 1",
+            paragraphs = (0..3).map { index ->
+                PageParagraph("p$index", "source $index", index, isVisible = true)
+            },
+        )
+
+        val result = engine.translateViewport(
+            snapshot = snapshot,
+            baseUrl = server.url("/").toString(),
+            apiToken = "",
+            options = TranslationOptions(provider = TranslationProvider.OPENROUTER, model = cloudModel),
+            render = { items -> rendered += items; true },
+        )
+
+        assertEquals(4, result.translatedCount)
+        assertEquals(2, server.requestCount)
+        assertEquals(
+            listOf("譯文 0", "譯文 1", "譯文 2", "譯文 3"),
+            rendered.map(RenderedTranslation::translatedText),
+        )
+        assertEquals(1, cache.entries.count { it.serverNamespace == namespaceB })
+    }
+
+    @Test
+    fun `skips symbol and number only paragraphs without sending them to the translator`() = runTest {
+        assertFalse(isTranslatableParagraph("***"))
+        assertFalse(isTranslatableParagraph("———"))
+        assertFalse(isTranslatableParagraph("◆"))
+        assertFalse(isTranslatableParagraph("..."))
+        assertFalse(isTranslatableParagraph("2026/01/01"))
+        assertFalse(isTranslatableParagraph("[[NT_LINK_0_START]]12345[[NT_LINK_0_END]]"))
+        assertTrue(isTranslatableParagraph("Hello world"))
+        assertTrue(isTranslatableParagraph("第一章"))
+        assertTrue(isTranslatableParagraph("[[NT_LINK_0_START]]Next[[NT_LINK_0_END]]"))
+
+        val requestedIds = mutableListOf<List<String>>()
+        val local = object : LocalTranslator {
+            override suspend fun cacheNamespace() = "on-device:skip:1"
+            override suspend fun translate(request: TranslationRequest): TranslationResponse {
+                requestedIds += request.items.map { it.id }
+                return TranslationResponse(
+                    request.items.map { TranslationResponseItem(it.id, "譯文:${it.text}", false) },
+                    "test.gguf",
+                    "on-device:skip:1",
+                )
+            }
+        }
+        val client = OkHttpClient.Builder().addInterceptor { error("Unexpected network call") }.build()
+        val engine = TranslationEngine(TranslationApiClient(client), MemoryTranslationCache(), localTranslator = local)
+        val rendered = mutableListOf<RenderedTranslation>()
+        val snapshot = PageSnapshot(
+            generation = 1,
+            pageUrl = "https://novel.example/chapter/symbols",
+            title = "Symbols",
+            paragraphs = listOf(
+                PageParagraph("p0", "***", 0, isVisible = true),
+                PageParagraph("p1", "Hello world", 1, isVisible = true),
+                PageParagraph("p2", "———", 2, isVisible = true),
+                PageParagraph("p3", "2026/01/01", 3, isVisible = true),
+                PageParagraph("p4", "[[NT_LINK_0_START]]42[[NT_LINK_0_END]]", 4, isVisible = true),
+                PageParagraph("p5", "Second line", 5, isVisible = true),
+            ),
+        )
+
+        val result = engine.translateViewport(
+            snapshot = snapshot,
+            baseUrl = "",
+            apiToken = "",
+            options = TranslationOptions(provider = TranslationProvider.ON_DEVICE),
+            render = { items -> rendered += items; true },
+        )
+
+        assertEquals(2, result.candidateCount)
+        assertEquals(2, result.translatedCount)
+        assertEquals(0, result.remainingAheadCount)
+        assertEquals(listOf(listOf("p1", "p5")), requestedIds)
+        assertEquals(listOf("p1", "p5"), rendered.map(RenderedTranslation::paragraphId))
+    }
+
+    @Test
+    fun `configuredCloudProviders fetches the provider catalog in a single request`() = runTest {
+        server.enqueue(
+            MockResponse().setBody(
+                """{"providers":[{"provider":"gemini","configured":true},{"provider":"openai","configured":false},{"provider":"grok","configured":true},{"provider":"openrouter","configured":false},{"provider":"local_server","configured":true}]}""",
+            ),
+        )
+        val engine = TranslationEngine(
+            apiClient = TranslationApiClient(OkHttpClient()),
+            cache = MemoryTranslationCache(),
+        )
+
+        val configured = engine.configuredCloudProviders(
+            baseUrl = server.url("/").toString(),
+            apiToken = "gateway-token",
+        )
+
+        assertEquals(
+            setOf(TranslationProvider.GEMINI, TranslationProvider.GROK),
+            configured,
+        )
+        assertEquals(1, server.requestCount)
+        val request = server.takeRequest()
+        assertEquals("/v1/providers", request.path)
+        assertEquals("Bearer gateway-token", request.getHeader("Authorization"))
     }
 }
 

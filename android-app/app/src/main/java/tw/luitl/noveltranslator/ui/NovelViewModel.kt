@@ -49,11 +49,15 @@ typealias TranslationDisplayMode =
 
 internal const val TRANSLATE_INTENT_GRACE_MILLIS = 3_000L
 
-internal const val CLOUD_CHAIN_PAUSE_MILLIS = 1_500L
+internal const val CLOUD_CHAIN_PAUSE_MILLIS = 300L
+internal const val CHATGPT_WEB_CHAIN_PAUSE_MILLIS = 1_500L
 
-/** Pause before the next automatic look-ahead run; cloud APIs are rate limited, the local model is not. */
-internal fun chainPauseMillisFor(provider: TranslationProvider): Long =
-    if (provider.usesCloudProvider) CLOUD_CHAIN_PAUSE_MILLIS else 0L
+/** Pause before the next automatic look-ahead run based on provider rate-limit characteristics. */
+internal fun chainPauseMillisFor(provider: TranslationProvider): Long = when {
+    provider.usesCloudProvider -> CLOUD_CHAIN_PAUSE_MILLIS
+    provider == TranslationProvider.CHATGPT_WEB -> CHATGPT_WEB_CHAIN_PAUSE_MILLIS
+    else -> 0L
+}
 
 /** True when a page-start that follows a translate tap should keep the user's intent. */
 internal fun shouldKeepTranslateIntent(tappedAtMillis: Long?, nowMillis: Long): Boolean =
@@ -497,19 +501,10 @@ class NovelViewModel(
         if (snapshot.apiToken.isBlank()) return
         credentialStatusJob = viewModelScope.launch {
             runCatching {
-                val configuredProviders = mutableSetOf<TranslationProvider>()
-                for (provider in TranslationProvider.entries) {
-                    if (provider.usesCloudProvider &&
-                        translationEngine.isProviderCredentialConfigured(
-                            provider = provider,
-                            baseUrl = snapshot.serverBaseUrl,
-                            apiToken = snapshot.apiToken,
-                        )
-                    ) {
-                        configuredProviders += provider
-                    }
-                }
-                configuredProviders.toSet()
+                translationEngine.configuredCloudProviders(
+                    baseUrl = snapshot.serverBaseUrl,
+                    apiToken = snapshot.apiToken,
+                )
             }.onSuccess { configuredProviders ->
                 _uiState.update { state ->
                     state.copy(configuredCloudProviders = configuredProviders)

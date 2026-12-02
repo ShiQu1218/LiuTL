@@ -13,7 +13,9 @@ from fastapi.testclient import TestClient
 from app.cache import build_cache_namespace
 from app.chatgpt_web_provider import ChatGPTWebProvider
 from app.config import Settings
+from app.lm_studio import SourceSegment
 from app.main import create_app
+from app.models import PrecedingContextItem
 
 
 def make_settings(tmp_path: Path, **overrides: Any) -> Settings:
@@ -188,3 +190,69 @@ def test_chatgpt_web_provider_cancels_the_bridge_request(tmp_path: Path) -> None
         assert cancelled_paths[0].startswith("/v1/requests/")
 
     asyncio.run(scenario())
+
+
+def test_chatgpt_web_salvages_partial_stream_and_splits_on_malformed(
+    tmp_path: Path,
+) -> None:
+    seen_ids: list[list[str]] = []
+    seen_prompts: list[str] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        prompt = body["prompt"]
+        seen_prompts.append(prompt)
+        user_json = json.loads(prompt.split("Input JSON:\n", 1)[1])
+        ids = [item["id"] for item in user_json["items"]]
+        seen_ids.append(ids)
+        if len(ids) == 3:
+            # Truncated stream with 1 complete item object salvageable.
+            truncated = (
+                '{"translations":[{"id":"a","text":"T-a"},'
+                '{"id":"b","text":"截斷'
+            )
+            return httpx.Response(
+                200,
+                headers={"content-type": "text/event-stream"},
+                content=sse("delta", {"text": truncated}).encode(),
+            )
+        if ids == ["b", "c"]:
+            # Malformed empty JSON triggers split into ["b"] and ["c"].
+            return httpx.Response(
+                200,
+                headers={"content-type": "text/event-stream"},
+                content=sse("complete", {"text": '{"translations": []}'}).encode(),
+            )
+        final_text = json.dumps(
+            {"translations": [{"id": i, "text": f"T-{i}"} for i in ids]},
+            ensure_ascii=False,
+        )
+        return httpx.Response(
+            200,
+            headers={"content-type": "text/event-stream"},
+            content=sse("complete", {"text": final_text}).encode(),
+        )
+
+    async def run() -> dict[str, str]:
+        provider = ChatGPTWebProvider(
+            make_settings(tmp_path),
+            transport=httpx.MockTransport(handler),
+        )
+        try:
+            result = await provider.translate(
+                [SourceSegment(id=i, text=f"src {i}") for i in ("a", "b", "c")],
+                source_language="en",
+                target_language="zh-Hant-TW",
+                model="chatgpt-web",
+                preceding_context=[
+                    PrecedingContextItem(source="prev src", translation="前文譯文")
+                ],
+            )
+            return dict(result.translations)
+        finally:
+            await provider.close()
+
+    translations = asyncio.run(run())
+    assert list(translations.items()) == [("a", "T-a"), ("b", "T-b"), ("c", "T-c")]
+    assert seen_ids == [["a", "b", "c"], ["b", "c"], ["b"], ["c"]]
+    assert '"precedingContext":[{"source":"prev src","translation":"前文譯文"}]' in seen_prompts[0]

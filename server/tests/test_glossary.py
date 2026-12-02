@@ -842,3 +842,49 @@ def test_explicit_non_novel_context_uses_document_scope_even_for_same_title(
     assert first_response.json()["contentType"] == "technical"
     assert first_response.json()["retention"] == "scope"
     assert first_response.json()["scopeId"] != second_response.json()["scopeId"]
+
+
+def test_novel_scope_recognizes_numeric_chapter_paths_and_extended_title_markers(
+    tmp_path: Path,
+) -> None:
+    app = create_app(make_settings(tmp_path))
+    syosetu_ch5 = {
+        "contentType": "auto",
+        "sourceUrl": "https://ncode.syosetu.com/n1234ab/5/",
+        "title": "異世界物語 5話",
+    }
+    syosetu_ch6 = {
+        "contentType": "auto",
+        "sourceUrl": "https://ncode.syosetu.com/n1234ab/6/",
+        "title": "異世界物語 6話",
+    }
+    short_ch12 = {
+        "contentType": "auto",
+        "sourceUrl": "https://novel.example/works/starlight/12",
+        "title": "Starlight - Ch. 12",
+    }
+    hash_ch13 = {
+        "contentType": "auto",
+        "sourceUrl": "https://novel.example/works/starlight/13",
+        "title": "Starlight #13",
+    }
+
+    with TestClient(app) as client:
+        r5 = client.post("/v1/contexts/resolve", json={"context": syosetu_ch5})
+        r6 = client.post("/v1/contexts/resolve", json={"context": syosetu_ch6})
+        r12 = client.post("/v1/contexts/resolve", json={"context": short_ch12})
+        r13 = client.post("/v1/contexts/resolve", json={"context": hash_ch13})
+
+    assert r5.status_code == 200
+    assert r6.status_code == 200
+    assert r5.json()["contentType"] == "novel"
+    assert r5.json()["retention"] == "scope"
+    assert r5.json()["scopeId"] == r6.json()["scopeId"]
+    assert r5.json()["scopeId"].startswith("novel:")
+
+    assert r12.status_code == 200
+    assert r13.status_code == 200
+    assert r12.json()["contentType"] == "novel"
+    assert r12.json()["retention"] == "scope"
+    assert r12.json()["scopeId"] == r13.json()["scopeId"]
+    assert r12.json()["scopeId"] != r5.json()["scopeId"]

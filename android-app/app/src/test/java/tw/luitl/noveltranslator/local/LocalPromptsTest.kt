@@ -1,8 +1,12 @@
 package tw.luitl.noveltranslator.local
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
+import tw.luitl.noveltranslator.network.PrecedingContextItem
 import tw.luitl.noveltranslator.network.TranslationRequest
+import tw.luitl.noveltranslator.network.TranslationRequestContext
 import tw.luitl.noveltranslator.network.TranslationRequestItem
 
 class LocalPromptsTest {
@@ -23,5 +27,43 @@ class LocalPromptsTest {
             listOf(TranslationRequestItem("a", "日本語\"\n")),
         )
         assertEquals("{\"sourceLanguage\":\"ja\",\"targetLanguage\":\"zh-Hant-TW\",\"items\":[{\"id\":\"a\",\"text\":\"日本語\\\"\\n\"}]}", localUserMessage(request))
+    }
+
+    @Test
+    fun `auto content type resolves to novel when page title has chapter markers`() {
+        assertEquals(
+            "novel",
+            resolveLocalContentType(TranslationRequestContext(contentType = "auto", title = "Skyline — Chapter 12")),
+        )
+        assertEquals(
+            "novel",
+            resolveLocalContentType(TranslationRequestContext(contentType = "auto", title = "異世界冒險 - 第 5 章")),
+        )
+        assertEquals(
+            "generic",
+            resolveLocalContentType(TranslationRequestContext(contentType = "auto", title = "Release Notes")),
+        )
+        assertEquals(
+            "technical",
+            resolveLocalContentType(TranslationRequestContext(contentType = "technical", title = "Skyline — Chapter 12")),
+        )
+    }
+
+    @Test
+    fun `system prompt includes preceding context instructions only when provided`() {
+        val withoutContext = localSystemPrompt("novel", emptyList())
+        assertFalse(withoutContext.contains("Preceding context"))
+
+        val withContext = localSystemPrompt(
+            "novel",
+            listOf(
+                PrecedingContextItem(source = "太郎は笑った。", translation = "太郎笑了。"),
+                PrecedingContextItem(source = "「行こう」", translation = null),
+            ),
+        )
+        assertTrue(withContext.contains("Preceding context"))
+        assertTrue(withContext.contains("never translate or return these in JSON"))
+        assertTrue(withContext.contains("- Source: 太郎は笑った。 | Translation: 太郎笑了。"))
+        assertTrue(withContext.contains("- Source: 「行こう」"))
     }
 }

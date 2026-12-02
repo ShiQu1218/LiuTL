@@ -14,7 +14,9 @@ from app.lm_studio import (
     LMStudioError,
     SourceSegment,
     TranslationResult,
+    extract_partial_translations,
     parse_translation_content,
+    parse_translation_result,
 )
 
 
@@ -351,3 +353,195 @@ def test_translate_complete_batch_makes_one_request() -> None:
 
     assert list(result.translations) == ["a", "b", "c", "d"]
     assert calls == [["a", "b", "c", "d"]]
+
+
+@pytest.mark.parametrize(
+    "prefix",
+    [
+        "<thinking>chain of thought</thinking>\n",
+        "<thought>chain of thought</thought>\n",
+        "<REASONING>chain of thought</REASONING>\n",
+        "implicit reasoning without opening tag</think>\n",
+        "<think>unclosed reasoning before json\n",
+    ],
+)
+def test_parser_strips_extended_and_unclosed_reasoning_tags(prefix: str) -> None:
+    content = prefix + model_content([{"id": "segment-0", "text": "正確譯文"}])
+
+    assert parse_translation_content(content, {"segment-0": "source"}) == {
+        "segment-0": "正確譯文"
+    }
+
+
+def test_parser_rejects_unclosed_reasoning_without_json() -> None:
+    with pytest.raises(LMStudioError):
+        parse_translation_result(
+            "<think>still thinking about the translation",
+            {"segment-0": "source"},
+        )
+
+
+def test_parser_repairs_trailing_commas_and_unescaped_newlines() -> None:
+    content = (
+        '{"translations": [\n'
+        '  {"id": "segment-0", "text": "第一行\n第二行\t縮排,}",},\n'
+        "],}"
+    )
+
+    assert parse_translation_content(content, {"segment-0": "line 1\nline 2"}) == {
+        "segment-0": "第一行\n第二行\t縮排,}"
+    }
+
+
+def test_parser_repairs_curly_quotes_only_when_standard_json_fails() -> None:
+    curly_json = '{“translations”: [{“id”: “segment-0”, “text”: “你好世界”}]}'
+    assert parse_translation_content(curly_json, {"segment-0": "hello"}) == {
+        "segment-0": "你好世界"
+    }
+
+    valid_json_with_curly_prose = model_content(
+        [{"id": "segment-0", "text": "他說：“你好”"}]
+    )
+    assert parse_translation_content(
+        valid_json_with_curly_prose, {"segment-0": 'He said: "Hello"'}
+    ) == {"segment-0": "他說：“你好”"}
+
+
+@pytest.mark.parametrize(
+    "field_name",
+    ["translated_text", "translated", "target", "output", "content"],
+)
+def test_parser_accepts_broadened_translation_field_names(field_name: str) -> None:
+    content = json.dumps(
+        {"translations": [{"id": "segment-0", field_name: "譯文"}]},
+        ensure_ascii=False,
+    )
+
+    assert parse_translation_content(content, {"segment-0": "source"}) == {
+        "segment-0": "譯文"
+    }
+
+
+def test_parser_accepts_ordered_list_of_strings_fallback() -> None:
+    expected = {"segment-0": "first", "segment-1": "second"}
+    wrapped = json.dumps({"translations": ["第一段", "第二段"]}, ensure_ascii=False)
+    bare = json.dumps(["第一段", "第二段"], ensure_ascii=False)
+
+    assert parse_translation_content(wrapped, expected) == {
+        "segment-0": "第一段",
+        "segment-1": "第二段",
+    }
+    assert parse_translation_content(bare, expected) == {
+        "segment-0": "第一段",
+        "segment-1": "第二段",
+    }
+
+    with pytest.raises(LMStudioError):
+        parse_translation_content(json.dumps(["只有一段"]), expected)
+
+
+@pytest.mark.parametrize(
+    "returned_items",
+    [
+        [{"id": "0", "text": "一"}, {"id": "1", "text": "二"}],
+        [{"id": 0, "text": "一"}, {"id": 1, "text": "二"}],
+        [{"id": "segment_0", "text": "一"}, {"id": "Segment 1", "text": "二"}],
+    ],
+)
+def test_parser_normalises_minor_id_mismatches(
+    returned_items: list[dict[str, object]],
+) -> None:
+    content = json.dumps({"translations": returned_items}, ensure_ascii=False)
+
+    assert parse_translation_content(
+        content, {"segment-0": "first", "segment-1": "second"}
+    ) == {"segment-0": "一", "segment-1": "二"}
+
+
+def test_parser_single_segment_plain_text_fallback_and_fragment_rejection() -> None:
+    plain = "```text\nTranslation: 這是單段譯文。\n\n譯者註：補充說明\n```"
+    assert parse_translation_content(plain, {"segment-0": "Single paragraph."}) == {
+        "segment-0": "這是單段譯文。"
+    }
+
+    broken_json = '{"translations":[{"id":"segment-0","text":"截斷的譯文'
+    with pytest.raises(LMStudioError):
+        parse_translation_content(broken_json, {"segment-0": "Single paragraph."})
+
+
+def test_extract_partial_translations_salvages_subset_and_truncated_stream() -> None:
+    expected = {
+        "segment-0": "first",
+        "segment-1": "second",
+        "segment-2": "third",
+    }
+    subset = model_content(
+        [
+            {"id": "segment-0", "text": "第一段"},
+            {"id": "segment-2", "text": "第三段"},
+        ]
+    )
+    partial = extract_partial_translations(subset, expected)
+    assert partial is not None
+    assert dict(partial.translations) == {
+        "segment-0": "第一段",
+        "segment-2": "第三段",
+    }
+
+    truncated = (
+        '{"translations":[{"id":"segment-0","text":"第一段"},'
+        '{"id":"segment-1","text":"第二段"},'
+        '{"id":"segment-2","text":"截斷'
+    )
+    salvaged = extract_partial_translations(truncated, expected)
+    assert salvaged is not None
+    assert dict(salvaged.translations) == {
+        "segment-0": "第一段",
+        "segment-1": "第二段",
+    }
+
+
+def test_translate_serializes_concurrent_inference_calls() -> None:
+    in_flight = 0
+    max_in_flight = 0
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal in_flight, max_in_flight
+        in_flight += 1
+        max_in_flight = max(max_in_flight, in_flight)
+        try:
+            await asyncio.sleep(0.05)
+            payload = json.loads(request.content)
+            user_content = json.loads(payload["messages"][1]["content"])
+            ids = [item["id"] for item in user_content["items"]]
+            return complete(ids)
+        finally:
+            in_flight -= 1
+
+    async def run_concurrent() -> tuple[TranslationResult, TranslationResult]:
+        client = LMStudioClient(
+            Settings(_env_file=None),
+            transport=httpx.MockTransport(handler),
+        )
+        try:
+            first, second = await asyncio.gather(
+                client.translate(
+                    segments("a"),
+                    source_language="en",
+                    target_language="zh-TW",
+                ),
+                client.translate(
+                    segments("b"),
+                    source_language="en",
+                    target_language="zh-TW",
+                ),
+            )
+            return first, second
+        finally:
+            await client.close()
+
+    first_result, second_result = asyncio.run(run_concurrent())
+
+    assert max_in_flight == 1
+    assert dict(first_result.translations) == {"a": "T-a"}
+    assert dict(second_result.translations) == {"b": "T-b"}

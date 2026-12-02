@@ -117,4 +117,18 @@ class WebScriptsTest {
                 script.indexOf("getBoundingClientRect()"),
         )
     }
+
+    @Test
+    fun `translation rendering captures typography in a read pass before DOM mutations`() {
+        val script = WebScripts.renderTranslations("W10=")
+
+        val readPassPush = script.indexOf("entries.push({ item, source, typography })")
+        val captureCall = script.indexOf("const typography = captureSourceTypography(source)")
+        val writePassLoop = script.indexOf("for (const { item, source, typography } of entries)")
+        val firstMutation = script.indexOf("source.classList.add('nt-source-translated')")
+
+        assertTrue(captureCall in 1 until readPassPush)
+        assertTrue(readPassPush < writePassLoop)
+        assertTrue(writePassLoop < firstMutation)
+    }
 }

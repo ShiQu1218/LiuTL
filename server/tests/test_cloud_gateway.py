@@ -12,12 +12,17 @@ from fastapi.testclient import TestClient
 
 from app.cache import CacheIdentity, CacheWrite, build_cache_namespace
 from app.cloud_providers import (
+    CloudProviderClient,
     CloudProviderError,
+    _chat_completions_request_body,
     _extract_gemini_text,
     _gemini_request_body,
 )
 from app.config import Settings
+from app.credentials import ProviderCredentialStore
+from app.lm_studio import SourceSegment
 from app.main import create_app
+from app.models import TranslationProvider
 
 
 def make_settings(tmp_path: Path, **overrides: Any) -> Settings:
@@ -459,3 +464,209 @@ def test_local_model_id_cannot_collide_with_a_cloud_cache_identity(
     assert local.json()["cacheNamespace"] != cloud.json()["cacheNamespace"]
     assert len(local_requests) == 1
     assert len(cloud_requests) == 1
+
+
+def test_cloud_request_body_temperature_skips_reasoning_models() -> None:
+    gemini_body = _gemini_request_body("{}", model="gemini-2.5-flash")
+    assert gemini_body["generationConfig"]["temperature"] == 0.1
+    for gemini_default_temperature_model in ("gemini-3.5-flash", "gemini-3-flash-preview"):
+        body = _gemini_request_body("{}", model=gemini_default_temperature_model)
+        assert "temperature" not in body["generationConfig"]
+
+    non_reasoning = _chat_completions_request_body(
+        "grok-4.20-0309-non-reasoning", "{}"
+    )
+    assert non_reasoning["temperature"] == 0.1
+
+    claude_openrouter = _chat_completions_request_body(
+        "anthropic/claude-sonnet-4.6", "{}"
+    )
+    assert claude_openrouter["temperature"] == 0.1
+
+    for reasoning_model in (
+        "grok-4.20-0309-reasoning",
+        "openai/o3-mini",
+        "o1",
+        "o4-mini",
+    ):
+        body = _chat_completions_request_body(reasoning_model, "{}")
+        assert "temperature" not in body
+
+
+def test_openrouter_retries_without_response_format_on_http_400(
+    tmp_path: Path,
+) -> None:
+    seen_bodies: list[dict[str, Any]] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        seen_bodies.append(body)
+        if "response_format" in body:
+            return httpx.Response(
+                400, json={"error": {"message": "json_schema unsupported"}}
+            )
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "message": {
+                            "content": json.dumps(
+                                {
+                                    "translations": [
+                                        {"id": "segment-0", "text": "回退成功"}
+                                    ]
+                                },
+                                ensure_ascii=False,
+                            )
+                        }
+                    }
+                ]
+            },
+        )
+
+    app = create_app(
+        make_settings(tmp_path),
+        cloud_transport=httpx.MockTransport(handler),
+    )
+    headers = {"Authorization": "Bearer gateway-token"}
+    with TestClient(app) as client:
+        client.put(
+            "/v1/providers/openrouter/credential",
+            json={"apiKey": "openrouter-secret"},
+            headers=headers,
+        )
+        response = client.post(
+            "/v1/translate",
+            json={
+                "chapterKey": "fallback-400",
+                "provider": "openrouter",
+                "model": "vendor/no-schema-model",
+                "items": [{"id": "p-1", "text": "hello"}],
+            },
+            headers=headers,
+        )
+
+    assert response.status_code == 200
+    assert response.json()["translations"][0]["text"] == "回退成功"
+    assert len(seen_bodies) == 2
+    assert "response_format" in seen_bodies[0]
+    assert "response_format" not in seen_bodies[1]
+
+
+def test_cloud_provider_salvages_partial_batch_and_retries_only_missing(
+    tmp_path: Path,
+) -> None:
+    import asyncio
+
+    calls: list[list[str]] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        user_payload = json.loads(body["input"])
+        ids = [item["id"] for item in user_payload["items"]]
+        calls.append(ids)
+        if len(ids) == 4:
+            # Return only 2 of 4 segments.
+            returned = [{"id": i, "text": f"T-{i}"} for i in ids[:2]]
+        else:
+            returned = [{"id": i, "text": f"T-{i}"} for i in ids]
+        return httpx.Response(
+            200,
+            json={
+                "output_text": json.dumps(
+                    {"translations": returned}, ensure_ascii=False
+                )
+            },
+        )
+
+    async def run() -> dict[str, str]:
+        settings = make_settings(tmp_path)
+        store = ProviderCredentialStore(
+            settings.sqlite_path, settings.configured_credential_encryption_key
+        )
+        await store.initialize()
+        await store.save(TranslationProvider.OPENAI, "openai-secret")
+        client = CloudProviderClient(
+            settings, store, transport=httpx.MockTransport(handler)
+        )
+        try:
+            result = await client.translate(
+                TranslationProvider.OPENAI,
+                [SourceSegment(id=i, text=f"src {i}") for i in ("a", "b", "c", "d")],
+                source_language="en",
+                target_language="zh-Hant-TW",
+                model="gpt-5.6-luna",
+            )
+            return dict(result.translations)
+        finally:
+            await client.close()
+
+    translations = asyncio.run(run())
+    assert list(translations.items()) == [
+        ("a", "T-a"),
+        ("b", "T-b"),
+        ("c", "T-c"),
+        ("d", "T-d"),
+    ]
+    assert calls == [["a", "b", "c", "d"], ["c", "d"]]
+
+
+def test_cloud_provider_splits_on_malformed_and_simplifies_single_segment_retry(
+    tmp_path: Path,
+) -> None:
+    import asyncio
+
+    calls: list[tuple[list[str], bool]] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        user_payload = json.loads(body["input"])
+        ids = [item["id"] for item in user_payload["items"]]
+        has_candidates = "termCandidates" in body["text"]["format"]["schema"]["properties"]
+        calls.append((ids, has_candidates))
+        if len(ids) > 1:
+            return httpx.Response(200, json={"output_text": '{"translations": []}'})
+        if ids == ["b"] and has_candidates:
+            return httpx.Response(200, json={"output_text": '{"translations": []}'})
+        return httpx.Response(
+            200,
+            json={
+                "output_text": json.dumps(
+                    {"translations": [{"id": ids[0], "text": f"T-{ids[0]}"}]},
+                    ensure_ascii=False,
+                )
+            },
+        )
+
+    async def run() -> dict[str, str]:
+        settings = make_settings(tmp_path)
+        store = ProviderCredentialStore(
+            settings.sqlite_path, settings.configured_credential_encryption_key
+        )
+        await store.initialize()
+        await store.save(TranslationProvider.OPENAI, "openai-secret")
+        client = CloudProviderClient(
+            settings, store, transport=httpx.MockTransport(handler)
+        )
+        try:
+            result = await client.translate(
+                TranslationProvider.OPENAI,
+                [SourceSegment(id="a", text="src a"), SourceSegment(id="b", text="src b")],
+                source_language="en",
+                target_language="zh-Hant-TW",
+                model="gpt-5.6-luna",
+                collect_term_candidates=True,
+            )
+            return dict(result.translations)
+        finally:
+            await client.close()
+
+    translations = asyncio.run(run())
+    assert translations == {"a": "T-a", "b": "T-b"}
+    assert calls == [
+        (["a", "b"], True),
+        (["a"], True),
+        (["b"], True),
+        (["b"], False),
+    ]

@@ -495,6 +495,56 @@ def test_blank_text_is_cached_without_calling_lm_studio(tmp_path: Path) -> None:
     assert calls == []
 
 
+def test_non_translatable_symbols_and_numbers_bypass_lm_studio(
+    tmp_path: Path,
+) -> None:
+    calls: list[list[dict[str, str]]] = []
+    body = {
+        "chapterKey": "symbols",
+        "sourceLanguage": "ja",
+        "targetLanguage": "zh-Hant-TW",
+        "items": [
+            {"id": "stars", "text": "***"},
+            {"id": "dashes", "text": "———"},
+            {"id": "ornament", "text": "◆◇◆"},
+            {"id": "ellipsis", "text": "..."},
+            {"id": "date", "text": "2026/01/01"},
+            {"id": "number", "text": "123"},
+            {
+                "id": "linked-number",
+                "text": "[[NT_LINK_0_START]]42[[NT_LINK_0_END]]",
+            },
+            {"id": "prose", "text": "第一段"},
+        ],
+    }
+    with TestClient(
+        create_app(make_settings(tmp_path), lm_transport=translation_transport(calls))
+    ) as client:
+        first = client.post("/v1/translate", json=body)
+        second = client.post("/v1/translate", json=body)
+
+    assert first.status_code == 200
+    assert first.json()["translations"] == [
+        {"id": "stars", "text": "***", "cached": False},
+        {"id": "dashes", "text": "———", "cached": False},
+        {"id": "ornament", "text": "◆◇◆", "cached": False},
+        {"id": "ellipsis", "text": "...", "cached": False},
+        {"id": "date", "text": "2026/01/01", "cached": False},
+        {"id": "number", "text": "123", "cached": False},
+        {
+            "id": "linked-number",
+            "text": "[[NT_LINK_0_START]]42[[NT_LINK_0_END]]",
+            "cached": False,
+        },
+        {"id": "prose", "text": "繁中：第一段", "cached": False},
+    ]
+    assert len(calls) == 1
+    assert [item["text"] for item in calls[0]] == ["第一段"]
+    assert second.status_code == 200
+    assert all(item["cached"] for item in second.json()["translations"])
+    assert len(calls) == 1
+
+
 def test_optional_bearer_token(tmp_path: Path) -> None:
     calls: list[list[dict[str, str]]] = []
     app = create_app(
@@ -833,3 +883,77 @@ def test_lm_studio_error_does_not_expose_upstream_detail(tmp_path: Path) -> None
         }
     }
     assert secret_path not in response.text
+
+
+def test_preceding_context_is_forwarded_without_affecting_cache_identity(
+    tmp_path: Path,
+) -> None:
+    user_payloads: list[dict[str, Any]] = []
+    system_prompts: list[str] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        system_prompts.append(body["messages"][0]["content"])
+        prompt = json.loads(body["messages"][-1]["content"])
+        user_payloads.append(prompt)
+        translated = [
+            {"id": item["id"], "text": f"繁中：{item['text']}"}
+            for item in prompt["items"]
+        ]
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "finish_reason": "stop",
+                        "message": {
+                            "content": json.dumps(
+                                {"translations": translated}, ensure_ascii=False
+                            )
+                        },
+                    }
+                ]
+            },
+        )
+
+    app = create_app(
+        make_settings(tmp_path), lm_transport=httpx.MockTransport(handler)
+    )
+    with_context = {
+        **request_body(),
+        "precedingContext": [
+            {"source": "Aria looked up.", "translation": "艾莉亞抬起頭。"},
+            {"source": "The wind shifted."},
+        ],
+    }
+    with_different_context = {
+        **request_body(),
+        "precedingContext": [
+            {"source": "Another entry point.", "translation": "另一個進入點。"}
+        ],
+    }
+
+    with TestClient(app) as client:
+        first = client.post("/v1/translate", json=with_context)
+        second = client.post("/v1/translate", json=with_different_context)
+        third = client.post("/v1/translate", json=request_body())
+        too_many = client.post(
+            "/v1/translate",
+            json={
+                **request_body(),
+                "precedingContext": [{"source": f"s-{i}"} for i in range(7)],
+            },
+        )
+
+    assert first.status_code == 200
+    assert second.status_code == 200
+    assert third.status_code == 200
+    assert too_many.status_code == 422
+    assert len(user_payloads) == 1
+    assert user_payloads[0]["precedingContext"] == [
+        {"source": "Aria looked up.", "translation": "艾莉亞抬起頭。"},
+        {"source": "The wind shifted."},
+    ]
+    assert "never translate or include precedingContext" in system_prompts[0]
+    assert all(item["cached"] for item in second.json()["translations"])
+    assert all(item["cached"] for item in third.json()["translations"])
