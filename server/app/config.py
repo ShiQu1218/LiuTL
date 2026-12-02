@@ -120,6 +120,13 @@ class Settings(BaseSettings):
         value = value.strip().strip("[]").rstrip(".").lower()
         return value or None
 
+    @field_validator("chatgpt_web_bridge_secret")
+    @classmethod
+    def require_ascii_bridge_secret(cls, value: str | None) -> str | None:
+        if value is not None and not (value.isascii() and value.isprintable()):
+            raise ValueError("CHATGPT_WEB_BRIDGE_SECRET must be printable ASCII")
+        return value
+
     @model_validator(mode="after")
     def require_strong_token_for_remote_exposure(self) -> Self:
         exposure_host = self.api_exposure_host or self.app_host
@@ -180,10 +187,8 @@ class Settings(BaseSettings):
         hosts = ["127.0.0.1", "localhost", "[::1]"]
         candidates = [self.api_exposure_host] + ([] if wildcard else [app_host])
         for host in candidates:
-            if host is None:
-                continue
-            host = f"[{host}]" if ":" in host else host
-            if host not in hosts:
+            host = _host_pattern(host)
+            if host is not None and host not in hosts:
                 hosts.append(host)
         return hosts
 
@@ -206,6 +211,19 @@ def _is_loopback_host(value: str) -> bool:
         return ipaddress.ip_address(normalized).is_loopback
     except ValueError:
         return False
+
+
+def _host_pattern(value: str | None) -> str | None:
+    """Return a Host allowlist entry: IPv6 in brackets, any port dropped."""
+
+    if not value or "*" in value:
+        return None
+    try:
+        if ipaddress.ip_address(value).version == 6:
+            return f"[{value}]"
+    except ValueError:
+        pass
+    return value.rsplit(":", 1)[0] if ":" in value else value
 
 
 def _is_tailscale_magicdns_host(value: str) -> bool:

@@ -125,3 +125,23 @@ def test_chatgpt_web_bridge_must_use_explicit_ipv4_loopback() -> None:
 def test_chatgpt_web_bridge_requires_a_valid_explicit_port(url: str) -> None:
     with pytest.raises(ValidationError, match="port|loopback"):
         Settings(_env_file=None, chatgpt_web_bridge_url=url)
+
+
+def test_trusted_hosts_ignore_wildcards_and_ports_in_exposure_host() -> None:
+    token = "x" * 32
+    wildcard = Settings(_env_file=None, api_exposure_host="*", api_bearer_token=token)
+    with_port = Settings(
+        _env_file=None, api_exposure_host="node.example:443", api_bearer_token=token
+    )
+    ipv6 = Settings(
+        _env_file=None, api_exposure_host="[fd7a::1]", api_bearer_token=token
+    )
+
+    assert "*" not in wildcard.trusted_hosts
+    assert "node.example" in with_port.trusted_hosts
+    assert "[fd7a::1]" in ipv6.trusted_hosts
+
+
+def test_chatgpt_web_bridge_secret_must_be_ascii() -> None:
+    with pytest.raises(ValidationError, match="CHATGPT_WEB_BRIDGE_SECRET"):
+        Settings(_env_file=None, chatgpt_web_bridge_secret="密碼")

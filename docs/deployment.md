@@ -210,6 +210,10 @@ backend 與 Bridge 都只接受預期的 `Host`，其他一律回 `400 Invalid h
 清單內；容器模式 host 端 `curl http://127.0.0.1:8787/health` 也照常可用。若改用
 其他名稱（例如 LAN 名稱或 `100.x` IP）連線，請把它設成 `API_EXPOSURE_HOST`。
 
+升級注意：手動執行 `tailscale serve`、但 `server/.env`（或容器模式根目錄 `.env`）沒有設定
+`API_EXPOSURE_HOST` 的部署，升級後 App 會收到 400；補上 MagicDNS 名稱即可。
+`API_EXPOSURE_HOST` 只填主機名稱，不要加 port、`*` 或結尾的 `.`。
+
 ## 7. Android App 建置與安裝
 
 需求：JDK 17、Android SDK 35，Android 8.0（API 26）以上。
