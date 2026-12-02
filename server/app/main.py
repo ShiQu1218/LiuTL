@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import hmac
 import json
+import logging
 import re
 import sqlite3
 import unicodedata
@@ -33,6 +34,7 @@ from .chatgpt_web_provider import (
     accepts_chatgpt_web_model,
 )
 from .cloud_providers import (
+    CloudCallBudget,
     CloudProviderClient,
     CloudProviderError,
     accepts_cloud_model,
@@ -71,6 +73,9 @@ from .models import (
     TranslationModel,
     TranslationProvider,
 )
+
+
+logger = logging.getLogger(__name__)
 
 
 class APIError(Exception):
@@ -740,6 +745,16 @@ def create_app(
                 SourceSegment(id=segment_id, text=identity.source_text)
                 for segment_id, identity in translatable
             ]
+            # One call budget and wall-clock deadline cover the primary translation
+            # and its link repair, so retries cannot outlive the app's call timeout.
+            cloud_budget = CloudCallBudget() if provider.is_cloud else None
+            cloud_deadline = (
+                asyncio.get_running_loop().time()
+                + runtime_settings.cloud_request_deadline_seconds
+                if provider.is_cloud
+                else None
+            )
+
             async def translate_segments(
                 segments: list[SourceSegment],
                 *,
@@ -789,15 +804,25 @@ def create_app(
                         content_type=resolved_context.content_type,
                         collect_term_candidates=collect_candidates,
                         preceding_context=context_window,
+                        budget=cloud_budget,
                     ),
                 )
 
-            translation_result = await translate_segments(
-                source_segments,
-                collect_candidates=collect_term_candidates,
-            )
+            try:
+                async with asyncio.timeout_at(cloud_deadline):
+                    translation_result = await translate_segments(
+                        source_segments,
+                        collect_candidates=collect_term_candidates,
+                    )
+            except TimeoutError as exc:
+                raise APIError(
+                    504,
+                    "cloud_request_deadline_exceeded",
+                    "The cloud provider did not finish before the request deadline",
+                ) from exc
             translated_by_id = dict(translation_result.translations)
             failures_by_id = dict(translation_result.failures)
+            unpersisted_ids: set[str] = set()
             repair_plans = {}
             repair_segments: list[SourceSegment] = []
             for source_segment in source_segments:
@@ -813,36 +838,28 @@ def create_app(
                 repair_segments.extend(plan.segments)
             if repair_segments:
                 try:
-                    repair_result = await translate_segments(
-                        repair_segments,
-                        collect_candidates=False,
-                        include_preceding_context=False,
-                    )
-                except (LMStudioError, CloudProviderError, ChatGPTWebProviderError) as exc:
-                    repair_result = TranslationResult(
-                        translations={},
-                        failures={
-                            segment.id: SegmentFailure(exc.status_code, exc.code, exc.message)
-                            for segment in repair_segments
-                        },
-                    )
-                for source_id, plan in repair_plans.items():
-                    missing = [
-                        segment.id
-                        for segment in plan.segments
-                        if segment.id not in repair_result.translations
-                    ]
-                    if missing:
-                        # A half-repaired segment would break link boundaries; fail it.
-                        del translated_by_id[source_id]
-                        failures_by_id[source_id] = repair_result.failures.get(
-                            missing[0],
-                            SegmentFailure(
-                                502,
-                                "link_repair_incomplete",
-                                "Link-preserving retranslation did not complete",
-                            ),
+                    async with asyncio.timeout_at(cloud_deadline):
+                        repair_result = await translate_segments(
+                            repair_segments,
+                            collect_candidates=False,
+                            include_preceding_context=False,
                         )
+                except (
+                    LMStudioError,
+                    CloudProviderError,
+                    ChatGPTWebProviderError,
+                    TimeoutError,
+                ) as exc:
+                    logger.warning("Link repair failed: %s", type(exc).__name__)
+                    repair_result = TranslationResult(translations={})
+                for source_id, plan in repair_plans.items():
+                    if any(
+                        segment.id not in repair_result.translations
+                        for segment in plan.segments
+                    ):
+                        # Keep the paid translation despite broken links, but never cache it:
+                        # a later request should get a chance to repair the links.
+                        unpersisted_ids.add(source_id)
                         continue
                     translated_by_id[source_id] = plan.render(
                         repair_result.translations
@@ -860,9 +877,10 @@ def create_app(
                     continue
                 translated_text = translated_by_id[segment_id]
                 fresh_values[identity.key] = translated_text
-                translated_writes.append(
-                    CacheWrite(identity=identity, translated_text=translated_text)
-                )
+                if segment_id not in unpersisted_ids:
+                    translated_writes.append(
+                        CacheWrite(identity=identity, translated_text=translated_text)
+                    )
             succeeded = [
                 (segment_id, identity)
                 for segment_id, identity in translatable
@@ -870,31 +888,42 @@ def create_app(
             ]
             # A chapter with failed segments is analysed again when they are retried.
             if collect_term_candidates and not failed_values:
-                candidate_analysis_succeeded = (
-                    await request.app.state.glossary.record_successful_candidate_analysis(
-                        resolved_context,
-                        payload.chapter_key,
-                        payload.target_language,
-                        [identity.source_text for _, identity in translatable],
+                glossary = request.app.state.glossary
+                try:
+                    candidate_analysis_succeeded = (
+                        await glossary.record_successful_candidate_analysis(
+                            resolved_context,
+                            payload.chapter_key,
+                            payload.target_language,
+                            [identity.source_text for _, identity in translatable],
+                        )
                     )
-                )
+                except (sqlite3.Error, GlossaryStoreError) as exc:
+                    _log_post_translation_failure("candidate analysis", exc)
 
+        # Translations are already paid for; a failed write must not discard them.
         if use_persistent_cache:
-            await request.app.state.cache.put_many(
-                [*passthrough_writes, *translated_writes]
-            )
+            try:
+                await request.app.state.cache.put_many(
+                    [*passthrough_writes, *translated_writes]
+                )
+            except sqlite3.Error as exc:
+                _log_post_translation_failure("cache write", exc)
         if candidate_analysis_succeeded and term_candidates:
-            await request.app.state.glossary.record_candidates(
-                resolved_context,
-                payload.target_language,
-                term_candidates,
-                [identity.source_text for _, identity in succeeded],
-                [
-                    translation_result.translations[segment_id]
-                    for segment_id, _ in succeeded
-                ],
-                payload.chapter_key,
-            )
+            try:
+                await request.app.state.glossary.record_candidates(
+                    resolved_context,
+                    payload.target_language,
+                    term_candidates,
+                    [identity.source_text for _, identity in succeeded],
+                    [
+                        translation_result.translations[segment_id]
+                        for segment_id, _ in succeeded
+                    ],
+                    payload.chapter_key,
+                )
+            except (sqlite3.Error, GlossaryStoreError) as exc:
+                _log_post_translation_failure("glossary candidate write", exc)
 
         translations = []
         for item, identity in zip(payload.items, identities, strict=True):
@@ -933,6 +962,11 @@ def create_app(
 
 
 _T = TypeVar("_T")
+
+
+def _log_post_translation_failure(step: str, error: Exception) -> None:
+    # Only the error type: messages may quote novel text or cache keys.
+    logger.warning("Translation %s failed: %s", step, type(error).__name__)
 
 
 async def _await_or_cancel_on_disconnect(

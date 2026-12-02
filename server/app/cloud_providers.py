@@ -123,8 +123,10 @@ _OPENROUTER_UNSUPPORTED_PARAMETERS_PATTERN = re.compile(
 )
 
 
-class _CloudCallBudget(CallBudget):
-    def __init__(self, limit: int) -> None:
+class CloudCallBudget(CallBudget):
+    def __init__(self, limit: int | None = None) -> None:
+        if limit is None:
+            limit = MAX_CLOUD_CALLS_PER_BATCH
         super().__init__(
             limit,
             lambda: CloudProviderError(
@@ -332,6 +334,7 @@ class CloudProviderClient:
         content_type: TranslationContentType = TranslationContentType.GENERIC,
         collect_term_candidates: bool = False,
         preceding_context: Iterable[PrecedingContextItem] = (),
+        budget: CloudCallBudget | None = None,
     ) -> TranslationResult:
         self._require_cloud_provider(provider)
         if not accepts_cloud_model(provider, model):
@@ -362,7 +365,7 @@ class CloudProviderClient:
             collect_term_candidates=collect_term_candidates,
             preceding_context=context_items,
             simplified_retry=False,
-            budget=_CloudCallBudget(MAX_CLOUD_CALLS_PER_BATCH),
+            budget=budget if budget is not None else CloudCallBudget(),
         )
         if result.failures and not result.translations:
             first = next(iter(result.failures.values()))
@@ -374,7 +377,7 @@ class CloudProviderClient:
         provider: TranslationProvider,
         segment_list: list[SourceSegment],
         *,
-        budget: _CloudCallBudget,
+        budget: CloudCallBudget,
         **options: Any,
     ) -> TranslationResult:
         """Translate a sub-batch, turning its error into per-segment failures."""
@@ -405,7 +408,7 @@ class CloudProviderClient:
         collect_term_candidates: bool,
         preceding_context: tuple[PrecedingContextItem, ...],
         simplified_retry: bool,
-        budget: _CloudCallBudget,
+        budget: CloudCallBudget,
     ) -> TranslationResult:
         expected_sources = {segment.id: segment.text for segment in segment_list}
         try:
@@ -527,7 +530,7 @@ class CloudProviderClient:
         content_type: TranslationContentType,
         collect_term_candidates: bool,
         preceding_context: tuple[PrecedingContextItem, ...],
-        budget: _CloudCallBudget,
+        budget: CloudCallBudget,
     ) -> TranslationResult:
         expected_sources = {segment.id: segment.text for segment in segment_list}
         system_prompt = build_translation_system_prompt(
@@ -627,7 +630,7 @@ class CloudProviderClient:
         prompt_input: str,
         system_prompt: str,
         collect_term_candidates: bool,
-        budget: _CloudCallBudget,
+        budget: CloudCallBudget,
     ) -> Any:
         for include_response_format in (True, False):
             if include_response_format and budget.response_format_unsupported:

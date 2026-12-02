@@ -1054,3 +1054,179 @@ def test_openrouter_retries_without_response_format_on_wrapped_provider_400(
 
     assert response.status_code == 200
     assert len(seen_bodies) == 2
+
+
+_LINKED_SOURCE = "Before [[NT_LINK_0_START]]linked phrase[[NT_LINK_0_END]] after."
+_UNLINKED_TRANSLATION = "連結前方 已翻譯連結 連結後方。"
+
+
+def _openai_output(items: list[dict[str, str]], text: Any) -> httpx.Response:
+    return httpx.Response(
+        200,
+        json={
+            "output_text": json.dumps(
+                {"translations": [{"id": i["id"], "text": text(i)} for i in items]}
+            )
+        },
+    )
+
+
+def _openai_items(request: httpx.Request) -> list[dict[str, str]]:
+    return json.loads(json.loads(request.content)["input"])["items"]
+
+
+def _post_openai(
+    app: Any, items: list[dict[str, str]], *, repeat: int = 1
+) -> list[httpx.Response]:
+    headers = {"Authorization": "Bearer gateway-token"}
+    body = {
+        "chapterKey": "wp1",
+        "provider": "openai",
+        "model": "gpt-5.6-luna",
+        "items": items,
+    }
+    with TestClient(app) as client:
+        client.put(
+            "/v1/providers/openai/credential",
+            json={"apiKey": "openai-secret"},
+            headers=headers,
+        )
+        return [
+            client.post("/v1/translate", json=body, headers=headers)
+            for _ in range(repeat)
+        ]
+
+
+def test_failed_link_repair_keeps_the_paid_translation_uncached(
+    tmp_path: Path,
+) -> None:
+    calls: list[list[dict[str, str]]] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        items = _openai_items(request)
+        calls.append(items)
+        if items[0]["text"] == _LINKED_SOURCE:
+            return _openai_output(items, lambda _: _UNLINKED_TRANSLATION)
+        return httpx.Response(429, json={"error": {"message": "slow down"}})
+
+    app = create_app(make_settings(tmp_path), cloud_transport=httpx.MockTransport(handler))
+    first, second = _post_openai(
+        app, [{"id": "p-1", "text": _LINKED_SOURCE}], repeat=2
+    )
+
+    assert first.status_code == 200
+    item = first.json()["translations"][0]
+    assert item["text"] == _UNLINKED_TRANSLATION
+    assert item["error"] is None
+    # A translation with broken link boundaries is never persisted server side.
+    assert second.json()["translations"][0]["cached"] is False
+
+
+def test_link_repair_shares_the_primary_translation_call_budget(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import app.cloud_providers as cloud_providers
+
+    monkeypatch.setattr(cloud_providers, "MAX_CLOUD_CALLS_PER_BATCH", 1)
+    calls = 0
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        return _openai_output(_openai_items(request), lambda _: _UNLINKED_TRANSLATION)
+
+    app = create_app(make_settings(tmp_path), cloud_transport=httpx.MockTransport(handler))
+    [response] = _post_openai(app, [{"id": "p-1", "text": _LINKED_SOURCE}])
+
+    assert response.status_code == 200
+    assert response.json()["translations"][0]["text"] == _UNLINKED_TRANSLATION
+    assert calls == 1
+
+
+def test_cache_write_failure_still_returns_the_paid_translation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.cache import TranslationCache
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        return _openai_output(_openai_items(request), lambda i: f"T {i['text']}")
+
+    async def locked_put_many(self: Any, _: Any) -> None:
+        raise sqlite3.OperationalError("database is locked")
+
+    app = create_app(make_settings(tmp_path), cloud_transport=httpx.MockTransport(handler))
+    monkeypatch.setattr(TranslationCache, "put_many", locked_put_many)
+    [response] = _post_openai(app, [{"id": "p-1", "text": "hello"}])
+
+    assert response.status_code == 200
+    assert response.json()["translations"][0]["text"] == "T hello"
+
+
+def test_cloud_request_deadline_returns_a_structured_504(tmp_path: Path) -> None:
+    import asyncio
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        await asyncio.sleep(5)
+        return _openai_output(_openai_items(request), lambda _: "late")
+
+    app = create_app(
+        make_settings(tmp_path, cloud_request_deadline_seconds=0.2),
+        cloud_transport=httpx.MockTransport(handler),
+    )
+    [response] = _post_openai(app, [{"id": "p-1", "text": "hello"}])
+
+    assert response.status_code == 504
+    assert response.json()["error"]["code"] == "cloud_request_deadline_exceeded"
+
+
+def test_client_disconnect_cancels_the_in_flight_cloud_call(tmp_path: Path) -> None:
+    import asyncio
+
+    from app.main import _await_or_cancel_on_disconnect
+
+    started = asyncio.Event()
+    cancelled = asyncio.Event()
+    calls = 0
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+        raise AssertionError("unreachable")
+
+    class DisconnectingRequest:
+        async def is_disconnected(self) -> bool:
+            return started.is_set()
+
+    async def run() -> None:
+        settings = make_settings(tmp_path)
+        store = ProviderCredentialStore(
+            settings.sqlite_path, settings.configured_credential_encryption_key
+        )
+        await store.initialize()
+        await store.save(TranslationProvider.OPENAI, "openai-secret")
+        client = CloudProviderClient(settings, store, transport=httpx.MockTransport(handler))
+        try:
+            with pytest.raises(asyncio.CancelledError):
+                await _await_or_cancel_on_disconnect(
+                    DisconnectingRequest(),  # type: ignore[arg-type]
+                    client.translate(
+                        TranslationProvider.OPENAI,
+                        [SourceSegment(id="a", text="src a")],
+                        source_language="en",
+                        target_language="zh-Hant-TW",
+                        model="gpt-5.6-luna",
+                    ),
+                )
+        finally:
+            await client.close()
+
+    asyncio.run(run())
+
+    assert cancelled.is_set()
+    assert calls == 1
