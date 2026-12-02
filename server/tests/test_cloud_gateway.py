@@ -467,8 +467,11 @@ def test_local_model_id_cannot_collide_with_a_cloud_cache_identity(
 
 
 def test_cloud_request_body_temperature_skips_reasoning_models() -> None:
-    gemini_body = _gemini_request_body("{}")
+    gemini_body = _gemini_request_body("{}", model="gemini-2.5-flash")
     assert gemini_body["generationConfig"]["temperature"] == 0.1
+    for gemini_default_temperature_model in ("gemini-3.5-flash", "gemini-3-flash-preview"):
+        body = _gemini_request_body("{}", model=gemini_default_temperature_model)
+        assert "temperature" not in body["generationConfig"]
 
     non_reasoning = _chat_completions_request_body(
         "grok-4.20-0309-non-reasoning", "{}"

@@ -190,6 +190,16 @@ class LocalTranslatorTest {
     }
 
     @Test
+    fun `maxTokens keeps safety margin for chat template tokens`() = runBlocking {
+        val native = FakeNative().apply { tokenCounter = { 1500 } }
+        val llama = LlamaSession(native)
+        val translator = LlamaLocalTranslator(activeModel = { model }, session = { llama })
+        translator.translate(request)
+        // 4096 context - 3000 counted prompt tokens - 128 safety margin.
+        assertEquals(968, native.maxTokens)
+    }
+
+    @Test
     fun `context overflow drops preceding context before splitting single item`() = runBlocking {
         val withContext = request.copy(
             precedingContext = listOf(PrecedingContextItem("prev", "前文")),

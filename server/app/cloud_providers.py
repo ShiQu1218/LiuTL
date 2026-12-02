@@ -94,6 +94,9 @@ _SPLITTABLE_CLOUD_ERROR_CODES = frozenset(
     {"invalid_cloud_provider_response", "incomplete_cloud_provider_response"}
 )
 _OPENAI_REASONING_MODEL_PREFIXES = re.compile(r"^o[134](?:$|[._:-])")
+_GEMINI_DEFAULT_TEMPERATURE_MODEL_PATTERN = re.compile(
+    r"^(?:models/)?gemini-(?:[3-9]|\d{2,})"
+)
 
 
 class CloudProviderError(Exception):
@@ -455,6 +458,7 @@ class CloudProviderClient:
                 api_key,
                 json_body=_gemini_request_body(
                     prompt_input,
+                    model=model,
                     system_prompt=system_prompt,
                     collect_term_candidates=collect_term_candidates,
                 ),
@@ -674,21 +678,26 @@ def _gemini_response_schema(*, collect_term_candidates: bool = False) -> dict[st
 def _gemini_request_body(
     prompt_input: str,
     *,
+    model: str = "",
     system_prompt: str = CLOUD_TRANSLATION_PROMPT,
     collect_term_candidates: bool = False,
 ) -> dict[str, Any]:
+    generation_config: dict[str, Any] = {
+        "responseMimeType": "application/json",
+        "responseSchema": _gemini_response_schema(
+            collect_term_candidates=collect_term_candidates,
+        ),
+    }
+    # Google advises keeping Gemini 3+ at the default temperature; lower values
+    # can cause looping output, which would trip MAX_TOKENS and split-retries.
+    if not _GEMINI_DEFAULT_TEMPERATURE_MODEL_PATTERN.match(model.strip().lower()):
+        generation_config["temperature"] = 0.1
     return {
         "systemInstruction": {"parts": [{"text": system_prompt}]},
         "contents": [
             {"role": "user", "parts": [{"text": prompt_input}]},
         ],
-        "generationConfig": {
-            "temperature": 0.1,
-            "responseMimeType": "application/json",
-            "responseSchema": _gemini_response_schema(
-                collect_term_candidates=collect_term_candidates,
-            ),
-        },
+        "generationConfig": generation_config,
     }
 
 

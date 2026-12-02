@@ -104,16 +104,15 @@ class LlamaLocalTranslator(
                 if (chunks != null) {
                     return translateLongParagraphChunks(llama, request, item, chunks)
                 }
-                if (LOCAL_CONTEXT_SIZE - promptTokens <= 0) {
+                if (availableOutputTokens <= 0) {
                     throw TranslationApiException("本地模型翻譯失敗：段落長度超過上下文上限")
                 }
             }
         }
 
-        val maxTokens = minOf(
-            desiredMaxTokens,
-            availableOutputTokens.coerceAtLeast(LOCAL_CONTEXT_SIZE - promptTokens).coerceAtLeast(1),
-        )
+        // Keep the safety margin: native generate also counts chat-template tokens that
+        // countTokens() does not see, and rejects prompt + maxTokens > nCtx outright.
+        val maxTokens = minOf(desiredMaxTokens, availableOutputTokens).coerceAtLeast(1)
         val output = llama.generate(
             systemPrompt,
             userMessage,
@@ -440,7 +439,9 @@ private fun splitLongParagraph(text: String): List<ParagraphChunk>? {
             ParagraphChunk(text.substring(sentenceIndex + 1), ""),
         )
     }
-    val mid = text.length / 2
+    // Never cut a surrogate pair in half; that would corrupt the character on both sides.
+    val mid = (text.length / 2).let { if (text[it - 1].isHighSurrogate()) it - 1 else it }
+    if (mid <= 0) return null
     return listOf(
         ParagraphChunk(text.substring(0, mid), ""),
         ParagraphChunk(text.substring(mid), ""),
