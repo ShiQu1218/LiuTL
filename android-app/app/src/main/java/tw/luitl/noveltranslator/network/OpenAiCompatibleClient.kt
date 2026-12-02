@@ -34,6 +34,9 @@ import tw.luitl.noveltranslator.local.localUserMessage
 
 /** Output budget for reasoning models, which spend tokens in reasoning_content first. */
 internal const val OPENAI_COMPATIBLE_MAX_TOKENS = 32768
+
+/** Billed calls per original batch across split retries; mirrors the server's MAX_CLOUD_CALLS_PER_BATCH. */
+internal const val OPENAI_COMPATIBLE_MAX_CALLS_PER_BATCH = 8
 private const val OPENAI_COMPATIBLE_PROMPT_VERSION = "1"
 private const val MODEL_LIST_TIMEOUT_SECONDS = 20L
 private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
@@ -70,7 +73,7 @@ internal class OpenAiCompatibleClient(
         payload: TranslationRequest,
     ): TranslationResponse {
         val root = openAiApiRoot(baseUrl)
-        val translated = translateSplitting(root, apiKey, payload, payload.items)
+        val translated = translateSplitting(root, apiKey, payload, payload.items, CallBudget())
         return TranslationResponse(
             translations = payload.items.map {
                 TranslationResponseItem(it.id, translated.getValue(it.id), cached = false)
@@ -86,15 +89,31 @@ internal class OpenAiCompatibleClient(
         apiKey: String,
         payload: TranslationRequest,
         items: List<TranslationRequestItem>,
+        budget: CallBudget,
     ): Map<String, String> {
         try {
+            budget.consume()
             return translateOnce(root, apiKey, payload.copy(items = items))
         } catch (error: TranslationApiException) {
             if (items.size <= 1 || error.apiErrorCode !in SPLITTABLE_ERROR_CODES) throw error
         }
         val middle = (items.size + 1) / 2
-        return translateSplitting(root, apiKey, payload, items.subList(0, middle)) +
-            translateSplitting(root, apiKey, payload, items.subList(middle, items.size))
+        return translateSplitting(root, apiKey, payload, items.subList(0, middle), budget) +
+            translateSplitting(root, apiKey, payload, items.subList(middle, items.size), budget)
+    }
+
+    /** Shared across one batch's split recursion on purpose. */
+    private class CallBudget(private var remaining: Int = OPENAI_COMPATIBLE_MAX_CALLS_PER_BATCH) {
+        fun consume() {
+            if (remaining <= 0) {
+                throw TranslationApiException(
+                    "模型持續回傳無法使用的內容，已達重試上限",
+                    httpStatusCode = 502,
+                    apiErrorCode = "retry_budget_exhausted",
+                )
+            }
+            remaining--
+        }
     }
 
     private suspend fun translateOnce(

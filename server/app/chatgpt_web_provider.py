@@ -19,8 +19,13 @@ from .lm_studio import (
 )
 from .models import PrecedingContextItem, TranslationContentType
 from .prompts import build_translation_system_prompt, build_translation_user_payload
+from .retry_budget import CallBudget
 
 CHATGPT_WEB_MODEL = "chatgpt-web"
+# Upper bound on bridge turns for one original translate() batch, including
+# split-and-retry, partial-salvage and simplified retries. Each turn spends the
+# user's ChatGPT message quota and holds the bridge's single-turn lock.
+MAX_CHATGPT_WEB_CALLS_PER_BATCH = 6
 _SPLITTABLE_CHATGPT_WEB_ERROR_CODES = frozenset(
     {"invalid_chatgpt_web_response", "incomplete_chatgpt_web_response"}
 )
@@ -149,6 +154,14 @@ class ChatGPTWebProvider:
             collect_term_candidates=collect_term_candidates,
             preceding_context=context_items,
             simplified_retry=False,
+            budget=CallBudget(
+                MAX_CHATGPT_WEB_CALLS_PER_BATCH,
+                lambda: ChatGPTWebProviderError(
+                    502,
+                    "chatgpt_web_retry_budget_exhausted",
+                    "ChatGPT Web kept returning unusable output; retry limit reached",
+                ),
+            ),
         )
 
     async def _translate_batch(
@@ -163,9 +176,11 @@ class ChatGPTWebProvider:
         collect_term_candidates: bool,
         preceding_context: tuple[PrecedingContextItem, ...],
         simplified_retry: bool,
+        budget: CallBudget,
     ) -> TranslationResult:
         expected_sources = {segment.id: segment.text for segment in segment_list}
         try:
+            budget.consume()
             return await self._translate_once(
                 segment_list,
                 source_language=source_language,
@@ -177,7 +192,10 @@ class ChatGPTWebProvider:
                 preceding_context=preceding_context,
             )
         except ChatGPTWebProviderError as exc:
-            if exc.code not in _SPLITTABLE_CHATGPT_WEB_ERROR_CODES:
+            if (
+                exc.code not in _SPLITTABLE_CHATGPT_WEB_ERROR_CODES
+                or budget.remaining <= 0
+            ):
                 raise
             if len(segment_list) > 1 and exc.raw_content:
                 partial = extract_partial_translations(
@@ -203,6 +221,7 @@ class ChatGPTWebProvider:
                         collect_term_candidates=collect_term_candidates,
                         preceding_context=preceding_context,
                         simplified_retry=False,
+                        budget=budget,
                     )
                     merged = {**partial.translations, **rest.translations}
                     return TranslationResult(
@@ -226,6 +245,7 @@ class ChatGPTWebProvider:
                             collect_term_candidates=collect_term_candidates,
                             preceding_context=preceding_context,
                             simplified_retry=False,
+                            budget=budget,
                         )
                     )
                 translations: dict[str, str] = {}
@@ -248,6 +268,7 @@ class ChatGPTWebProvider:
                     collect_term_candidates=False,
                     preceding_context=preceding_context,
                     simplified_retry=True,
+                    budget=budget,
                 )
             raise
 

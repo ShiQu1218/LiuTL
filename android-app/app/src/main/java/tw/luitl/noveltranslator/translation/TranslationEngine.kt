@@ -163,7 +163,8 @@ class TranslationEngine(
 
         val isOnDevice = options.provider == TranslationProvider.ON_DEVICE
         val isCloud = options.provider.usesCloudProvider ||
-            options.provider == TranslationProvider.OPENAI_COMPATIBLE
+            options.provider == TranslationProvider.OPENAI_COMPATIBLE ||
+            options.provider == TranslationProvider.CHATGPT_WEB
         val aheadLimit = when {
             isOnDevice -> minOf(prefetchCount, ON_DEVICE_PREFETCH_COUNT)
             isCloud -> minOf(prefetchCount, CLOUD_PREFETCH_COUNT)
