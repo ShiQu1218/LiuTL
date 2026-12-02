@@ -49,6 +49,9 @@ class Settings(BaseSettings):
     # timeout so the client receives a structured 504 instead of disconnecting.
     cloud_api_timeout_seconds: float = Field(default=600.0, gt=0, le=600)
     cloud_models_timeout_seconds: float = Field(default=15.0, gt=0, le=60)
+    # Wall-clock limit for every cloud call of one /v1/translate request, retries
+    # and link repair included; below the app's 720 s call timeout so it gets a 504.
+    cloud_request_deadline_seconds: float = Field(default=540.0, gt=0, le=700)
     chatgpt_web_bridge_url: str = "http://127.0.0.1:8765"
     # Optional shared secret sent as X-Bridge-Secret; must match the bridge's value.
     chatgpt_web_bridge_secret: str | None = None
