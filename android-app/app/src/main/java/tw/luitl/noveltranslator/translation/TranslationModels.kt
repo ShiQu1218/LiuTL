@@ -117,6 +117,15 @@ data class TranslationRunResult(
     val cacheWarning: String? = null,
     /** Untranslated paragraphs inside the look-ahead window that this run did not take. */
     val remainingAheadCount: Int = 0,
+    /** Segments the server could not translate while the rest of their batch succeeded. */
+    val failedSegments: List<FailedSegment> = emptyList(),
+)
+
+/** One source text that failed; [paragraphIds] are every DOM paragraph sharing it. */
+data class FailedSegment(
+    val paragraphIds: List<String>,
+    val code: String,
+    val message: String,
 )
 
 interface PageGateway {

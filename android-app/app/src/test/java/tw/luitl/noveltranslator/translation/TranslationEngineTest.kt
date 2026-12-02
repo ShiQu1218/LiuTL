@@ -1018,7 +1018,10 @@ class TranslationEngineTest {
     private val cloudNamespace = "sha256:${"e".repeat(64)}"
 
     /** Answers every translate POST with one translation per requested id; records the ids. */
-    private fun answerTranslationsByRequestedIds(requested: MutableList<List<String>>) {
+    private fun answerTranslationsByRequestedIds(
+        requested: MutableList<List<String>>,
+        failingIds: Set<String> = emptySet(),
+    ) {
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
                 if (request.path.orEmpty().contains("health")) {
@@ -1034,7 +1037,12 @@ class TranslationEngineTest {
                     .toList()
                 requested += ids
                 val items = ids.joinToString(",") { id ->
-                    """{"id":"$id","text":"譯文 $id","cached":false}"""
+                    if (id in failingIds) {
+                        """{"id":"$id","text":null,"cached":false,""" +
+                            """"error":{"code":"invalid_cloud_provider_response","message":"bad output"}}"""
+                    } else {
+                        """{"id":"$id","text":"譯文 $id","cached":false}"""
+                    }
                 }
                 return MockResponse().setBody(
                     """{"translations":[$items],"model":"$model","cacheNamespace":"$cloudNamespace"}""",
@@ -1066,6 +1074,34 @@ class TranslationEngineTest {
         },
         render = { true },
     )
+
+    @Test
+    fun `failed segments keep the rest of the batch and are retried only on request`() = runTest {
+        val requested = mutableListOf<List<String>>()
+        val failing = mutableSetOf("p1")
+        answerTranslationsByRequestedIds(requested, failing)
+        val engine = TranslationEngine(TranslationApiClient(OkHttpClient()), MemoryTranslationCache())
+        val snapshot = aheadSnapshot(3)
+
+        val first = engine.translateAhead(snapshot)
+
+        assertEquals(listOf(listOf("p0", "p1", "p2")), requested)
+        assertEquals(2, first.translatedCount)
+        assertEquals(listOf(listOf("p1")), first.failedSegments.map { it.paragraphIds })
+        assertEquals("invalid_cloud_provider_response", first.failedSegments.single().code)
+
+        requested.clear()
+        val second = engine.translateAhead(snapshot)
+        assertEquals(emptyList<List<String>>(), requested)
+        assertEquals(0, second.translatedCount)
+
+        failing.clear()
+        engine.retryFailedSegments()
+        val third = engine.translateAhead(snapshot)
+        assertEquals(listOf(listOf("p1")), requested)
+        assertEquals(1, third.translatedCount)
+        assertTrue(third.failedSegments.isEmpty())
+    }
 
     @Test
     fun `cloud run reports remaining paragraphs ahead`() = runTest {

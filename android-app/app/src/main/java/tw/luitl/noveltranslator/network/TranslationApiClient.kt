@@ -77,9 +77,14 @@ data class TranslationResponse(
 @Serializable
 data class TranslationResponseItem(
     val id: String,
-    val text: String,
+    /** Null only when [error] is set: this item failed while the rest of the batch succeeded. */
+    val text: String?,
     val cached: Boolean,
+    val error: TranslationItemError? = null,
 )
+
+@Serializable
+data class TranslationItemError(val code: String, val message: String)
 
 @Serializable
 private data class ApiErrorEnvelope(val error: ApiErrorBody)
@@ -416,7 +421,10 @@ class TranslationApiClient(
             ) {
                 throw TranslationApiException("翻譯伺服器回傳的段落 ID 與請求不一致")
             }
-            if (response.translations.any { it.text.isBlank() }) {
+            if (response.translations.any { item ->
+                    if (item.error != null) item.text != null else item.text.isNullOrBlank()
+                }
+            ) {
                 throw TranslationApiException("翻譯伺服器回傳空白譯文")
             }
             if (response.model.isBlank()) {

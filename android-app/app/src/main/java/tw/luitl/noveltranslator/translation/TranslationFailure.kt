@@ -128,6 +128,25 @@ private fun failureKindOf(error: Throwable): FailureKind {
     }
 }
 
+/** Failure card for segments that failed while the rest of their batch was translated. */
+fun partialTranslationFailure(failedSegments: List<FailedSegment>): TranslationFailure? {
+    if (failedSegments.isEmpty()) return null
+    val paragraphCount = failedSegments.sumOf { it.paragraphIds.size }
+    val detail = failedSegments
+        .groupBy { it.code }
+        .entries
+        .joinToString("\n") { (code, segments) ->
+            "$code（${segments.size} 段）：${segments.first().message.take(240)}"
+        }
+    return TranslationFailure(
+        kind = FailureKind.REJECTED,
+        title = "$paragraphCount 段翻譯失敗",
+        hint = "其他段落已翻譯完成；重試只會重新翻譯失敗的段落。",
+        detail = detail,
+        action = FailureAction.RETRY,
+    )
+}
+
 /** Short settings-sheet wording for server errors; local validation messages pass through. */
 fun settingsErrorMessage(
     error: Throwable,
