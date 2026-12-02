@@ -286,7 +286,7 @@ def test_openai_translation_is_proxied_and_cached_without_returning_its_key(
     assert saved.status_code == 200
     assert first.status_code == 200
     assert first.json() == {
-        "translations": [{"id": "p-1", "text": "雲端譯文", "cached": False}],
+        "translations": [{"id": "p-1", "text": "雲端譯文", "cached": False, "error": None}],
         "model": "gpt-5.6-luna",
         "cacheNamespace": expected_namespace,
     }
@@ -354,7 +354,7 @@ def test_openrouter_translation_accepts_a_manually_entered_model_name(
     assert saved.status_code == 200
     assert first.status_code == 200
     assert first.json()["translations"] == [
-        {"id": "p-1", "text": "OpenRouter 譯文", "cached": False}
+        {"id": "p-1", "text": "OpenRouter 譯文", "cached": False, "error": None}
     ]
     assert first.json()["model"] == "anthropic/claude-sonnet-4.6"
     assert second.json()["translations"][0]["cached"] is True
@@ -457,10 +457,10 @@ def test_local_model_id_cannot_collide_with_a_cloud_cache_identity(
         )
 
     assert local.json()["translations"] == [
-        {"id": "p-1", "text": "本機譯文", "cached": False}
+        {"id": "p-1", "text": "本機譯文", "cached": False, "error": None}
     ]
     assert cloud.json()["translations"] == [
-        {"id": "p-1", "text": "雲端譯文", "cached": False}
+        {"id": "p-1", "text": "雲端譯文", "cached": False, "error": None}
     ]
     assert local.json()["cacheNamespace"] != cloud.json()["cacheNamespace"]
     assert len(local_requests) == 1
@@ -715,10 +715,13 @@ def test_cloud_split_retry_is_bounded_per_original_batch(tmp_path: Path) -> None
 
     # Unbounded, halving 8 segments down to singles would cost 1 + 2 + 4 + 8 = 15 calls.
     segments = [SourceSegment(id=f"s{i}", text=f"src {i}") for i in range(8)]
-    with pytest.raises(CloudProviderError) as raised:
-        _openai_client_run(tmp_path, handler, segments)
+    result = _openai_client_run(tmp_path, handler, segments)
 
     assert len(calls) == MAX_CLOUD_CALLS_PER_BATCH
+    # Segments translated before the budget ran out are kept; the rest fail individually.
+    assert set(result.translations) == {"s0", "s1", "s2", "s3"}
+    assert set(result.failures) == {"s4", "s5", "s6", "s7"}
+    assert {f.code for f in result.failures.values()} == {"cloud_retry_budget_exhausted"}
 
 
 def test_cloud_single_segment_refusal_fails_instead_of_translating(
@@ -809,3 +812,245 @@ def test_openrouter_does_not_drop_response_format_on_unrelated_http_400(
     assert response.status_code == 502
     assert len(seen_bodies) == 1
     assert "response_format" in seen_bodies[0]
+
+
+def test_cloud_batch_keeps_translated_segments_when_one_segment_fails(
+    tmp_path: Path,
+) -> None:
+    calls: list[list[str]] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        ids = [item["id"] for item in json.loads(json.loads(request.content)["input"])["items"]]
+        calls.append(ids)
+        if "c" in ids:
+            return httpx.Response(200, json={"output_text": "I'm sorry, I can't help with that."})
+        return httpx.Response(
+            200,
+            json={
+                "output_text": json.dumps(
+                    {"translations": [{"id": i, "text": f"T-{i}"} for i in ids]}
+                )
+            },
+        )
+
+    segments = [SourceSegment(id=i, text=f"src {i}") for i in ("a", "b", "c", "d")]
+    result = _openai_client_run(tmp_path, handler, segments)
+
+    assert result.translations == {"a": "T-a", "b": "T-b", "d": "T-d"}
+    assert list(result.failures) == ["c"]
+    assert result.failures["c"].code == "invalid_cloud_provider_response"
+    assert len(calls) <= MAX_CLOUD_CALLS_PER_BATCH
+
+
+def test_cloud_batch_stops_billing_after_a_non_segment_error(tmp_path: Path) -> None:
+    calls: list[list[str]] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        ids = [item["id"] for item in json.loads(json.loads(request.content)["input"])["items"]]
+        calls.append(ids)
+        if len(ids) > 1:
+            return httpx.Response(200, json={"output_text": '{"translations": []}'})
+        if ids == ["a"]:
+            return httpx.Response(
+                200,
+                json={"output_text": json.dumps({"translations": [{"id": "a", "text": "T-a"}]})},
+            )
+        return httpx.Response(429, json={"error": {"message": "rate limited"}})
+
+    segments = [SourceSegment(id=i, text=f"src {i}") for i in ("a", "b", "c", "d")]
+    result = _openai_client_run(tmp_path, handler, segments)
+
+    assert result.translations == {"a": "T-a"}
+    assert {k: f.code for k, f in result.failures.items()} == {
+        "b": "cloud_provider_rate_limited",
+        "c": "cloud_provider_rate_limited",
+        "d": "cloud_provider_rate_limited",
+    }
+    # After the 429 on "b" the remaining half is not sent again.
+    assert calls == [["a", "b", "c", "d"], ["a", "b"], ["a"], ["b"]]
+
+
+def test_cloud_batch_where_every_segment_fails_still_raises(tmp_path: Path) -> None:
+    async def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"output_text": "I'm sorry, I can't help with that."})
+
+    segments = [SourceSegment(id=i, text=f"src {i}") for i in ("a", "b")]
+    with pytest.raises(CloudProviderError) as raised:
+        _openai_client_run(tmp_path, handler, segments)
+
+    assert raised.value.code == "invalid_cloud_provider_response"
+
+
+def test_translate_endpoint_returns_per_item_failures_and_retries_only_them(
+    tmp_path: Path,
+) -> None:
+    sent_texts: list[list[str]] = []
+    refuse = {"text": "src bad"}
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        items = json.loads(json.loads(request.content)["input"])["items"]
+        sent_texts.append([item["text"] for item in items])
+        if any(item["text"] == refuse["text"] for item in items):
+            return httpx.Response(200, json={"output_text": "I'm sorry, I can't help with that."})
+        return httpx.Response(
+            200,
+            json={
+                "output_text": json.dumps(
+                    {"translations": [{"id": i["id"], "text": f"T {i['text']}"} for i in items]}
+                )
+            },
+        )
+
+    app = create_app(make_settings(tmp_path), cloud_transport=httpx.MockTransport(handler))
+    headers = {"Authorization": "Bearer gateway-token"}
+    body = {
+        "chapterKey": "partial",
+        "provider": "openai",
+        "model": "gpt-5.6-luna",
+        "items": [
+            {"id": "p-1", "text": "src good"},
+            {"id": "p-2", "text": "src bad"},
+        ],
+    }
+    with TestClient(app) as client:
+        client.put(
+            "/v1/providers/openai/credential",
+            json={"apiKey": "openai-secret"},
+            headers=headers,
+        )
+        first = client.post("/v1/translate", json=body, headers=headers)
+        refuse["text"] = "never"
+        sent_texts.clear()
+        second = client.post("/v1/translate", json=body, headers=headers)
+
+    assert first.status_code == 200
+    items = {item["id"]: item for item in first.json()["translations"]}
+    assert items["p-1"]["text"] == "T src good"
+    assert items["p-1"]["error"] is None
+    assert items["p-2"]["text"] is None
+    assert items["p-2"]["cached"] is False
+    assert items["p-2"]["error"]["code"] == "invalid_cloud_provider_response"
+    assert items["p-2"]["error"]["message"]
+
+    assert second.status_code == 200
+    # The good segment came from cache; only the failed one was billed again.
+    assert sent_texts == [["src bad"]]
+    second_items = {item["id"]: item for item in second.json()["translations"]}
+    assert second_items["p-1"]["cached"] is True
+    assert second_items["p-2"]["text"] == "T src bad"
+    assert second_items["p-2"]["error"] is None
+
+
+def _chat_completion_ok() -> httpx.Response:
+    return httpx.Response(
+        200,
+        json={
+            "choices": [
+                {
+                    "message": {
+                        "content": json.dumps(
+                            {"translations": [{"id": "segment-0", "text": "OK"}]}
+                        )
+                    }
+                }
+            ]
+        },
+    )
+
+
+def _openrouter_post(tmp_path: Path, handler: Any) -> httpx.Response:
+    app = create_app(make_settings(tmp_path), cloud_transport=httpx.MockTransport(handler))
+    headers = {"Authorization": "Bearer gateway-token"}
+    with TestClient(app) as client:
+        client.put(
+            "/v1/providers/openrouter/credential",
+            json={"apiKey": "openrouter-secret"},
+            headers=headers,
+        )
+        return client.post(
+            "/v1/translate",
+            json={
+                "chapterKey": "openrouter-fallback",
+                "provider": "openrouter",
+                "model": "vendor/no-schema-model",
+                "items": [{"id": "p-1", "text": "hello"}],
+            },
+            headers=headers,
+        )
+
+
+def test_openrouter_retries_without_response_format_when_no_endpoint_supports_it(
+    tmp_path: Path,
+) -> None:
+    seen_bodies: list[dict[str, Any]] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        seen_bodies.append(body)
+        if "response_format" in body:
+            # OpenRouter's routing error when no provider for the model accepts a parameter.
+            return httpx.Response(
+                404,
+                json={
+                    "error": {
+                        "message": "No endpoints found that can handle the requested "
+                        "parameters. To learn more about provider routing, visit: "
+                        "https://openrouter.ai/docs/provider-routing",
+                        "code": 404,
+                    }
+                },
+            )
+        return _chat_completion_ok()
+
+    response = _openrouter_post(tmp_path, handler)
+
+    assert response.status_code == 200
+    assert response.json()["translations"][0]["text"] == "OK"
+    assert len(seen_bodies) == 2
+    assert "response_format" not in seen_bodies[1]
+
+
+def test_openrouter_does_not_retry_on_unrelated_404(tmp_path: Path) -> None:
+    seen_bodies: list[dict[str, Any]] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        seen_bodies.append(json.loads(request.content))
+        return httpx.Response(
+            404, json={"error": {"message": "Model vendor/x does not exist", "code": 404}}
+        )
+
+    response = _openrouter_post(tmp_path, handler)
+
+    assert response.status_code == 502
+    assert len(seen_bodies) == 1
+
+
+def test_openrouter_retries_without_response_format_on_wrapped_provider_400(
+    tmp_path: Path,
+) -> None:
+    seen_bodies: list[dict[str, Any]] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        seen_bodies.append(body)
+        if "response_format" in body:
+            # OpenRouter wraps the upstream provider's rejection in metadata.raw.
+            return httpx.Response(
+                400,
+                json={
+                    "error": {
+                        "message": "Provider returned error",
+                        "code": 400,
+                        "metadata": {
+                            "raw": '{"error":{"message":"response_format is not supported"}}',
+                            "provider_name": "Example",
+                        },
+                    }
+                },
+            )
+        return _chat_completion_ok()
+
+    response = _openrouter_post(tmp_path, handler)
+
+    assert response.status_code == 200
+    assert len(seen_bodies) == 2

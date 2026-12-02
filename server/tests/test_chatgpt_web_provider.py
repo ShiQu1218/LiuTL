@@ -98,7 +98,7 @@ def test_chatgpt_web_translation_stream_is_proxied_and_cached(tmp_path: Path) ->
     assert catalog.json()["defaultModel"] == "chatgpt-web"
     assert first.status_code == 200
     assert first.json() == {
-        "translations": [{"id": "p-1", "text": "網頁譯文", "cached": False}],
+        "translations": [{"id": "p-1", "text": "網頁譯文", "cached": False, "error": None}],
         "model": "chatgpt-web",
         "cacheNamespace": expected_namespace,
     }

@@ -4,7 +4,7 @@ import asyncio
 import json
 import re
 from collections.abc import Iterable, Iterator, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 import httpx
@@ -29,6 +29,15 @@ class SourceSegment:
     text: str
 
 
+@dataclass(frozen=True, slots=True)
+class SegmentFailure:
+    """Why one segment of a partially successful batch was not translated."""
+
+    status_code: int
+    code: str
+    message: str
+
+
 @dataclass(frozen=True, slots=True, eq=False)
 class TranslationResult(Mapping[str, str]):
     """Translation mapping plus optional derived terminology.
@@ -39,6 +48,8 @@ class TranslationResult(Mapping[str, str]):
 
     translations: dict[str, str]
     term_candidates: tuple[GlossaryCandidate, ...] = ()
+    # Segments that failed while the rest of the batch succeeded; never in translations.
+    failures: dict[str, SegmentFailure] = field(default_factory=dict)
 
     def __getitem__(self, segment_id: str) -> str:
         return self.translations[segment_id]
