@@ -1,0 +1,223 @@
+package tw.luitl.noveltranslator.network
+
+import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.OkHttpClient
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.SocketPolicy
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
+import org.junit.Before
+import org.junit.Test
+import java.util.concurrent.TimeUnit
+import tw.luitl.noveltranslator.translation.FailureKind
+import tw.luitl.noveltranslator.translation.TranslationProvider
+import tw.luitl.noveltranslator.translation.classifyTranslationFailure
+
+class OpenAiCompatibleClientTest {
+    private lateinit var server: MockWebServer
+    private val client = TranslationApiClient(OkHttpClient())
+
+    @Before
+    fun setUp() {
+        server = MockWebServer()
+        server.start()
+    }
+
+    @After
+    fun tearDown() {
+        server.shutdown()
+    }
+
+    private fun request(vararg items: Pair<String, String>) = TranslationRequest(
+        chapterKey = "c",
+        sourceLanguage = "auto",
+        targetLanguage = "zh-Hant-TW",
+        items = items.map { TranslationRequestItem(it.first, it.second) },
+        model = "default",
+        provider = TranslationProvider.OPENAI_COMPATIBLE.wireName,
+    )
+
+    private fun completion(content: String, finish: String = "stop") = MockResponse()
+        .setHeader("Content-Type", "application/json")
+        .setBody(
+            """{"choices":[{"finish_reason":"$finish","message":{"role":"assistant",""" +
+                """"content":${JsonPrimitive(content)},""" +
+                """"reasoning_content":"{\"translations\":[{\"id\":\"wrong\",\"text\":\"x\"}]}"}}]}""",
+        )
+
+    @Test
+    fun `api root accepts urls with or without v1 and trailing slash`() {
+        listOf("https://h.example/v1", "https://h.example/v1/", "https://h.example", "https://h.example/").forEach {
+            assertEquals("https://h.example/v1", openAiApiRoot(it).toString())
+        }
+        assertEquals("https://h.example/api/v1", openAiApiRoot("https://h.example/api/").toString())
+    }
+
+    @Test
+    fun `translate posts server equivalent chat completion and ignores reasoning content`() = runTest {
+        server.enqueue(completion("""{"translations":[{"id":"p1","text":"騎士拔出劍。"}]}"""))
+
+        val response = client.translate(
+            server.url("/v1/").toString(),
+            "secret-key",
+            request("p1" to "The knight drew his sword."),
+        )
+
+        val recorded = server.takeRequest()
+        assertEquals("/v1/chat/completions", recorded.path)
+        assertEquals("Bearer secret-key", recorded.getHeader("Authorization"))
+        val body = Json.parseToJsonElement(recorded.body.readUtf8()).jsonObject
+        assertEquals("default", body.getValue("model").jsonPrimitive.content)
+        assertEquals(OPENAI_COMPATIBLE_MAX_TOKENS, body.getValue("max_tokens").jsonPrimitive.content.toInt())
+        assertEquals("true", body.getValue("stream").jsonPrimitive.content)
+        assertEquals(
+            "json_schema",
+            body.getValue("response_format").jsonObject.getValue("type").jsonPrimitive.content,
+        )
+        assertEquals("騎士拔出劍。", response.translations.single().text)
+        assertEquals("default", response.model)
+        assertTrue(response.cacheNamespace.matches(Regex("^sha256:[0-9a-f]{64}$")))
+    }
+
+    private fun sse(vararg events: String) =
+        events.joinToString("") { "data: $it\n\n" } + "data: [DONE]\n\n"
+
+    @Test
+    fun `streamed deltas are joined as utf8 across one byte chunks and reasoning is ignored`() = runTest {
+        val answer = """{"translations":[{"id":"p1","text":"騎士拔出劍。"}]}"""
+        val deltas = answer.chunked(5).map { """{"choices":[{"delta":{"content":${JsonPrimitive(it)}}}]}""" }
+        server.enqueue(
+            MockResponse()
+                .setHeader("Content-Type", "text/event-stream")
+                .setChunkedBody(
+                    sse(
+                        """{"choices":[{"delta":{"reasoning_content":"思考{\"translations\":[]}"}}]}""",
+                        *deltas.toTypedArray(),
+                        """{"choices":[{"delta":{},"finish_reason":"stop"}]}""",
+                    ),
+                    1,
+                ),
+        )
+
+        val response = client.translate(server.url("/").toString(), "k", request("p1" to "The knight drew his sword."))
+
+        assertEquals("騎士拔出劍。", response.translations.single().text)
+        assertEquals("text/event-stream, application/json", server.takeRequest().getHeader("Accept"))
+    }
+
+    @Test
+    fun `non json bodies and stream error events become clear errors`() = runTest {
+        server.enqueue(MockResponse().setHeader("Content-Type", "text/plain").setBody("error code: 524"))
+        server.enqueue(
+            MockResponse().setHeader("Content-Type", "text/event-stream")
+                .setBody(sse("""{"error":{"message":"model crashed"}}""")),
+        )
+        server.enqueue(
+            MockResponse().setHeader("Content-Type", "text/event-stream")
+                .setBody(sse("""{"choices":[{"delta":{"content":"{"}}]}""", """{"choices":[{"delta":{},"finish_reason":"length"}]}""")),
+        )
+        val base = server.url("/").toString()
+
+        val nonJson = failureOf { client.translate(base, "k", request("p" to "x")) }
+        assertTrue(nonJson.message.orEmpty().contains("error code: 524"))
+        val streamError = failureOf { client.translate(base, "k", request("p" to "x")) }
+        assertTrue(streamError.message.orEmpty().contains("model crashed"))
+        val length = failureOf { client.translate(base, "k", request("p" to "x")) }
+        assertEquals("incomplete_model_response", length.apiErrorCode)
+    }
+
+    @Test
+    fun `incomplete batch is split in half like the server`() = runTest {
+        server.enqueue(completion("", finish = "length"))
+        server.enqueue(completion("""{"translations":[{"id":"a","text":"甲"}]}"""))
+        server.enqueue(completion("""{"translations":[{"id":"b","text":"乙"}]}"""))
+
+        val response = client.translate(server.url("/").toString(), "k", request("a" to "A", "b" to "B"))
+
+        assertEquals(listOf("甲", "乙"), response.translations.map { it.text })
+        assertEquals(3, server.requestCount)
+    }
+
+    @Test
+    fun `model list comes from GET models`() = runTest {
+        server.enqueue(
+            MockResponse().setBody(
+                """{"object":"list","data":[{"id":"default"},{"id":"lfm3-1.7b"}]}""",
+            ),
+        )
+        val catalog = client.fetchModelCatalog(
+            server.url("/v1").toString(),
+            "k",
+            TranslationProvider.OPENAI_COMPATIBLE,
+        )
+        assertEquals("/v1/models", server.takeRequest().path)
+        assertEquals("default", catalog.defaultModel)
+        assertEquals(listOf("default", "lfm3-1.7b"), catalog.models.map { it.id })
+    }
+
+    @Test
+    fun `401 404 and timeouts map to clear failures`() = runTest {
+        server.enqueue(MockResponse().setResponseCode(401))
+        server.enqueue(MockResponse().setResponseCode(404))
+        val provider = TranslationProvider.OPENAI_COMPATIBLE
+        val base = server.url("/").toString()
+
+        val unauthorized = failureOf { client.translate(base, "bad", request("p" to "x")) }
+        assertEquals(FailureKind.UNAUTHORIZED, classifyTranslationFailure(unauthorized, provider).kind)
+        assertEquals("API 金鑰不正確", classifyTranslationFailure(unauthorized, provider).title)
+
+        val notFound = failureOf { client.translate(base, "k", request("p" to "x")) }
+        assertEquals(FailureKind.MISCONFIGURED, classifyTranslationFailure(notFound, provider).kind)
+        assertTrue(notFound.message.orEmpty().contains("/v1/chat/completions"))
+
+        server.enqueue(MockResponse().setResponseCode(502).setBody("error code: 502"))
+        val upstream = failureOf { client.translate(base, "k", request("p" to "x")) }
+        assertEquals(FailureKind.REJECTED, classifyTranslationFailure(upstream, provider).kind)
+        assertTrue(upstream.message.orEmpty().contains("上游模型節點"))
+
+        server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE))
+        val slowClient = TranslationApiClient(OkHttpClient.Builder().readTimeout(200, TimeUnit.MILLISECONDS).build())
+        val timeout = failureOf { slowClient.translate(base, "k", request("p" to "x")) }
+        assertEquals(FailureKind.TIMEOUT, classifyTranslationFailure(timeout, provider).kind)
+    }
+
+    @Test
+    fun `parser ports server fallbacks`() {
+        val expected = mapOf("a" to "A", "b" to "B")
+        assertEquals(
+            expected.mapValues { "譯" + it.value },
+            parseOpenAiTranslations(
+                "<think>{\"translations\":[]}</think>```json\n{\"items\":[{\"id\":\"a\",\"translation\":\"譯A\"},{\"id\":\"b\",\"text\":\"譯B\"}]}\n```",
+                expected,
+            ),
+        )
+        assertEquals(
+            mapOf("a" to "甲", "b" to "乙"),
+            parseOpenAiTranslations("Sure! {\"a\":\"甲\",\"b\":\"乙\"} done", expected),
+        )
+        assertEquals(
+            mapOf("a" to "甲", "b" to "乙"),
+            parseOpenAiTranslations("a: 翻譯：甲\nb: \"乙\"", expected),
+        )
+        assertEquals("正文", cleanTranslationText("正文\n\n譯註：補充", "Body"))
+        assertFalse(runCatching { parseOpenAiTranslations("{\"a\":\"甲\"}", expected) }.isSuccess)
+    }
+
+    private suspend fun failureOf(block: suspend () -> Unit): TranslationApiException {
+        try {
+            block()
+        } catch (error: TranslationApiException) {
+            return error
+        }
+        fail("expected TranslationApiException")
+        error("unreachable")
+    }
+}

@@ -132,11 +132,16 @@ class TranslationApiClient(
         encodeDefaults = true
     },
 ) {
+    private val openAiCompatible = OpenAiCompatibleClient(client, json)
+
     suspend fun fetchModelCatalog(
         baseUrl: String,
         apiToken: String = "",
         provider: TranslationProvider = TranslationProvider.LOCAL_SERVER,
     ): TranslationModelCatalog = withContext(Dispatchers.IO) {
+        if (provider == TranslationProvider.OPENAI_COMPATIBLE) {
+            return@withContext openAiCompatible.fetchModelCatalog(baseUrl, apiToken)
+        }
         val endpointBuilder = resolveEndpoint(baseUrl, "v1/models").newBuilder()
         if (provider.usesGatewayProvider) {
             endpointBuilder.addQueryParameter("provider", provider.wireName)
@@ -293,6 +298,11 @@ class TranslationApiClient(
                 requestIds.all { it.isNotBlank() && it.length <= 256 },
         ) { "翻譯批次的段落 ID 必須有效且不可重複" }
 
+        if (payload.provider == TranslationProvider.OPENAI_COMPATIBLE.wireName) {
+            return@withContext openAiCompatible.translate(baseUrl, apiToken, payload)
+                .also { validateResponse(payload, it) }
+        }
+
         val endpoint = resolveEndpoint(baseUrl, "v1/translate")
         val requestBuilder = Request.Builder()
             .url(endpoint)
@@ -438,6 +448,7 @@ private fun translationTimeoutStatusHint(provider: String): String = when (provi
     TranslationProvider.GROK.wireName -> "xAI Grok API 翻譯逾時"
     TranslationProvider.OPENROUTER.wireName -> "OpenRouter API 翻譯逾時"
     TranslationProvider.CHATGPT_WEB.wireName -> "ChatGPT Web 翻譯逾時"
+    TranslationProvider.OPENAI_COMPATIBLE.wireName -> "OpenAI 相容 API 翻譯逾時"
     else -> "本機翻譯伺服器逾時"
 }
 
@@ -491,7 +502,7 @@ internal fun describeConnectionFailure(
     )
 }
 
-private suspend fun Call.await(): Response = suspendCancellableCoroutine { continuation ->
+internal suspend fun Call.await(): Response = suspendCancellableCoroutine { continuation ->
     continuation.invokeOnCancellation { cancel() }
     enqueue(
         object : Callback {

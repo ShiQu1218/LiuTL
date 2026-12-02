@@ -2532,6 +2532,7 @@ private fun TranslationSettingsSheet(
     onRequestClearCache: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val isDirectApi = state.translationProvider == TranslationProvider.OPENAI_COMPATIBLE
     var connectionExpanded by remember {
         mutableStateOf(
             state.serverBaseUrl.isBlank() || state.translationProvider.usesGatewayProvider,
@@ -2692,11 +2693,17 @@ private fun TranslationSettingsSheet(
                             value = state.serverBaseUrl,
                             onValueChange = onServerUrlChanged,
                             modifier = Modifier.fillMaxWidth(),
-                            label = { Text("翻譯伺服器 URL") },
+                            label = {
+                                Text(
+                                    if (isDirectApi) "API Base URL" else "翻譯伺服器 URL",
+                                )
+                            },
                             placeholder = { Text("https://luis.tail640157.ts.net/") },
                             supportingText = {
                                 Text(
                                     when {
+                                        isDirectApi ->
+                                            "手機直接呼叫 OpenAI 相容 API，例如 https://example.com/v1（可省略 /v1）。"
                                         state.translationProvider == TranslationProvider.CHATGPT_WEB ->
                                             "ChatGPT Web 會由翻譯伺服器連到同機的本機 Browser Bridge。"
                                         state.translationProvider.usesCloudProvider ->
@@ -2715,9 +2722,11 @@ private fun TranslationSettingsSheet(
                             value = state.apiToken,
                             onValueChange = onTokenChanged,
                             modifier = Modifier.fillMaxWidth(),
-                            label = { Text("翻譯伺服器 Token") },
+                            label = { Text(if (isDirectApi) "API 金鑰" else "翻譯伺服器 Token") },
                             supportingText = {
-                                if (state.translationProvider.usesGatewayProvider) {
+                                if (isDirectApi) {
+                                    Text("以 Authorization: Bearer 傳送給 API；只保存在手機。")
+                                } else if (state.translationProvider.usesGatewayProvider) {
                                     Text("遠端 Provider 必填；此 Token 與 Provider 登入或 API 金鑰分開。")
                                 }
                             },
@@ -2769,6 +2778,7 @@ private fun providerLabel(provider: TranslationProvider): String = when (provide
     TranslationProvider.GROK -> "xAI Grok API"
     TranslationProvider.OPENROUTER -> "OpenRouter API"
     TranslationProvider.CHATGPT_WEB -> "ChatGPT Web"
+    TranslationProvider.OPENAI_COMPATIBLE -> "OpenAI 相容 API（直連）"
 }
 
 @Composable

@@ -39,6 +39,7 @@ private val CONFIGURATION_ERROR_CODES = setOf(
     "cloud_gateway_token_not_configured",
     "provider_credential_invalid",
     "provider_credential_unsupported",
+    "openai_compatible_not_found",
 )
 
 fun classifyTranslationFailure(
@@ -53,14 +54,21 @@ fun classifyTranslationFailure(
     }
     val kind = failureKindOf(error)
     val name = provider.displayName
+    val isDirect = provider == TranslationProvider.OPENAI_COMPATIBLE
     val title: String
     val hint: String
     when (kind) {
-        FailureKind.UNREACHABLE -> {
+        FailureKind.UNREACHABLE -> if (isDirect) {
+            title = "連不到 API"
+            hint = "請確認手機網路正常，且 API Base URL 正確。"
+        } else {
             title = "連不到翻譯主機"
             hint = "請確認手機的 Tailscale 已連線，且翻譯主機與翻譯 API 都已啟動。"
         }
-        FailureKind.UNAUTHORIZED -> {
+        FailureKind.UNAUTHORIZED -> if (isDirect) {
+            title = "API 金鑰不正確"
+            hint = "請在翻譯設定中重新輸入 API 金鑰。"
+        } else {
             title = "伺服器 Token 不正確"
             hint = "請在翻譯設定中重新輸入與伺服器相同的 Token。"
         }
@@ -76,7 +84,12 @@ fun classifyTranslationFailure(
             title = "${name}翻譯逾時"
             hint = "這一批內容花太久沒有回應，可以重試或改用較快的模型。"
         }
-        FailureKind.MISCONFIGURED -> {
+        FailureKind.MISCONFIGURED -> if (error is TranslationApiException &&
+            error.apiErrorCode == "openai_compatible_not_found"
+        ) {
+            title = "找不到 API 端點"
+            hint = "請確認 API Base URL 是 OpenAI 相容 API 的位址，例如 https://example.com/v1。"
+        } else {
             title = "翻譯設定需要調整"
             hint = "請檢查翻譯設定中的伺服器網址、API 金鑰與模型。"
         }
