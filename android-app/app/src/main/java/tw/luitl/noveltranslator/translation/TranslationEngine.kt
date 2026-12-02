@@ -151,7 +151,8 @@ class TranslationEngine(
         }
 
         val isOnDevice = options.provider == TranslationProvider.ON_DEVICE
-        val useSmallWindows = options.provider.usesCloudProvider || isOnDevice
+        val useSmallWindows = options.provider.usesCloudProvider || isOnDevice ||
+            options.provider == TranslationProvider.OPENAI_COMPATIBLE
         val aheadLimit = if (useSmallWindows) {
             minOf(prefetchCount, CLOUD_PREFETCH_COUNT)
         } else {

@@ -76,6 +76,11 @@ enum class TranslationProvider(
         defaultModel = "chatgpt-web",
         builtInModels = listOf("chatgpt-web"),
     ),
+    /** Any OpenAI-compatible endpoint called directly from the phone, bypassing the LiuTL server. */
+    OPENAI_COMPATIBLE(
+        defaultModel = "default",
+        builtInModels = listOf("default"),
+    ),
     ;
 
     val usesCloudProvider: Boolean
@@ -96,6 +101,7 @@ enum class TranslationProvider(
             GROK -> "xAI Grok"
             OPENROUTER -> "OpenRouter"
             CHATGPT_WEB -> "ChatGPT Web"
+            OPENAI_COMPATIBLE -> "OpenAI 相容 API"
         }
 
     companion object {
@@ -126,5 +132,6 @@ internal fun TranslationProvider.acceptsModelName(modelId: String): Boolean {
         TranslationProvider.OPENROUTER ->
             CLOUD_MODEL_ID_PATTERN.matches(id) && '/' in id
         TranslationProvider.CHATGPT_WEB -> id == "chatgpt-web"
+        TranslationProvider.OPENAI_COMPATIBLE -> CLOUD_MODEL_ID_PATTERN.matches(id)
     }
 }
