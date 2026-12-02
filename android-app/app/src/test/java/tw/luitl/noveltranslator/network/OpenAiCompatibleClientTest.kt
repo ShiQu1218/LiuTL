@@ -131,6 +131,11 @@ class OpenAiCompatibleClientTest {
         assertEquals(FailureKind.MISCONFIGURED, classifyTranslationFailure(notFound, provider).kind)
         assertTrue(notFound.message.orEmpty().contains("/v1/chat/completions"))
 
+        server.enqueue(MockResponse().setResponseCode(502).setBody("error code: 502"))
+        val upstream = failureOf { client.translate(base, "k", request("p" to "x")) }
+        assertEquals(FailureKind.REJECTED, classifyTranslationFailure(upstream, provider).kind)
+        assertTrue(upstream.message.orEmpty().contains("上游模型節點"))
+
         server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE))
         val slowClient = TranslationApiClient(OkHttpClient.Builder().readTimeout(200, TimeUnit.MILLISECONDS).build())
         val timeout = failureOf { slowClient.translate(base, "k", request("p" to "x")) }

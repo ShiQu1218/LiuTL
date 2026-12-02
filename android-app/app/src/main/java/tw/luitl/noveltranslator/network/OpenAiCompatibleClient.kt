@@ -217,6 +217,7 @@ internal fun openAiHttpError(code: Int, endpoint: HttpUrl): TranslationApiExcept
         404 -> "找不到 API 端點 $endpoint（HTTP 404）；請確認 Base URL 是 OpenAI 相容 API 的位址，例如 https://example.com/v1"
         408, 504 -> "API 翻譯逾時（HTTP $code）"
         429 -> "API 已達速率或額度上限（HTTP 429）"
+        502, 503, 524 -> "API 閘道錯誤（HTTP $code）：上游模型節點可能逾時或忙碌；長段落可能超過節點的單次請求時限"
         else -> "API 請求失敗（HTTP $code）"
     }
     return TranslationApiException(
@@ -224,6 +225,7 @@ internal fun openAiHttpError(code: Int, endpoint: HttpUrl): TranslationApiExcept
         httpStatusCode = if (code == 403) 401 else code,
         apiErrorCode = when (code) {
             404 -> "openai_compatible_not_found"
+            502, 503, 524 -> "openai_compatible_upstream_error"
             else -> null
         },
     )
