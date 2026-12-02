@@ -909,7 +909,45 @@ def _parse_single_segment_plain_text(
         return None
     if _JSON_FRAGMENT_KEY_PATTERN.search(cleaned_text) is not None:
         return None
+    if _looks_like_non_translation(cleaned_text, source_text):
+        return None
     return {segment_id: cleaned_text}
+
+
+# Plain-text output has no JSON structure to vouch for it, so a refusal or a
+# commentary would otherwise be cached as the translation of the segment.
+_REFUSAL_PATTERNS = tuple(
+    re.compile(pattern, flags=re.IGNORECASE | re.DOTALL)
+    for pattern in (
+        r"\b(?:I['’]?m sorry|I am sorry|I apologi[sz]e|unfortunately)\b.{0,60}?"
+        r"\b(?:can(?:not|['’]t)|unable|not able|won['’]t|will not)\b",
+        r"\bI (?:can(?:not|['’]t)|am unable to|am not able to|won['’]t|will not|must decline)"
+        r"\b.{0,40}?\b(?:help|assist|translat\w*|comply|fulfil+|provide|request|content)\b",
+        r"\bas an AI\b",
+        r"(?:抱歉|對不起|对不起|很遺憾|很遗憾).{0,20}?(?:無法|无法|不能|沒辦法|没办法)",
+        r"(?:無法|无法|不能|沒辦法|没办法)(?:為你|为你|為您|为您)?"
+        r"(?:協助|协助|提供|翻譯|翻译|處理|处理|滿足|满足|完成這|完成此|完成这)",
+        r"(?:作為|作为)(?:一個|一个)?(?:AI|人工智慧|人工智能|語言模型|语言模型)",
+    )
+)
+_PLAIN_TEXT_MAX_LENGTH_RATIO = 4
+_PLAIN_TEXT_LENGTH_SLACK = 40
+
+
+def _looks_like_refusal(text: str) -> bool:
+    return any(pattern.search(text) for pattern in _REFUSAL_PATTERNS)
+
+
+def _looks_like_non_translation(translated_text: str, source_text: str) -> bool:
+    """Reject refusals and commentary that a single-segment plain-text reply may carry."""
+
+    source_length = len(source_text.strip())
+    if len(translated_text) > (
+        source_length * _PLAIN_TEXT_MAX_LENGTH_RATIO + _PLAIN_TEXT_LENGTH_SLACK
+    ):
+        return True
+    # A source that itself apologises (dialogue) may legitimately translate to one.
+    return _looks_like_refusal(translated_text) and not _looks_like_refusal(source_text)
 
 
 def _parse_labelled_translations(

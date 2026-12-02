@@ -279,6 +279,29 @@ class LocalTranslatorTest {
     }
 
     @Test
+    fun `single plain text refusal or commentary is rejected instead of cached as translation`() {
+        listOf(
+            "I'm sorry, but I can't help with that request.",
+            "As an AI language model, I must decline.",
+            "抱歉，我無法翻譯這段內容。",
+            "我无法提供该内容的翻译。",
+            "這句話的意思是說話者在表達驚訝，".repeat(6),
+        ).forEach { output ->
+            assertThrows(output, IllegalArgumentException::class.java) {
+                parseLocalTranslations(output, request)
+            }
+        }
+        val apology = TranslationRequest(
+            "chapter", "en", "zh-Hant-TW",
+            listOf(TranslationRequestItem("a", "\"I'm sorry, I can't help it,\" she said.")),
+        )
+        assertEquals(
+            "「抱歉，我無法控制自己。」她說。",
+            parseLocalTranslations("「抱歉，我無法控制自己。」她說。", apology).single().text,
+        )
+    }
+
+    @Test
     fun `load and generation failures are surfaced without output retries`() = runBlocking {
         val native = FakeNative().apply { failLoad = true }
         val llama = LlamaSession(native)

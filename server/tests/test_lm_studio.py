@@ -469,6 +469,40 @@ def test_parser_single_segment_plain_text_fallback_and_fragment_rejection() -> N
         parse_translation_content(broken_json, {"segment-0": "Single paragraph."})
 
 
+@pytest.mark.parametrize(
+    "refusal",
+    [
+        "I'm sorry, but I can't help with that request.",
+        "I cannot translate this content because it violates the guidelines.",
+        "As an AI language model, I must decline.",
+        "抱歉，我無法翻譯這段內容。",
+        "很抱歉，我不能協助處理這個請求。",
+        "我无法提供该内容的翻译。",
+        "",
+        "   ",
+    ],
+)
+def test_parser_single_segment_plain_text_rejects_refusals(refusal: str) -> None:
+    with pytest.raises(LMStudioError):
+        parse_translation_content(refusal, {"segment-0": "She drew the knife."})
+
+
+def test_parser_single_segment_plain_text_rejects_commentary_far_longer_than_source() -> None:
+    commentary = "這句話的意思是說話者在表達驚訝，" * 6
+    with pytest.raises(LMStudioError):
+        parse_translation_content(commentary, {"segment-0": "Oh!"})
+
+
+def test_parser_single_segment_plain_text_keeps_dialogue_that_mirrors_source_apology() -> None:
+    source = "\"I'm sorry, I can't help it,\" she said."
+    assert parse_translation_content(
+        "「抱歉，我無法控制自己。」她說。", {"segment-0": source}
+    ) == {"segment-0": "「抱歉，我無法控制自己。」她說。"}
+    assert parse_translation_content(
+        "「對不起。」", {"segment-0": "「ごめんなさい。」"}
+    ) == {"segment-0": "「對不起。」"}
+
+
 def test_extract_partial_translations_salvages_subset_and_truncated_stream() -> None:
     expected = {
         "segment-0": "first",

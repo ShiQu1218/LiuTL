@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 from app.cache import CacheIdentity, CacheWrite, build_cache_namespace
 from app.cloud_providers import (
     CloudProviderClient,
+    MAX_CLOUD_CALLS_PER_BATCH,
     CloudProviderError,
     _chat_completions_request_body,
     _extract_gemini_text,
@@ -670,3 +671,141 @@ def test_cloud_provider_splits_on_malformed_and_simplifies_single_segment_retry(
         (["b"], True),
         (["b"], False),
     ]
+
+
+def _openai_client_run(tmp_path: Path, handler: Any, segments: list[SourceSegment]) -> Any:
+    import asyncio
+
+    async def run() -> Any:
+        settings = make_settings(tmp_path)
+        store = ProviderCredentialStore(
+            settings.sqlite_path, settings.configured_credential_encryption_key
+        )
+        await store.initialize()
+        await store.save(TranslationProvider.OPENAI, "openai-secret")
+        client = CloudProviderClient(
+            settings, store, transport=httpx.MockTransport(handler)
+        )
+        try:
+            return await client.translate(
+                TranslationProvider.OPENAI,
+                segments,
+                source_language="en",
+                target_language="zh-Hant-TW",
+                model="gpt-5.6-luna",
+            )
+        finally:
+            await client.close()
+
+    return asyncio.run(run())
+
+
+def test_cloud_split_retry_is_bounded_per_original_batch(tmp_path: Path) -> None:
+    calls: list[list[str]] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        ids = [item["id"] for item in json.loads(json.loads(request.content)["input"])["items"]]
+        calls.append(ids)
+        if len(ids) > 1:
+            return httpx.Response(200, json={"output_text": '{"translations": []}'})
+        return httpx.Response(
+            200,
+            json={"output_text": json.dumps({"translations": [{"id": ids[0], "text": "T"}]})},
+        )
+
+    # Unbounded, halving 8 segments down to singles would cost 1 + 2 + 4 + 8 = 15 calls.
+    segments = [SourceSegment(id=f"s{i}", text=f"src {i}") for i in range(8)]
+    with pytest.raises(CloudProviderError) as raised:
+        _openai_client_run(tmp_path, handler, segments)
+
+    assert len(calls) == MAX_CLOUD_CALLS_PER_BATCH
+
+
+def test_cloud_single_segment_refusal_fails_instead_of_translating(
+    tmp_path: Path,
+) -> None:
+    calls = 0
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        return httpx.Response(
+            200, json={"output_text": "I'm sorry, but I can't help with that request."}
+        )
+
+    with pytest.raises(CloudProviderError) as raised:
+        _openai_client_run(tmp_path, handler, [SourceSegment(id="a", text="src a")])
+
+    assert raised.value.code == "invalid_cloud_provider_response"
+    assert calls <= MAX_CLOUD_CALLS_PER_BATCH
+
+
+def test_cloud_refusal_is_not_cached_by_translate_endpoint(tmp_path: Path) -> None:
+    calls = 0
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        return httpx.Response(200, json={"output_text": "抱歉，我無法翻譯這段內容。"})
+
+    app = create_app(
+        make_settings(tmp_path), cloud_transport=httpx.MockTransport(handler)
+    )
+    headers = {"Authorization": "Bearer gateway-token"}
+    request_body = {
+        "chapterKey": "refusal",
+        "provider": "openai",
+        "model": "gpt-5.6-luna",
+        "items": [{"id": "p-1", "text": "A violent scene."}],
+    }
+    with TestClient(app) as client:
+        client.put(
+            "/v1/providers/openai/credential",
+            json={"apiKey": "openai-secret"},
+            headers=headers,
+        )
+        first = client.post("/v1/translate", json=request_body, headers=headers)
+        calls_after_first = calls
+        second = client.post("/v1/translate", json=request_body, headers=headers)
+
+    assert first.status_code == 502
+    assert second.status_code == 502
+    assert calls > calls_after_first
+
+
+def test_openrouter_does_not_drop_response_format_on_unrelated_http_400(
+    tmp_path: Path,
+) -> None:
+    seen_bodies: list[dict[str, Any]] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        seen_bodies.append(json.loads(request.content))
+        return httpx.Response(
+            400,
+            json={"error": {"message": "This model's maximum context length is 8192 tokens"}},
+        )
+
+    app = create_app(
+        make_settings(tmp_path), cloud_transport=httpx.MockTransport(handler)
+    )
+    headers = {"Authorization": "Bearer gateway-token"}
+    with TestClient(app) as client:
+        client.put(
+            "/v1/providers/openrouter/credential",
+            json={"apiKey": "openrouter-secret"},
+            headers=headers,
+        )
+        response = client.post(
+            "/v1/translate",
+            json={
+                "chapterKey": "unrelated-400",
+                "provider": "openrouter",
+                "model": "vendor/model",
+                "items": [{"id": "p-1", "text": "hello"}],
+            },
+            headers=headers,
+        )
+
+    assert response.status_code == 502
+    assert len(seen_bodies) == 1
+    assert "response_format" in seen_bodies[0]
