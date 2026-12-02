@@ -50,6 +50,8 @@ class Settings(BaseSettings):
     cloud_api_timeout_seconds: float = Field(default=600.0, gt=0, le=600)
     cloud_models_timeout_seconds: float = Field(default=15.0, gt=0, le=60)
     chatgpt_web_bridge_url: str = "http://127.0.0.1:8765"
+    # Optional shared secret sent as X-Bridge-Secret; must match the bridge's value.
+    chatgpt_web_bridge_secret: str | None = None
     chatgpt_web_timeout_seconds: float = Field(default=180.0, gt=0, le=600)
     chatgpt_web_models_timeout_seconds: float = Field(default=15.0, gt=0, le=60)
 
@@ -118,6 +120,13 @@ class Settings(BaseSettings):
         value = value.strip().strip("[]").rstrip(".").lower()
         return value or None
 
+    @field_validator("chatgpt_web_bridge_secret")
+    @classmethod
+    def require_ascii_bridge_secret(cls, value: str | None) -> str | None:
+        if value is not None and not (value.isascii() and value.isprintable()):
+            raise ValueError("CHATGPT_WEB_BRIDGE_SECRET must be printable ASCII")
+        return value
+
     @model_validator(mode="after")
     def require_strong_token_for_remote_exposure(self) -> Self:
         exposure_host = self.api_exposure_host or self.app_host
@@ -161,6 +170,29 @@ class Settings(BaseSettings):
         return token or None
 
     @property
+    def configured_chatgpt_web_bridge_secret(self) -> str | None:
+        secret = (self.chatgpt_web_bridge_secret or "").strip()
+        return secret or None
+
+    @property
+    def trusted_hosts(self) -> list[str]:
+        """Host header values accepted by the API, to block DNS rebinding."""
+
+        app_host = self.app_host.strip().strip("[]").rstrip(".").lower()
+        wildcard = app_host in {"0.0.0.0", "::"}
+        if self.api_exposure_host is None and not _is_loopback_host(app_host):
+            # Direct non-loopback binds already require a long bearer token and
+            # clients may use any address of the machine, so the name is unknown.
+            return ["*"]
+        hosts = ["127.0.0.1", "localhost", "[::1]"]
+        candidates = [self.api_exposure_host] + ([] if wildcard else [app_host])
+        for host in candidates:
+            host = _host_pattern(host)
+            if host is not None and host not in hosts:
+                hosts.append(host)
+        return hosts
+
+    @property
     def configured_lm_studio_api_key(self) -> str | None:
         token = (self.lm_studio_api_key or "").strip()
         return token or None
@@ -179,6 +211,19 @@ def _is_loopback_host(value: str) -> bool:
         return ipaddress.ip_address(normalized).is_loopback
     except ValueError:
         return False
+
+
+def _host_pattern(value: str | None) -> str | None:
+    """Return a Host allowlist entry: IPv6 in brackets, any port dropped."""
+
+    if not value or "*" in value:
+        return None
+    try:
+        if ipaddress.ip_address(value).version == 6:
+            return f"[{value}]"
+    except ValueError:
+        pass
+    return value.rsplit(":", 1)[0] if ":" in value else value
 
 
 def _is_tailscale_magicdns_host(value: str) -> bool:

@@ -116,7 +116,7 @@ def test_novel_scope_uses_title_and_origin_without_persisting_full_source_url(
         "sourceUrl": "https://novel.example/books/skyline-redux/chapter/1?reader=1",
     }
 
-    with TestClient(app) as client:
+    with TestClient(app, base_url="http://127.0.0.1") as client:
         first = client.post("/v1/contexts/resolve", json={"context": first_context})
         second = client.post("/v1/contexts/resolve", json={"context": second_context})
         other_source = client.post(
@@ -199,7 +199,7 @@ def test_confirmed_glossary_is_injected_and_invalidates_scope_cache(
     app = create_app(settings, lm_transport=translation_transport(requests))
     context = novel_context("Skyline — Chapter 1", 1)
 
-    with TestClient(app) as client:
+    with TestClient(app, base_url="http://127.0.0.1") as client:
         resolved = client.post("/v1/contexts/resolve", json={"context": context})
         scope_id = resolved.json()["scopeId"]
         saved = client.put(
@@ -255,7 +255,7 @@ def test_unrelated_glossary_change_keeps_existing_chapter_cache(
     app = create_app(make_settings(tmp_path), lm_transport=translation_transport(requests))
     context = novel_context("Skyline — Chapter 1", 1)
 
-    with TestClient(app) as client:
+    with TestClient(app, base_url="http://127.0.0.1") as client:
         scope_id = client.post(
             "/v1/contexts/resolve",
             json={"context": context},
@@ -306,7 +306,7 @@ def test_active_source_term_rendering_change_invalidates_scope_version(
     app = create_app(make_settings(tmp_path))
     context = novel_context("Skyline — Chapter 1", 1)
 
-    with TestClient(app) as client:
+    with TestClient(app, base_url="http://127.0.0.1") as client:
         scope_id = client.post(
             "/v1/contexts/resolve",
             json={"context": context},
@@ -345,7 +345,7 @@ def test_context_snapshot_returns_matched_terms_at_its_cache_version(
     app = create_app(make_settings(tmp_path))
     context = novel_context("Skyline — Chapter 1", 1)
 
-    with TestClient(app) as client:
+    with TestClient(app, base_url="http://127.0.0.1") as client:
         scope_id = client.post(
             "/v1/contexts/resolve",
             json={"context": context},
@@ -385,7 +385,7 @@ def test_translation_prompt_injects_only_terms_present_in_the_current_batch(
     )
     context = novel_context("Skyline — Chapter 1", 1)
 
-    with TestClient(app) as client:
+    with TestClient(app, base_url="http://127.0.0.1") as client:
         scope_id = client.post(
             "/v1/contexts/resolve",
             json={"context": context},
@@ -429,7 +429,7 @@ def test_glossary_overflow_keeps_a_frequent_short_term(tmp_path: Path) -> None:
         for index in range(MAX_GLOSSARY_TERMS_PER_REQUEST)
     ]
 
-    with TestClient(app) as client:
+    with TestClient(app, base_url="http://127.0.0.1") as client:
         scope_id = client.post(
             "/v1/contexts/resolve",
             json={"context": context},
@@ -469,7 +469,7 @@ def test_unreviewed_candidates_require_non_identity_aligned_pairs(
     app = create_app(make_settings(tmp_path))
     context = novel_context("Skyline — Chapter 1", 1)
 
-    with TestClient(app):
+    with TestClient(app, base_url="http://127.0.0.1"):
         resolved = asyncio.run(
             app.state.glossary.resolve_context(
                 TranslationContext.model_validate(context)
@@ -515,7 +515,7 @@ def test_repeated_high_confidence_model_candidate_becomes_confirmed(
     first_context = novel_context("Skyline — Chapter 1", 1)
     second_context = novel_context("Skyline — Chapter 2", 2)
 
-    with TestClient(app) as client:
+    with TestClient(app, base_url="http://127.0.0.1") as client:
         first = client.post(
             "/v1/translate",
             json=translation_payload(
@@ -577,7 +577,7 @@ def test_auto_confirmation_requires_high_confidence_in_distinct_chapters(
             )
         )
 
-    with TestClient(app):
+    with TestClient(app, base_url="http://127.0.0.1"):
         resolved = asyncio.run(
             app.state.glossary.resolve_context(
                 TranslationContext.model_validate(context)
@@ -625,7 +625,7 @@ def test_candidate_evidence_hashes_caller_supplied_chapter_keys(tmp_path: Path) 
     )
     raw_chapter_key = "https://novel.example/skyline/chapter/1?reader_token=private"
 
-    with TestClient(app) as client:
+    with TestClient(app, base_url="http://127.0.0.1") as client:
         response = client.post(
             "/v1/translate",
             json=translation_payload(
@@ -670,7 +670,7 @@ def test_candidate_analysis_is_bounded_per_chapter_to_limit_translation_overhead
     )
     context = novel_context("Skyline — Chapter 1", 1)
 
-    with TestClient(app) as client:
+    with TestClient(app, base_url="http://127.0.0.1") as client:
         first = client.post(
             "/v1/translate",
             json=translation_payload(chapter_key="chapter-one", context=context),
@@ -761,7 +761,7 @@ def test_failed_model_translation_does_not_spend_candidate_analysis_retry(
     context = novel_context("Skyline — Chapter 1", 1)
     payload = translation_payload(chapter_key="chapter-one", context=context)
 
-    with TestClient(app) as client:
+    with TestClient(app, base_url="http://127.0.0.1") as client:
         failed = client.post("/v1/translate", json=payload)
         retried = client.post("/v1/translate", json=payload)
 
@@ -808,7 +808,7 @@ def test_cloud_translation_receives_the_same_scope_glossary(tmp_path: Path) -> N
     context = novel_context("Skyline — Chapter 1", 1)
     headers = {"Authorization": "Bearer gateway-token"}
 
-    with TestClient(app) as client:
+    with TestClient(app, base_url="http://127.0.0.1") as client:
         scope_id = client.post(
             "/v1/contexts/resolve",
             json={"context": context},
@@ -852,7 +852,7 @@ def test_generic_auto_context_stays_session_only(tmp_path: Path) -> None:
         "title": "Installation guide",
     }
 
-    with TestClient(app) as client:
+    with TestClient(app, base_url="http://127.0.0.1") as client:
         resolved = client.post("/v1/contexts/resolve", json={"context": context})
 
     assert resolved.status_code == 200
@@ -877,7 +877,7 @@ def test_ambiguous_persistent_contexts_stay_session_scoped(tmp_path: Path) -> No
         "title": "README",
     }
 
-    with TestClient(app) as client:
+    with TestClient(app, base_url="http://127.0.0.1") as client:
         novel_response = client.post("/v1/contexts/resolve", json={"context": novel})
         technical_response = client.post(
             "/v1/contexts/resolve",
@@ -917,7 +917,7 @@ def test_explicit_non_novel_context_uses_document_scope_even_for_same_title(
         "title": "README",
     }
 
-    with TestClient(app) as client:
+    with TestClient(app, base_url="http://127.0.0.1") as client:
         first_response = client.post("/v1/contexts/resolve", json={"context": first})
         second_response = client.post("/v1/contexts/resolve", json={"context": second})
 
@@ -953,7 +953,7 @@ def test_novel_scope_recognizes_numeric_chapter_paths_and_extended_title_markers
         "title": "Starlight #13",
     }
 
-    with TestClient(app) as client:
+    with TestClient(app, base_url="http://127.0.0.1") as client:
         r5 = client.post("/v1/contexts/resolve", json={"context": syosetu_ch5})
         r6 = client.post("/v1/contexts/resolve", json={"context": syosetu_ch6})
         r12 = client.post("/v1/contexts/resolve", json={"context": short_ch12})

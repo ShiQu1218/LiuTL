@@ -33,6 +33,7 @@ class BridgeSettings:
     headless: bool = False
     navigation_timeout_seconds: float = 60.0
     completion_settle_seconds: float = 1.0
+    secret: str | None = field(default=None, repr=False)
 
     @classmethod
     def from_environment(
@@ -82,6 +83,7 @@ class BridgeSettings:
                 if completion_settle_seconds is None
                 else completion_settle_seconds
             ),
+            secret=(values.get("CHATGPT_WEB_BRIDGE_SECRET") or "").strip() or None,
         )
         settings.validate()
         return settings

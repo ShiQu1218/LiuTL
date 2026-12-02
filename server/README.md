@@ -202,6 +202,7 @@ Authorization: Bearer <token>
 | `CLOUD_API_TIMEOUT_SECONDS` | `600` | 雲端翻譯請求逾時秒數；Android App 會保留額外緩衝以接收逾時回應 |
 | `CLOUD_MODELS_TIMEOUT_SECONDS` | `15` | 雲端模型清單請求逾時秒數 |
 | `CHATGPT_WEB_BRIDGE_URL` | `http://127.0.0.1:8765` | ChatGPT Web bridge；只接受明確 IPv4 loopback URL |
+| `CHATGPT_WEB_BRIDGE_SECRET` | 空 | 選填；backend 與 bridge 共用的 `X-Bridge-Secret`，設定後 bridge 拒絕沒帶正確值的 `/v1/*` 呼叫 |
 | `CHATGPT_WEB_TIMEOUT_SECONDS` | `180` | Browser translation 與 bridge stream 逾時秒數 |
 | `CHATGPT_WEB_MODELS_TIMEOUT_SECONDS` | `15` | Bridge 登入／模型狀態檢查逾時秒數 |
 | `MAX_BATCH_ITEMS` | `50` | 單次最多段落數 |
