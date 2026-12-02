@@ -41,6 +41,7 @@ class Settings(BaseSettings):
     lm_studio_max_tokens: int = Field(default=8192, ge=256, le=131_072)
 
     sqlite_path: Path = Path("data/translations.db")
+    cache_retention_days: int = Field(default=180, ge=1, le=36_500)
     api_bearer_token: str | None = None
     credential_encryption_key: str | None = None
     # Cloud models can take several minutes to return a non-streaming structured

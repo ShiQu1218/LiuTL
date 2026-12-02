@@ -2,6 +2,7 @@ package tw.luitl.noveltranslator
 
 import android.app.Application
 import android.content.ComponentCallbacks2
+import android.util.Log
 import androidx.room.Room
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -37,6 +38,11 @@ class NovelTranslatorApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         PrivateBrowsingProfile.clearStaleProfiles()
+        appScope.launch(Dispatchers.IO) {
+            // Cleanup is best effort; a failure must not crash app start.
+            runCatching { translationCache.pruneExpired(System.currentTimeMillis()) }
+                .onFailure { Log.w(TAG, "Translation cache cleanup failed", it) }
+        }
     }
 
     val settingsRepository by lazy { SettingsRepository(this) }
@@ -59,17 +65,22 @@ class NovelTranslatorApplication : Application() {
             .build()
     }
 
-    val translationEngine by lazy {
+    private val translationCache by lazy {
         val database = Room.databaseBuilder(
             applicationContext,
             AppDatabase::class.java,
             "translation-cache.db",
         ).build()
+        RoomTranslationCache(database.translationDao())
+    }
 
+    val translationEngine by lazy {
         TranslationEngine(
             apiClient = TranslationApiClient(httpClient),
             localTranslator = LlamaLocalTranslator(activeModel = { modelRepository.activeModel() }),
-            cache = RoomTranslationCache(database.translationDao()),
+            cache = translationCache,
         )
     }
 }
+
+private const val TAG = "NovelTranslatorApp"

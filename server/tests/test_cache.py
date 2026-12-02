@@ -1,9 +1,13 @@
 from __future__ import annotations
 
+import asyncio
+from contextlib import closing
+import sqlite3
+from pathlib import Path
 from typing import NoReturn
 
 import app.cache as cache_module
-from app.cache import CacheIdentity
+from app.cache import CacheIdentity, CacheWrite, TranslationCache
 
 
 def test_cache_identity_key_is_computed_once(monkeypatch) -> None:
@@ -24,3 +28,27 @@ def test_cache_identity_key_is_computed_once(monkeypatch) -> None:
 
     assert identity.key == expected
     assert identity.key == expected
+
+
+def test_initialize_deletes_rows_older_than_retention(tmp_path: Path) -> None:
+    path = tmp_path / "translations.db"
+    old = CacheIdentity("c", "m", "p", "en", "zh-Hant-TW", "old text")
+    fresh = CacheIdentity("c", "m", "p", "en", "zh-Hant-TW", "fresh text")
+
+    async def scenario() -> dict[str, str]:
+        cache = TranslationCache(path, retention_days=30)
+        await cache.initialize()
+        await cache.put_many(
+            [CacheWrite(old, "old"), CacheWrite(fresh, "fresh")]
+        )
+        with closing(sqlite3.connect(path)) as connection, connection:
+            connection.execute(
+                "UPDATE translations SET updated_at = "
+                "strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-31 days') "
+                "WHERE cache_key = ?",
+                (old.key,),
+            )
+        await TranslationCache(path, retention_days=30).initialize()
+        return await cache.get_many([old.key, fresh.key])
+
+    assert asyncio.run(scenario()) == {fresh.key: "fresh"}

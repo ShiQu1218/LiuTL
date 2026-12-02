@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 import re
 import sqlite3
 import unicodedata
@@ -982,6 +983,29 @@ class GlossaryStore:
 
 def normalize_term(value: str) -> str:
     return " ".join(unicodedata.normalize("NFKC", value).casefold().split())
+
+
+def glossary_fingerprint(terms: Iterable[GlossaryTerm], source_text: str) -> str:
+    """Hash the prompt-visible glossary terms that occur in one source segment.
+
+    Returns an empty string when no term occurs, so segments without glossary
+    terms keep their cache key when the scope glossary changes. Terms that only
+    occur in other segments of the same batch are ignored: they reach the
+    prompt but do not change this segment's translation.
+    """
+
+    normalized_text = normalize_term(source_text)
+    relevant = sorted(
+        {
+            (term.source_term, term.target_term, term.term_type, term.status.value)
+            for term in terms
+            if term_occurs_in_text(normalize_term(term.source_term), normalized_text)
+        }
+    )
+    if not relevant:
+        return ""
+    canonical = json.dumps(relevant, ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
 def term_occurs_in_text(term: str, text: str) -> bool:

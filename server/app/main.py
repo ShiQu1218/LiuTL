@@ -39,7 +39,7 @@ from .cloud_providers import (
 )
 from .config import Settings
 from .credentials import CredentialStoreError, ProviderCredentialStore
-from .glossary import GlossaryStore, GlossaryStoreError
+from .glossary import GlossaryStore, GlossaryStoreError, glossary_fingerprint
 from .link_boundaries import build_link_repair_plan, link_boundaries_preserved
 from .lm_studio import (
     LMStudioClient,
@@ -275,7 +275,10 @@ def create_app(
         ),
         runtime_settings.prompt_version,
     )
-    cache = TranslationCache(runtime_settings.sqlite_path)
+    cache = TranslationCache(
+        runtime_settings.sqlite_path,
+        retention_days=runtime_settings.cache_retention_days,
+    )
     glossary = GlossaryStore(runtime_settings.sqlite_path)
     lm_studio = LMStudioClient(runtime_settings, transport=lm_transport)
     credentials = ProviderCredentialStore(
@@ -672,7 +675,7 @@ def create_app(
                 target_language=payload.target_language,
                 source_text=item.text,
                 translation_context_key=resolved_context.cache_context_key,
-                glossary_version=resolved_context.glossary_version,
+                glossary_fingerprint=glossary_fingerprint(matched_terms, item.text),
             )
             for item in payload.items
         ]

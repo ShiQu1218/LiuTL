@@ -10,6 +10,9 @@ import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.RoomDatabase
 import androidx.room.Transaction
+import java.util.concurrent.TimeUnit
+
+private val CACHE_RETENTION_MILLIS = TimeUnit.DAYS.toMillis(180)
 
 @Entity(
     tableName = "translated_paragraphs",
@@ -58,6 +61,9 @@ interface TranslationDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertNamespace(entry: ServerNamespaceEntity)
+
+    @Query("DELETE FROM translated_paragraphs WHERE updatedAtEpochMillis < :cutoffEpochMillis")
+    suspend fun deleteOlderThan(cutoffEpochMillis: Long): Int
 
     @Query("DELETE FROM translated_paragraphs")
     suspend fun clearTranslations()
@@ -133,4 +139,9 @@ class RoomTranslationCache(
     }
 
     override suspend fun clear() = dao.clearAll()
+
+    /** Rows are only ever upserted, so drop the ones nobody has rewritten for months. */
+    suspend fun pruneExpired(nowEpochMillis: Long) {
+        dao.deleteOlderThan(nowEpochMillis - CACHE_RETENTION_MILLIS)
+    }
 }

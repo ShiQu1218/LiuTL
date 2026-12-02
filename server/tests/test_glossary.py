@@ -15,6 +15,9 @@ from app.config import Settings
 from app.glossary import (
     MAX_GLOSSARY_TERMS_PER_REQUEST,
     GlossaryCandidate,
+    GlossaryTerm,
+    GlossaryTermStatus,
+    glossary_fingerprint,
     term_occurs_in_text,
 )
 from app.main import create_app
@@ -153,6 +156,35 @@ def test_novel_scope_uses_title_and_origin_without_persisting_full_source_url(
     assert all("reader=1" not in str(row[2]) for row in stored)
 
 
+def test_glossary_fingerprint_covers_only_terms_in_the_segment() -> None:
+    def term(term_id: int, source: str, target: str) -> GlossaryTerm:
+        return GlossaryTerm(
+            id=term_id,
+            scope_id="scope",
+            source_term=source,
+            target_term=target,
+            target_language="zh-Hant-TW",
+            term_type="person",
+            status=GlossaryTermStatus.CONFIRMED,
+            confidence=1.0,
+            occurrence_count=1,
+        )
+
+    aria = term(1, "Aria", "艾莉亞")
+    borin = term(2, "Borin", "博林")
+    text = "Aria entered the city."
+
+    assert glossary_fingerprint([borin], text) == ""
+    assert glossary_fingerprint([term(3, "Ari", "艾莉")], text) == ""
+    assert glossary_fingerprint([aria, borin], text) == glossary_fingerprint(
+        [borin, aria], text
+    )
+    assert glossary_fingerprint([aria, borin], text) == glossary_fingerprint([aria], text)
+    assert glossary_fingerprint([aria], text) != glossary_fingerprint(
+        [term(1, "Aria", "愛麗亞")], text
+    )
+
+
 def test_term_matching_uses_boundaries_for_latin_names() -> None:
     assert term_occurs_in_text("aria", "aria entered the city")
     assert not term_occurs_in_text("ann", "a banner was raised")
@@ -213,6 +245,58 @@ def test_confirmed_glossary_is_injected_and_invalidates_scope_cache(
     assert revised.json()["glossaryVersion"] == 2
     assert third.json()["translations"][0]["cached"] is False
     assert "\"source\":\"Aria\",\"target\":\"阿莉亞\"" in requests[1]["messages"][0]["content"]
+    assert len(requests) == 2
+
+
+def test_unrelated_glossary_change_keeps_existing_chapter_cache(
+    tmp_path: Path,
+) -> None:
+    requests: list[dict[str, Any]] = []
+    app = create_app(make_settings(tmp_path), lm_transport=translation_transport(requests))
+    context = novel_context("Skyline — Chapter 1", 1)
+
+    with TestClient(app) as client:
+        scope_id = client.post(
+            "/v1/contexts/resolve",
+            json={"context": context},
+        ).json()["scopeId"]
+        client.put(
+            f"/v1/contexts/{scope_id}/glossary/terms",
+            json={
+                "sourceTerm": "Aria",
+                "targetTerm": "艾莉亞",
+                "targetLanguage": "zh-Hant-TW",
+                "termType": "person",
+                "status": "locked",
+            },
+        )
+        payload = translation_payload(chapter_key="chapter-one", context=context)
+        plain_payload = translation_payload(
+            chapter_key="chapter-one",
+            context=context,
+            text="The rain kept falling.",
+        )
+        first = client.post("/v1/translate", json=payload)
+        plain_first = client.post("/v1/translate", json=plain_payload)
+        unrelated = client.put(
+            f"/v1/contexts/{scope_id}/glossary/terms",
+            json={
+                "sourceTerm": "Borin",
+                "targetTerm": "博林",
+                "targetLanguage": "zh-Hant-TW",
+                "termType": "person",
+                "status": "confirmed",
+            },
+        )
+        second = client.post("/v1/translate", json=payload)
+        plain_second = client.post("/v1/translate", json=plain_payload)
+
+    assert unrelated.json()["glossaryVersion"] == 2
+    assert second.json()["translations"][0]["cached"] is True
+    assert plain_second.json()["translations"][0]["cached"] is True
+    # The app namespace still moves so the phone refetches, but the server
+    # answers unaffected segments from its cache without a model call.
+    assert second.json()["cacheNamespace"] != first.json()["cacheNamespace"]
     assert len(requests) == 2
 
 

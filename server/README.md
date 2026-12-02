@@ -196,6 +196,7 @@ Authorization: Bearer <token>
 | `LM_STUDIO_READY_TIMEOUT_SECONDS` | `5` | 就緒檢查逾時秒數 |
 | `LM_STUDIO_MAX_TOKENS` | `8192` | 每批最大輸出 token |
 | `SQLITE_PATH` | `./data/translations.db` | SQLite 檔案位置 |
+| `CACHE_RETENTION_DAYS` | `180` | 啟動時刪除超過此天數未更新的翻譯快取 |
 | `API_BEARER_TOKEN` | 空 | 雲端與非 loopback 部署必填；遠端至少 32 字元 |
 | `CREDENTIAL_ENCRYPTION_KEY` | 空 | 雲端 provider 憑證的 Fernet 加密 key；啟用雲端 API 時必填 |
 | `CLOUD_API_TIMEOUT_SECONDS` | `600` | 雲端翻譯請求逾時秒數；Android App 會保留額外緩衝以接收逾時回應 |
