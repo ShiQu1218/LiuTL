@@ -1120,6 +1120,8 @@ def test_failed_link_repair_keeps_the_paid_translation_uncached(
     assert item["error"] is None
     # A translation with broken link boundaries is never persisted server side.
     assert second.json()["translations"][0]["cached"] is False
+    # Each request billed the primary call and attempted one repair call.
+    assert len(calls) == 4
 
 
 def test_link_repair_shares_the_primary_translation_call_budget(

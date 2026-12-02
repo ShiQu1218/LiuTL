@@ -815,6 +815,8 @@ def create_app(
                         collect_candidates=collect_term_candidates,
                     )
             except TimeoutError as exc:
+                if cloud_deadline is None:
+                    raise
                 raise APIError(
                     504,
                     "cloud_request_deadline_exceeded",
@@ -898,7 +900,7 @@ def create_app(
                             [identity.source_text for _, identity in translatable],
                         )
                     )
-                except (sqlite3.Error, GlossaryStoreError) as exc:
+                except (sqlite3.Error, OSError, GlossaryStoreError) as exc:
                     _log_post_translation_failure("candidate analysis", exc)
 
         # Translations are already paid for; a failed write must not discard them.
@@ -907,7 +909,7 @@ def create_app(
                 await request.app.state.cache.put_many(
                     [*passthrough_writes, *translated_writes]
                 )
-            except sqlite3.Error as exc:
+            except (sqlite3.Error, OSError) as exc:
                 _log_post_translation_failure("cache write", exc)
         if candidate_analysis_succeeded and term_candidates:
             try:
@@ -922,7 +924,7 @@ def create_app(
                     ],
                     payload.chapter_key,
                 )
-            except (sqlite3.Error, GlossaryStoreError) as exc:
+            except (sqlite3.Error, OSError, GlossaryStoreError) as exc:
                 _log_post_translation_failure("glossary candidate write", exc)
 
         translations = []
