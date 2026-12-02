@@ -96,7 +96,8 @@ _SPLITTABLE_CLOUD_ERROR_CODES = frozenset(
 
 # Upper bound on billed HTTP calls for one original translate() batch, including
 # split-and-retry, partial-salvage, simplified and response_format fallbacks.
-MAX_CLOUD_CALLS_PER_BATCH = 6
+# 8 lets the app's largest cloud batch (6 segments) isolate one bad segment.
+MAX_CLOUD_CALLS_PER_BATCH = 8
 
 # Only a 400 that names structured output should trigger a retry without it.
 _RESPONSE_FORMAT_ERROR_PATTERN = re.compile(

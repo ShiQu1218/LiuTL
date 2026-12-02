@@ -503,6 +503,33 @@ def test_parser_single_segment_plain_text_keeps_dialogue_that_mirrors_source_apo
     ) == {"segment-0": "「對不起。」"}
 
 
+@pytest.mark.parametrize(
+    ("source", "translation"),
+    [
+        ("Sorry, I can't go.", "抱歉，我不能去。"),
+        ("He couldn't handle the pain.", "他無法處理這份痛苦。"),
+        ("She could not provide for them.", "她無法提供孩子們溫飽。"),
+        ("Unfortunately, he could no longer fight.", "很遺憾，他不能再戰鬥了。"),
+        ("The magic couldn't fulfill her wish.", "魔法無法滿足她的願望。"),
+        ("すまない、無理だ。", "抱歉，我不能答應。"),
+    ],
+)
+def test_parser_single_segment_plain_text_keeps_ordinary_negative_prose(
+    source: str, translation: str
+) -> None:
+    assert parse_translation_content(translation, {"segment-0": source}) == {
+        "segment-0": translation
+    }
+
+
+def test_parser_refusal_exemption_needs_a_refusal_in_the_source() -> None:
+    with pytest.raises(LMStudioError):
+        parse_translation_content(
+            "I'm sorry, but I can't translate this.",
+            {"segment-0": "I can't help but laugh."},
+        )
+
+
 def test_extract_partial_translations_salvages_subset_and_truncated_stream() -> None:
     expected = {
         "segment-0": "first",

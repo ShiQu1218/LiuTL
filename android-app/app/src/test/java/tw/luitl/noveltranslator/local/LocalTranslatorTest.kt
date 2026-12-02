@@ -299,6 +299,17 @@ class LocalTranslatorTest {
             "「抱歉，我無法控制自己。」她說。",
             parseLocalTranslations("「抱歉，我無法控制自己。」她說。", apology).single().text,
         )
+        listOf(
+            "Sorry, I can't go." to "抱歉，我不能去。",
+            "He couldn't handle the pain." to "他無法處理這份痛苦。",
+            "Unfortunately, he could no longer fight." to "很遺憾，他不能再戰鬥了。",
+            "The magic couldn't fulfill her wish." to "魔法無法滿足她的願望。",
+        ).forEach { (source, translated) ->
+            val prose = TranslationRequest(
+                "chapter", "en", "zh-Hant-TW", listOf(TranslationRequestItem("a", source)),
+            )
+            assertEquals(translated, parseLocalTranslations(translated, prose).single().text)
+        }
     }
 
     @Test
