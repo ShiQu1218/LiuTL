@@ -663,6 +663,7 @@ def create_app(
             cache_model,
             runtime_settings.prompt_version,
             translation_context_key=resolved_context.cache_context_key,
+            glossary_version=resolved_context.glossary_version,
         )
 
         identities = [

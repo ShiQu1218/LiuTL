@@ -17,12 +17,13 @@ def build_cache_namespace(
     prompt_version: str,
     *,
     translation_context_key: str = "",
+    glossary_version: int = 0,
 ) -> str:
     """Return an opaque client-cache namespace without exposing prompt details.
 
-    Glossary changes are deliberately excluded: the app keeps one namespace per
-    chapter scope, so a glossary-dependent value would discard every cached
-    paragraph whenever any term in the work changes.
+    The glossary version stays in the namespace so the app refetches a chapter
+    after any glossary change; the server cache key is per-segment, so segments
+    the change does not touch are still served from the server cache for free.
     """
 
     identity: dict[str, object] = {
@@ -33,6 +34,7 @@ def build_cache_namespace(
     }
     if translation_context_key:
         identity["translationContext"] = translation_context_key
+        identity["glossaryVersion"] = glossary_version
     canonical = json.dumps(
         identity,
         ensure_ascii=False,

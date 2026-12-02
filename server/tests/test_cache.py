@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import closing
 import sqlite3
 from pathlib import Path
 from typing import NoReturn
@@ -40,7 +41,7 @@ def test_initialize_deletes_rows_older_than_retention(tmp_path: Path) -> None:
         await cache.put_many(
             [CacheWrite(old, "old"), CacheWrite(fresh, "fresh")]
         )
-        with sqlite3.connect(path) as connection:
+        with closing(sqlite3.connect(path)) as connection, connection:
             connection.execute(
                 "UPDATE translations SET updated_at = "
                 "strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-31 days') "
