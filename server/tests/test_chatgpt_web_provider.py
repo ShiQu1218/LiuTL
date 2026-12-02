@@ -11,7 +11,11 @@ from cryptography.fernet import Fernet
 from fastapi.testclient import TestClient
 
 from app.cache import build_cache_namespace
-from app.chatgpt_web_provider import ChatGPTWebProvider
+from app.chatgpt_web_provider import (
+    MAX_CHATGPT_WEB_CALLS_PER_BATCH,
+    ChatGPTWebProvider,
+    ChatGPTWebProviderError,
+)
 from app.config import Settings
 from app.lm_studio import SourceSegment
 from app.main import create_app
@@ -256,3 +260,39 @@ def test_chatgpt_web_salvages_partial_stream_and_splits_on_malformed(
     assert list(translations.items()) == [("a", "T-a"), ("b", "T-b"), ("c", "T-c")]
     assert seen_ids == [["a", "b", "c"], ["b", "c"], ["b"], ["c"]]
     assert '"precedingContext":[{"source":"prev src","translation":"前文譯文"}]' in seen_prompts[0]
+
+
+def test_chatgpt_web_split_retry_is_bounded_per_original_batch(
+    tmp_path: Path,
+) -> None:
+    calls = 0
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        return httpx.Response(
+            200,
+            headers={"content-type": "text/event-stream"},
+            content=sse("complete", {"text": "Not JSON at all."}).encode(),
+        )
+
+    async def run() -> None:
+        provider = ChatGPTWebProvider(
+            make_settings(tmp_path),
+            transport=httpx.MockTransport(handler),
+        )
+        try:
+            await provider.translate(
+                [SourceSegment(id=f"s{i}", text=f"src {i}") for i in range(8)],
+                source_language="en",
+                target_language="zh-Hant-TW",
+                model="chatgpt-web",
+            )
+        finally:
+            await provider.close()
+
+    # Unbounded, 8 segments would cost 15 split calls plus 8 simplified retries.
+    with pytest.raises(ChatGPTWebProviderError):
+        asyncio.run(run())
+
+    assert calls == MAX_CHATGPT_WEB_CALLS_PER_BATCH

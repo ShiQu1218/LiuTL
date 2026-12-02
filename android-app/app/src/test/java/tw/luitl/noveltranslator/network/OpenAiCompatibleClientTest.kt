@@ -6,8 +6,10 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.OkHttpClient
+import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
 import okhttp3.mockwebserver.SocketPolicy
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -144,6 +146,33 @@ class OpenAiCompatibleClientTest {
 
         assertEquals(listOf("甲", "乙"), response.translations.map { it.text })
         assertEquals(3, server.requestCount)
+    }
+
+    @Test
+    fun `split retry stops at the per batch call budget`() = runTest {
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val ids = Regex("seg[0-9]").findAll(request.body.readUtf8()).map { it.value }.toSet()
+                // Multi-item batches always run out of tokens; single items succeed.
+                return if (ids.size > 1) {
+                    completion("", finish = "length")
+                } else {
+                    completion("""{"translations":[{"id":"${ids.single()}","text":"T"}]}""")
+                }
+            }
+        }
+
+        // Unbounded, halving 6 items down to singles would cost 11 calls.
+        val failure = failureOf {
+            client.translate(
+                server.url("/").toString(),
+                "k",
+                request(*Array(6) { "seg$it" to "source $it" }),
+            )
+        }
+
+        assertEquals("retry_budget_exhausted", failure.apiErrorCode)
+        assertEquals(OPENAI_COMPATIBLE_MAX_CALLS_PER_BATCH, server.requestCount)
     }
 
     @Test

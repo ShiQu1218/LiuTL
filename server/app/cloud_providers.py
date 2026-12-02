@@ -28,6 +28,7 @@ from .prompts import (
     build_translation_user_payload,
     translation_response_schema,
 )
+from .retry_budget import CallBudget
 
 GEMINI_API_BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
 OPENAI_API_BASE_URL = "https://api.openai.com/v1"
@@ -107,21 +108,19 @@ _RESPONSE_FORMAT_ERROR_PATTERN = re.compile(
 )
 
 
-class _CloudCallBudget:
-    """Shared per-batch call counter; mutated across the retry recursion on purpose."""
-
+class _CloudCallBudget(CallBudget):
     def __init__(self, limit: int) -> None:
-        self.remaining = limit
-        self.response_format_unsupported = False
-
-    def consume(self) -> None:
-        if self.remaining <= 0:
-            raise CloudProviderError(
+        super().__init__(
+            limit,
+            lambda: CloudProviderError(
                 502,
                 "cloud_retry_budget_exhausted",
                 "The cloud provider kept returning unusable output; retry limit reached",
-            )
-        self.remaining -= 1
+            ),
+        )
+        self.response_format_unsupported = False
+
+
 _OPENAI_REASONING_MODEL_PREFIXES = re.compile(r"^o[134](?:$|[._:-])")
 _GEMINI_DEFAULT_TEMPERATURE_MODEL_PATTERN = re.compile(
     r"^(?:models/)?gemini-(?:[3-9]|\d{2,})"

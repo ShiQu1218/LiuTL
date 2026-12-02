@@ -1126,6 +1126,24 @@ class TranslationEngineTest {
     }
 
     @Test
+    fun `chatgpt web uses cloud batch limits`() = runTest {
+        val requested = mutableListOf<List<String>>()
+        answerTranslationsByRequestedIds(requested)
+        val engine = TranslationEngine(TranslationApiClient(OkHttpClient()), MemoryTranslationCache())
+
+        engine.translateViewport(
+            snapshot = aheadSnapshot(20),
+            baseUrl = server.url("/").toString(),
+            apiToken = "gateway-token",
+            options = TranslationOptions(provider = TranslationProvider.CHATGPT_WEB, model = "chatgpt-web"),
+            render = { true },
+        )
+
+        // The default batch would be 8; cloud limits cap ChatGPT Web at 3 then up to 6.
+        assertEquals(listOf(3, 4), requested.filter { it.isNotEmpty() }.map { it.size })
+    }
+
+    @Test
     fun `local run keeps its existing look-ahead`() = runTest {
         val requested = mutableListOf<List<String>>()
         answerTranslationsByRequestedIds(requested)
