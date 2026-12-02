@@ -912,7 +912,7 @@ def test_translate_endpoint_returns_per_item_failures_and_retries_only_them(
             {"id": "p-2", "text": "src bad"},
         ],
     }
-    with TestClient(app) as client:
+    with TestClient(app, base_url="http://127.0.0.1") as client:
         client.put(
             "/v1/providers/openai/credential",
             json={"apiKey": "openai-secret"},
@@ -961,7 +961,7 @@ def _chat_completion_ok() -> httpx.Response:
 def _openrouter_post(tmp_path: Path, handler: Any) -> httpx.Response:
     app = create_app(make_settings(tmp_path), cloud_transport=httpx.MockTransport(handler))
     headers = {"Authorization": "Bearer gateway-token"}
-    with TestClient(app) as client:
+    with TestClient(app, base_url="http://127.0.0.1") as client:
         client.put(
             "/v1/providers/openrouter/credential",
             json={"apiKey": "openrouter-secret"},

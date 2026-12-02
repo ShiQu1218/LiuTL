@@ -255,7 +255,7 @@ def test_unrelated_glossary_change_keeps_existing_chapter_cache(
     app = create_app(make_settings(tmp_path), lm_transport=translation_transport(requests))
     context = novel_context("Skyline — Chapter 1", 1)
 
-    with TestClient(app) as client:
+    with TestClient(app, base_url="http://127.0.0.1") as client:
         scope_id = client.post(
             "/v1/contexts/resolve",
             json={"context": context},
