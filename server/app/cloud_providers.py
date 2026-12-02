@@ -13,6 +13,7 @@ from .credentials import ProviderCredentialStore
 from .glossary import GlossaryCandidate, GlossaryTerm
 from .lm_studio import (
     LMStudioError,
+    SegmentFailure,
     SourceSegment,
     TranslationResult,
     extract_partial_translations,
@@ -94,6 +95,14 @@ CLOUD_PROVIDER_MODELS: dict[TranslationProvider, tuple[str, ...]] = {
 _SPLITTABLE_CLOUD_ERROR_CODES = frozenset(
     {"invalid_cloud_provider_response", "incomplete_cloud_provider_response"}
 )
+# Errors that would fail every remaining call of the batch, not just one segment.
+_BATCH_ABORTING_CLOUD_ERROR_CODES = frozenset(
+    {
+        "cloud_provider_credential_rejected",
+        "cloud_provider_rate_limited",
+        "cloud_provider_unavailable",
+    }
+)
 
 # Upper bound on billed HTTP calls for one original translate() batch, including
 # split-and-retry, partial-salvage, simplified and response_format fallbacks.
@@ -104,6 +113,12 @@ MAX_CLOUD_CALLS_PER_BATCH = 8
 _RESPONSE_FORMAT_ERROR_PATTERN = re.compile(
     r"response_format|json_schema|json[ _-]?(?:mode|object|schema)|"
     r"structured[ _-]?outputs?|response[ _-]?schema",
+    flags=re.IGNORECASE,
+)
+# OpenRouter's routing error (HTTP 404) when no provider for the model accepts a
+# request parameter; response_format is the only optional one we send.
+_OPENROUTER_UNSUPPORTED_PARAMETERS_PATTERN = re.compile(
+    r"no endpoints found that can handle the requested parameters",
     flags=re.IGNORECASE,
 )
 
@@ -119,6 +134,15 @@ class _CloudCallBudget(CallBudget):
             ),
         )
         self.response_format_unsupported = False
+        # A credential, quota or outage error would fail every later call of the
+        # batch too, so remaining segments fail with it instead of being billed.
+        self.abort_error: CloudProviderError | None = None
+
+    def consume(self) -> None:
+        if self.abort_error is not None:
+            error = self.abort_error
+            raise CloudProviderError(error.status_code, error.code, error.message)
+        super().consume()
 
 
 _OPENAI_REASONING_MODEL_PREFIXES = re.compile(r"^o[134](?:$|[._:-])")
@@ -326,7 +350,7 @@ class CloudProviderClient:
                 "provider_credential_missing",
                 "No API credential has been stored for the selected cloud provider",
             )
-        return await self._translate_batch(
+        result = await self._translate_batch(
             provider,
             segment_list,
             api_key=api_key,
@@ -340,6 +364,32 @@ class CloudProviderClient:
             simplified_retry=False,
             budget=_CloudCallBudget(MAX_CLOUD_CALLS_PER_BATCH),
         )
+        if result.failures and not result.translations:
+            first = next(iter(result.failures.values()))
+            raise CloudProviderError(first.status_code, first.code, first.message)
+        return result
+
+    async def _translate_part(
+        self,
+        provider: TranslationProvider,
+        segment_list: list[SourceSegment],
+        *,
+        budget: _CloudCallBudget,
+        **options: Any,
+    ) -> TranslationResult:
+        """Translate a sub-batch, turning its error into per-segment failures."""
+        try:
+            return await self._translate_batch(
+                provider, segment_list, budget=budget, **options
+            )
+        except CloudProviderError as exc:
+            if exc.code in _BATCH_ABORTING_CLOUD_ERROR_CODES and budget.abort_error is None:
+                budget.abort_error = exc
+            failure = SegmentFailure(exc.status_code, exc.code, exc.message)
+            return TranslationResult(
+                translations={},
+                failures={segment.id: failure for segment in segment_list},
+            )
 
     async def _translate_batch(
         self,
@@ -373,7 +423,7 @@ class CloudProviderClient:
                 budget=budget,
             )
         except CloudProviderError as exc:
-            if exc.code not in _SPLITTABLE_CLOUD_ERROR_CODES or budget.remaining <= 0:
+            if exc.code not in _SPLITTABLE_CLOUD_ERROR_CODES:
                 raise
             if len(segment_list) > 1 and exc.raw_content:
                 partial = extract_partial_translations(
@@ -389,7 +439,7 @@ class CloudProviderClient:
                         for segment in segment_list
                         if segment.id not in partial.translations
                     ]
-                    rest = await self._translate_batch(
+                    rest = await self._translate_part(
                         provider,
                         remaining,
                         api_key=api_key,
@@ -406,16 +456,21 @@ class CloudProviderClient:
                     merged = {**partial.translations, **rest.translations}
                     return TranslationResult(
                         translations={
-                            segment.id: merged[segment.id] for segment in segment_list
+                            segment.id: merged[segment.id]
+                            for segment in segment_list
+                            if segment.id in merged
                         },
                         term_candidates=partial.term_candidates + rest.term_candidates,
+                        failures=rest.failures,
                     )
+            if budget.remaining <= 0:
+                raise
             if len(segment_list) > 1:
                 middle = (len(segment_list) + 1) // 2
                 halves: list[TranslationResult] = []
                 for half in (segment_list[:middle], segment_list[middle:]):
                     halves.append(
-                        await self._translate_batch(
+                        await self._translate_part(
                             provider,
                             half,
                             api_key=api_key,
@@ -431,13 +486,16 @@ class CloudProviderClient:
                         )
                     )
                 translations: dict[str, str] = {}
+                failures: dict[str, SegmentFailure] = {}
                 term_candidates: tuple[GlossaryCandidate, ...] = ()
                 for part in halves:
                     translations.update(part.translations)
+                    failures.update(part.failures)
                     term_candidates += part.term_candidates
                 return TranslationResult(
                     translations=translations,
                     term_candidates=term_candidates,
+                    failures=failures,
                 )
             if len(segment_list) == 1 and not simplified_retry:
                 return await self._translate_batch(
@@ -590,11 +648,7 @@ class CloudProviderClient:
                     ),
                 )
             except CloudProviderError as exc:
-                if (
-                    not include_response_format
-                    or exc.upstream_status_code != 400
-                    or not _RESPONSE_FORMAT_ERROR_PATTERN.search(exc.upstream_body or "")
-                ):
+                if not include_response_format or not _rejects_response_format(exc):
                     raise
                 # Remember for the rest of this batch so split retries skip the doomed call.
                 budget.response_format_unsupported = True
@@ -689,6 +743,15 @@ class CloudProviderClient:
     def _require_cloud_provider(provider: TranslationProvider) -> None:
         if not provider.is_cloud:
             raise ValueError("The local server provider is not a cloud provider")
+
+
+def _rejects_response_format(error: CloudProviderError) -> bool:
+    body = error.upstream_body or ""
+    if error.upstream_status_code == 400:
+        return bool(_RESPONSE_FORMAT_ERROR_PATTERN.search(body))
+    if error.upstream_status_code == 404:
+        return bool(_OPENROUTER_UNSUPPORTED_PARAMETERS_PATTERN.search(body))
+    return False
 
 
 def _translation_schema(*, collect_term_candidates: bool = False) -> dict[str, Any]:

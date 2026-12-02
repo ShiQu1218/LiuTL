@@ -148,7 +148,7 @@ class LlamaLocalTranslator(
                 translateBatch(
                     llama,
                     request.copy(items = repairPlan.segments, precedingContext = null),
-                ).associate { it.id to it.text }
+                ).associate { it.id to checkNotNull(it.text) { "Local translation has no text" } }
             }
             val repaired = repairPlan.render(translatedById)
             if (linkBoundariesPreserved(singleItem.text, repaired)) {

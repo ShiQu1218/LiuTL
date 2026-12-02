@@ -194,8 +194,8 @@ def test_translate_preserves_order_and_persists_cache(tmp_path: Path) -> None:
     assert first.status_code == 200
     assert first.json() == {
         "translations": [
-            {"id": "p-1", "text": "繁中：第一段", "cached": False},
-            {"id": "p-2", "text": "繁中：第二段", "cached": False},
+            {"id": "p-1", "text": "繁中：第一段", "cached": False, "error": None},
+            {"id": "p-2", "text": "繁中：第二段", "cached": False, "error": None},
         ],
         "model": "qwen3.5-9b",
         "cacheNamespace": build_cache_namespace("qwen3.5-9b", "1"),
@@ -246,6 +246,7 @@ def test_translate_repairs_link_markers_dropped_by_the_model(tmp_path: Path) -> 
                 "[[NT_LINK_0_END]] 連結後方。"
             ),
             "cached": False,
+            "error": None,
         }
     ]
     assert second.json()["translations"][0]["cached"] is True
@@ -489,7 +490,7 @@ def test_blank_text_is_cached_without_calling_lm_studio(tmp_path: Path) -> None:
         second = client.post("/v1/translate", json=body)
 
     assert first.json()["translations"] == [
-        {"id": "space", "text": " \n", "cached": False}
+        {"id": "space", "text": " \n", "cached": False, "error": None}
     ]
     assert second.json()["translations"][0]["cached"] is True
     assert calls == []
@@ -525,18 +526,19 @@ def test_non_translatable_symbols_and_numbers_bypass_lm_studio(
 
     assert first.status_code == 200
     assert first.json()["translations"] == [
-        {"id": "stars", "text": "***", "cached": False},
-        {"id": "dashes", "text": "———", "cached": False},
-        {"id": "ornament", "text": "◆◇◆", "cached": False},
-        {"id": "ellipsis", "text": "...", "cached": False},
-        {"id": "date", "text": "2026/01/01", "cached": False},
-        {"id": "number", "text": "123", "cached": False},
+        {"id": "stars", "text": "***", "cached": False, "error": None},
+        {"id": "dashes", "text": "———", "cached": False, "error": None},
+        {"id": "ornament", "text": "◆◇◆", "cached": False, "error": None},
+        {"id": "ellipsis", "text": "...", "cached": False, "error": None},
+        {"id": "date", "text": "2026/01/01", "cached": False, "error": None},
+        {"id": "number", "text": "123", "cached": False, "error": None},
         {
             "id": "linked-number",
             "text": "[[NT_LINK_0_START]]42[[NT_LINK_0_END]]",
             "cached": False,
+            "error": None,
         },
-        {"id": "prose", "text": "繁中：第一段", "cached": False},
+        {"id": "prose", "text": "繁中：第一段", "cached": False, "error": None},
     ]
     assert len(calls) == 1
     assert [item["text"] for item in calls[0]] == ["第一段"]

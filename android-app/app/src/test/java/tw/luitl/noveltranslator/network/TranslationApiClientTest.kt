@@ -79,6 +79,65 @@ class TranslationApiClientTest {
     }
 
     @Test
+    fun `accepts per item failures next to successful translations`() = runTest {
+        server.enqueue(
+            MockResponse()
+                .setHeader("Content-Type", "application/json")
+                .setBody(
+                    """{"translations":[{"id":"p1","text":"譯文","cached":false,"error":null},""" +
+                        """{"id":"p2","text":null,"cached":false,"error":{"code":"invalid_cloud_provider_response","message":"bad"}}],""" +
+                        """"model":"qwen3.5-9b","cacheNamespace":"sha256:${"a".repeat(64)}"}""",
+                ),
+        )
+
+        val response = TranslationApiClient(OkHttpClient()).translate(
+            baseUrl = server.url("/").toString(),
+            apiToken = "",
+            payload = TranslationRequest(
+                chapterKey = "sha256:chapter",
+                sourceLanguage = "auto",
+                targetLanguage = "zh-Hant-TW",
+                items = listOf(
+                    TranslationRequestItem("p1", "one"),
+                    TranslationRequestItem("p2", "two"),
+                ),
+            ),
+        )
+
+        assertEquals("譯文", response.translations[0].text)
+        assertEquals(null, response.translations[0].error)
+        assertEquals(null, response.translations[1].text)
+        assertEquals("invalid_cloud_provider_response", response.translations[1].error?.code)
+    }
+
+    @Test
+    fun `rejects an item that has neither text nor error`() = runTest {
+        server.enqueue(
+            MockResponse()
+                .setHeader("Content-Type", "application/json")
+                .setBody(
+                    """{"translations":[{"id":"p1","text":null,"cached":false}],""" +
+                        """"model":"qwen3.5-9b","cacheNamespace":"sha256:${"a".repeat(64)}"}""",
+                ),
+        )
+
+        val error = runCatching {
+            TranslationApiClient(OkHttpClient()).translate(
+                baseUrl = server.url("/").toString(),
+                apiToken = "",
+                payload = TranslationRequest(
+                    chapterKey = "sha256:chapter",
+                    sourceLanguage = "auto",
+                    targetLanguage = "zh-Hant-TW",
+                    items = listOf(TranslationRequestItem("p1", "one")),
+                ),
+            )
+        }.exceptionOrNull()
+
+        assertTrue(error is TranslationApiException)
+    }
+
+    @Test
     fun `posts page metadata as an optional translation context`() = runTest {
         server.enqueue(
             MockResponse()

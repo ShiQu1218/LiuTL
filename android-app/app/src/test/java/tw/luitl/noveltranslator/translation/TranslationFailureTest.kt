@@ -18,6 +18,28 @@ class TranslationFailureTest {
         assertEquals(FailureKind.MISCONFIGURED, failure.kind)
     }
 
+    @Test
+    fun `partial batch failure counts failed paragraphs and offers retry`() {
+        val failure = partialTranslationFailure(
+            listOf(
+                FailedSegment(listOf("p1", "p4"), "invalid_cloud_provider_response", "bad output"),
+                FailedSegment(listOf("p2"), "cloud_retry_budget_exhausted", "limit"),
+            ),
+        )
+
+        requireNotNull(failure)
+        assertEquals("3 段翻譯失敗", failure.title)
+        assertEquals(FailureAction.RETRY, failure.action)
+        assertEquals(FailureKind.REJECTED, failure.kind)
+        assertTrue(failure.detail.contains("invalid_cloud_provider_response"))
+        assertTrue(failure.detail.contains("cloud_retry_budget_exhausted"))
+    }
+
+    @Test
+    fun `no failed segments means no partial failure`() {
+        assertEquals(null, partialTranslationFailure(emptyList()))
+    }
+
     private fun api(status: Int?, code: String? = null, connection: Boolean = false) =
         TranslationApiException(
             "原始訊息",

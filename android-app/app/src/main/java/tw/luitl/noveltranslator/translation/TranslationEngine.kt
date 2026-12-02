@@ -45,6 +45,14 @@ class TranslationEngine(
     private val ephemeralTranslations = linkedMapOf<String, MutableMap<String, String>>()
     private val recentPersistentTranslations =
         linkedMapOf<String, MutableMap<String, RecentTranslation>>()
+    // Failed segments are skipped by later runs until retryFailedSegments(), so look-ahead
+    // chaining cannot bill the same failing text again and again.
+    private val failedSourceKeys = mutableSetOf<String>()
+
+    /** Lets the next run send previously failed segments again; successes stay cached. */
+    fun retryFailedSegments() {
+        failedSourceKeys.clear()
+    }
 
     suspend fun restoreCached(
         snapshot: PageSnapshot,
@@ -178,7 +186,9 @@ class TranslationEngine(
         val selection = ParagraphPrioritizer.selectNearestUntranslated(
             snapshot.paragraphs,
             isTranslated = { paragraph ->
-                sourceHashesById.getValue(paragraph.id) in cacheByKey ||
+                val sourceHash = sourceHashesById.getValue(paragraph.id)
+                sourceHash in cacheByKey ||
+                    failedSourceKeyFor(snapshot.chapterKey, sourceHash) in failedSourceKeys ||
                     !isTranslatableParagraph(paragraph.text)
             },
             aheadLimit = aheadLimit,
@@ -206,6 +216,10 @@ class TranslationEngine(
         var cacheWarning: String? = null
         var remainingAheadCount = selection.remainingAheadCount
         var expectedNamespace = scope?.namespace
+        val failedSegments = mutableListOf<FailedSegment>()
+        // Committed only when the run returns; if a later batch throws, the caller never sees
+        // these failures, so the segments must stay eligible instead of being skipped silently.
+        val newFailedSourceKeys = mutableSetOf<String>()
         onProgress(completed, selectedCandidates.size)
         val effectiveBatchSize = when {
             isOnDevice -> minOf(batchSize, ON_DEVICE_BATCH_SIZE)
@@ -288,9 +302,22 @@ class TranslationEngine(
             if (returnedIds.size != sourcesById.size || returnedIds.toSet() != sourcesById.keys) {
                 throw TranslationApiException("翻譯伺服器回傳的段落 ID 與目前批次不一致")
             }
+            response.translations.forEach { item ->
+                val error = item.error ?: return@forEach
+                val sourceHash = sourceHashesById.getValue(item.id)
+                newFailedSourceKeys += failedSourceKeyFor(snapshot.chapterKey, sourceHash)
+                failedSegments += FailedSegment(
+                    paragraphIds = candidatesBySourceHash.getValue(sourceHash).map(PageParagraph::id),
+                    code = error.code,
+                    message = error.message,
+                )
+            }
+            val succeeded = response.translations.mapNotNull { item ->
+                item.text?.takeIf { item.error == null }?.let { TranslatedItem(item.id, it) }
+            }
             val cacheEntries = scope?.let { cacheScope ->
                 val updatedAtEpochMillis = clock()
-                response.translations.map { translated ->
+                succeeded.map { translated ->
                     val source = sourcesById.getValue(translated.id)
                     CachedTranslationEntity(
                         serverBaseKey = cacheScope.serverBaseKey,
@@ -304,7 +331,7 @@ class TranslationEngine(
                 }
             }.orEmpty()
 
-            val renderedTranslations = response.translations.flatMap { translated ->
+            val renderedTranslations = succeeded.flatMap { translated ->
                 val sourceHash = sourceHashesById.getValue(translated.id)
                 candidatesBySourceHash.getValue(sourceHash).map { matchingParagraph ->
                     RenderedTranslation(matchingParagraph.id, translated.text)
@@ -312,7 +339,7 @@ class TranslationEngine(
             }
             // Prefer showing a successful LLM response immediately. A damaged or full local
             // cache must not make the current page look as though the LLM did not translate it.
-            val applied = render(renderedTranslations)
+            val applied = renderedTranslations.isEmpty() || render(renderedTranslations)
             val saveWarning = if (scope != null) cacheTranslations(cacheEntries) else null
             cacheWarning = saveWarning ?: cacheWarning
             if (scope != null) {
@@ -328,7 +355,7 @@ class TranslationEngine(
                     )
                 }
             } else {
-                response.translations.forEach { translated ->
+                succeeded.forEach { translated ->
                     val source = sourcesById.getValue(translated.id)
                     cacheByKey[sourceHashesById.getValue(source.id)] = translated.text
                 }
@@ -345,6 +372,7 @@ class TranslationEngine(
             onProgress(completed, selectedCandidates.size)
         }
 
+        failedSourceKeys += newFailedSourceKeys
         return TranslationRunResult(
             restoredCount = restored.size,
             translatedCount = completed,
@@ -352,10 +380,12 @@ class TranslationEngine(
             deferredRenderCount = deferredRenderCount,
             cacheWarning = cacheWarning,
             remainingAheadCount = remainingAheadCount,
+            failedSegments = failedSegments,
         )
     }
 
     suspend fun clearCache() {
+        failedSourceKeys.clear()
         confirmedNamespaces.clear()
         ephemeralTranslations.clear()
         recentPersistentTranslations.clear()
@@ -700,6 +730,11 @@ class TranslationEngine(
 }
 
 private class CacheNamespaceChangedException : Exception()
+
+private data class TranslatedItem(val id: String, val text: String)
+
+private fun failedSourceKeyFor(chapterKey: String, sourceHash: String): String =
+    "$chapterKey\u0000$sourceHash"
 
 internal fun serverBaseKeyFor(baseUrl: String): String =
     "server:${sha256(baseUrl.trim().trimEnd('/') + '/')}"

@@ -212,10 +212,17 @@ class TranslateRequest(BaseModel):
         return self
 
 
+class TranslationItemError(BaseModel):
+    code: str
+    message: str
+
+
 class TranslationItem(BaseModel):
     id: str
-    text: str
+    # None only when this item failed; the other items of the batch still succeed.
+    text: str | None
     cached: bool
+    error: TranslationItemError | None = None
 
 
 class TranslateResponse(BaseModel):

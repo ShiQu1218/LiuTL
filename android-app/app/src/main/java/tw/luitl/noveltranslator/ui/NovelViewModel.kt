@@ -32,12 +32,14 @@ import tw.luitl.noveltranslator.settings.DEFAULT_SERVER_BASE_URL
 import tw.luitl.noveltranslator.settings.SettingsRepository
 import tw.luitl.noveltranslator.settings.TranslationDisplayPreference
 import tw.luitl.noveltranslator.settings.savedModelNamesWith
+import tw.luitl.noveltranslator.translation.FailedSegment
 import tw.luitl.noveltranslator.translation.TranslationCacheMode
 import tw.luitl.noveltranslator.translation.TranslationEngine
 import tw.luitl.noveltranslator.translation.TranslationFailure
 import tw.luitl.noveltranslator.translation.TranslationOptions
 import tw.luitl.noveltranslator.translation.TranslationProvider
 import tw.luitl.noveltranslator.translation.classifyTranslationFailure
+import tw.luitl.noveltranslator.translation.partialTranslationFailure
 import tw.luitl.noveltranslator.translation.settingsErrorMessage
 import tw.luitl.noveltranslator.web.WebPageGateway
 import tw.luitl.noveltranslator.web.PRIVATE_PROFILE_PREFIX
@@ -182,6 +184,8 @@ class NovelViewModel(
     private var retryJob: Job? = null
     private var chainJob: Job? = null
     private var retryPending = false
+    // Segments of the current page that failed while their batch succeeded.
+    private var pageFailedSegments: List<FailedSegment> = emptyList()
     private var translateWhenLoaded = false
     private var translateTappedAtMillis: Long? = null
     private var navigationSequence: Long = 0
@@ -1092,6 +1096,15 @@ class NovelViewModel(
     fun onRetryTranslation() {
         _uiState.update { it.copy(failure = null) }
         val state = _uiState.value
+        if (pageFailedSegments.isNotEmpty()) {
+            pageFailedSegments = emptyList()
+            translationEngine.retryFailedSegments()
+            if (state.translationEnabled) {
+                // The coordinator coalesces this with an active look-ahead chain.
+                workCoordinator.submit(WorkRequest(pageEpoch, WorkMode.TRANSLATE_VIEWPORT))
+                return
+            }
+        }
         if (!state.translationEnabled && !state.isTranslating) onTranslateClicked()
     }
 
@@ -1240,7 +1253,8 @@ class NovelViewModel(
                             isTranslating = true,
                             completedInRun = 0,
                             totalInRun = 0,
-                            failure = null,
+                            // Keep a partial-failure card (unless dismissed) across chained runs.
+                            failure = it.failure?.takeIf { pageFailedSegments.isNotEmpty() },
                             retryNotice = null,
                         )
                     }
@@ -1266,6 +1280,12 @@ class NovelViewModel(
                             }
                         },
                     )
+                    if (request.pageEpoch == pageEpoch && result.failedSegments.isNotEmpty()) {
+                        pageFailedSegments = pageFailedSegments + result.failedSegments
+                        _uiState.update {
+                            it.copy(failure = partialTranslationFailure(pageFailedSegments))
+                        }
+                    }
                     val continueAhead = request.pageEpoch == pageEpoch &&
                         result.remainingAheadCount > 0 &&
                         result.translatedCount > 0 &&
@@ -1586,6 +1606,9 @@ class NovelViewModel(
 
     private fun cancelPageWork() {
         pageEpoch += 1
+        // Failed segments are only skipped for the page visit that showed their failure card.
+        pageFailedSegments = emptyList()
+        translationEngine.retryFailedSegments()
         workCoordinator.cancelActiveAndClear()
         pageReadyWork?.cancel()
         retryJob?.cancel()

@@ -44,6 +44,7 @@ from .link_boundaries import build_link_repair_plan, link_boundaries_preserved
 from .lm_studio import (
     LMStudioClient,
     LMStudioError,
+    SegmentFailure,
     SourceSegment,
     TranslationResult,
 )
@@ -65,6 +66,7 @@ from .models import (
     TranslateResponse,
     TranslationCacheMode,
     TranslationItem,
+    TranslationItemError,
     TranslationModel,
     TranslationProvider,
 )
@@ -717,6 +719,8 @@ def create_app(
                 translatable.append((f"segment-{index}", identity))
 
         translated_writes: list[CacheWrite] = []
+        failed_values: dict[str, SegmentFailure] = {}
+        succeeded: list[tuple[str, CacheIdentity]] = []
         term_candidates = []
         candidate_analysis_succeeded = False
         if translatable:
@@ -789,10 +793,13 @@ def create_app(
                 collect_candidates=collect_term_candidates,
             )
             translated_by_id = dict(translation_result.translations)
+            failures_by_id = dict(translation_result.failures)
             repair_plans = {}
             repair_segments: list[SourceSegment] = []
             for source_segment in source_segments:
-                translated_text = translated_by_id[source_segment.id]
+                translated_text = translated_by_id.get(source_segment.id)
+                if translated_text is None:
+                    continue
                 if link_boundaries_preserved(source_segment.text, translated_text):
                     continue
                 plan = build_link_repair_plan(source_segment.id, source_segment.text)
@@ -801,27 +808,64 @@ def create_app(
                 repair_plans[source_segment.id] = plan
                 repair_segments.extend(plan.segments)
             if repair_segments:
-                repair_result = await translate_segments(
-                    repair_segments,
-                    collect_candidates=False,
-                    include_preceding_context=False,
-                )
+                try:
+                    repair_result = await translate_segments(
+                        repair_segments,
+                        collect_candidates=False,
+                        include_preceding_context=False,
+                    )
+                except (LMStudioError, CloudProviderError, ChatGPTWebProviderError) as exc:
+                    repair_result = TranslationResult(
+                        translations={},
+                        failures={
+                            segment.id: SegmentFailure(exc.status_code, exc.code, exc.message)
+                            for segment in repair_segments
+                        },
+                    )
                 for source_id, plan in repair_plans.items():
+                    missing = [
+                        segment.id
+                        for segment in plan.segments
+                        if segment.id not in repair_result.translations
+                    ]
+                    if missing:
+                        # A half-repaired segment would break link boundaries; fail it.
+                        del translated_by_id[source_id]
+                        failures_by_id[source_id] = repair_result.failures.get(
+                            missing[0],
+                            SegmentFailure(
+                                502,
+                                "link_repair_incomplete",
+                                "Link-preserving retranslation did not complete",
+                            ),
+                        )
+                        continue
                     translated_by_id[source_id] = plan.render(
                         repair_result.translations
                     )
                 translation_result = TranslationResult(
                     translations=translated_by_id,
                     term_candidates=translation_result.term_candidates,
+                    failures=failures_by_id,
                 )
             term_candidates = list(translation_result.term_candidates)
             for segment_id, identity in translatable:
+                failure = failures_by_id.get(segment_id)
+                if failure is not None:
+                    failed_values[identity.key] = failure
+                    continue
                 translated_text = translated_by_id[segment_id]
                 fresh_values[identity.key] = translated_text
                 translated_writes.append(
                     CacheWrite(identity=identity, translated_text=translated_text)
                 )
-            if collect_term_candidates:
+            succeeded = [
+                (segment_id, identity)
+                for segment_id, identity in translatable
+                if segment_id in translated_by_id
+            ]
+            # A chapter with failed segments is analysed again when they are retried.
+            if collect_term_candidates and not failed_values:
                 candidate_analysis_succeeded = (
                     await request.app.state.glossary.record_successful_candidate_analysis(
                         resolved_context,
@@ -840,16 +884,29 @@ def create_app(
                 resolved_context,
                 payload.target_language,
                 term_candidates,
-                [identity.source_text for _, identity in translatable],
+                [identity.source_text for _, identity in succeeded],
                 [
                     translation_result.translations[segment_id]
-                    for segment_id, _ in translatable
+                    for segment_id, _ in succeeded
                 ],
                 payload.chapter_key,
             )
 
         translations = []
         for item, identity in zip(payload.items, identities, strict=True):
+            failure = failed_values.get(identity.key)
+            if failure is not None:
+                translations.append(
+                    TranslationItem(
+                        id=item.id,
+                        text=None,
+                        cached=False,
+                        error=TranslationItemError(
+                            code=failure.code, message=failure.message
+                        ),
+                    )
+                )
+                continue
             was_cached = identity.key in cached_values
             translations.append(
                 TranslationItem(
