@@ -198,6 +198,19 @@ class ModelRepositoryTest {
     }
 
     @Test
+    fun `error recorded by an overlapping poll during verification is kept`() = runBlocking {
+        repository().download(model)
+        install()
+        downloads.status = ModelDownloadStatus.COMPLETE
+        val repo = repository(verify = { _, _ ->
+            runBlocking { store.updateLocalModels { it.copy(pending = it.pending.map { p -> p.copy(error = "earlier") }) } }
+            true
+        })
+        assertEquals("earlier", repo.queryProgress().single().error)
+        assertTrue(settings.localModels.first().installed.isEmpty())
+    }
+
+    @Test
     fun `hash mismatch deletes file and keeps a persistent error`() = runBlocking {
         repository().download(model)
         val installed = install()

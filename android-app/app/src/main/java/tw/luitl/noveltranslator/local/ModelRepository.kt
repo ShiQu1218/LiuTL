@@ -105,13 +105,14 @@ class ModelRepository internal constructor(
     }
 
     /** Returns null when the download was cancelled or deleted while it was being polled. */
-    private suspend fun pollDownload(pending: PendingModelDownload): ModelDownloadProgress? {
-        val progress = mutex.withLock {
-            if (!isPending(pending)) return null
+    private suspend fun pollDownload(snapshot: PendingModelDownload): ModelDownloadProgress? {
+        // Re-read under the lock: an overlapping poll may have failed this download since the snapshot.
+        val (pending, progress) = mutex.withLock {
+            val pending = currentPending(snapshot) ?: return null
             if (pending.error != null) return failedProgress(pending, pending.error)
             val progress = downloads.query(pending) ?: failedProgress(pending, "下載紀錄已移除")
             when (progress.status) {
-                ModelDownloadStatus.COMPLETE -> progress
+                ModelDownloadStatus.COMPLETE -> pending to progress
                 ModelDownloadStatus.FAILED -> return failDownload(pending, progress.error ?: "模型下載失敗")
                 else -> return progress
             }
@@ -125,7 +126,8 @@ class ModelRepository internal constructor(
             error.message ?: "模型驗證失敗"
         }
         return mutex.withLock {
-            if (!isPending(pending)) return null
+            val current = currentPending(pending) ?: return null
+            if (current.error != null) return failedProgress(current, current.error)
             if (verificationError != null) return failDownload(pending, verificationError)
             try {
                 installVerified(pending)
@@ -138,8 +140,8 @@ class ModelRepository internal constructor(
         }
     }
 
-    private suspend fun isPending(pending: PendingModelDownload): Boolean =
-        settings.localModels.first().pending.any { it.downloadId == pending.downloadId }
+    private suspend fun currentPending(pending: PendingModelDownload): PendingModelDownload? =
+        settings.localModels.first().pending.firstOrNull { it.downloadId == pending.downloadId }
 
     private suspend fun installVerified(pending: PendingModelDownload) {
         val installed = InstalledModel(pending.model, modelFile(pending.model).absolutePath)
