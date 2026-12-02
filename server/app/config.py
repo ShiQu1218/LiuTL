@@ -50,6 +50,8 @@ class Settings(BaseSettings):
     cloud_api_timeout_seconds: float = Field(default=600.0, gt=0, le=600)
     cloud_models_timeout_seconds: float = Field(default=15.0, gt=0, le=60)
     chatgpt_web_bridge_url: str = "http://127.0.0.1:8765"
+    # Optional shared secret sent as X-Bridge-Secret; must match the bridge's value.
+    chatgpt_web_bridge_secret: str | None = None
     chatgpt_web_timeout_seconds: float = Field(default=180.0, gt=0, le=600)
     chatgpt_web_models_timeout_seconds: float = Field(default=15.0, gt=0, le=60)
 
@@ -159,6 +161,31 @@ class Settings(BaseSettings):
     def configured_api_token(self) -> str | None:
         token = (self.api_bearer_token or "").strip()
         return token or None
+
+    @property
+    def configured_chatgpt_web_bridge_secret(self) -> str | None:
+        secret = (self.chatgpt_web_bridge_secret or "").strip()
+        return secret or None
+
+    @property
+    def trusted_hosts(self) -> list[str]:
+        """Host header values accepted by the API, to block DNS rebinding."""
+
+        app_host = self.app_host.strip().strip("[]").rstrip(".").lower()
+        wildcard = app_host in {"0.0.0.0", "::"}
+        if self.api_exposure_host is None and not _is_loopback_host(app_host):
+            # Direct non-loopback binds already require a long bearer token and
+            # clients may use any address of the machine, so the name is unknown.
+            return ["*"]
+        hosts = ["127.0.0.1", "localhost", "[::1]"]
+        candidates = [self.api_exposure_host] + ([] if wildcard else [app_host])
+        for host in candidates:
+            if host is None:
+                continue
+            host = f"[{host}]" if ":" in host else host
+            if host not in hosts:
+                hosts.append(host)
+        return hosts
 
     @property
     def configured_lm_studio_api_key(self) -> str | None:

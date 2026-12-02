@@ -50,7 +50,7 @@ def test_bridge_streams_cumulative_text_and_exposes_cancel(tmp_path: Path) -> No
     settings = BridgeSettings(profile_dir=tmp_path / "profile")
     app = create_bridge_app(settings, worker=worker)
 
-    with TestClient(app) as client:
+    with TestClient(app, base_url="http://127.0.0.1") as client:
         models = client.get("/v1/models")
         response = client.post(
             "/v1/translate",
@@ -149,7 +149,7 @@ def test_bridge_model_catalog_requires_a_persisted_login(tmp_path: Path) -> None
         worker=FakeBridgeWorker(authenticated=False),
     )
 
-    with TestClient(app) as client:
+    with TestClient(app, base_url="http://127.0.0.1") as client:
         response = client.get("/v1/models")
 
     assert response.status_code == 401
@@ -471,3 +471,79 @@ def test_worker_timeout_stops_the_browser_turn() -> None:
         assert automation.stop_count == 1
 
     asyncio.run(scenario())
+
+
+def translate_body() -> dict[str, object]:
+    return {
+        "requestId": "request-1",
+        "model": "chatgpt-web",
+        "prompt": "translate this",
+        "timeoutSeconds": 30,
+    }
+
+
+@pytest.mark.parametrize("host", ["evil.example", "evil.example:8765", "0.0.0.0"])
+def test_bridge_rejects_a_rebinding_host_header(tmp_path: Path, host: str) -> None:
+    app = create_bridge_app(
+        BridgeSettings(profile_dir=tmp_path / "profile"), worker=FakeBridgeWorker()
+    )
+
+    with TestClient(app, base_url="http://127.0.0.1") as client:
+        rejected = client.post(
+            "/v1/translate", json=translate_body(), headers={"Host": host}
+        )
+        allowed = client.get("/health", headers={"Host": "localhost:8765"})
+
+    assert rejected.status_code == 400
+    assert allowed.status_code == 200
+
+
+def test_bridge_secret_is_required_on_api_routes_when_configured(
+    tmp_path: Path,
+) -> None:
+    worker = FakeBridgeWorker()
+    app = create_bridge_app(
+        BridgeSettings(profile_dir=tmp_path / "profile", secret="bridge-secret"),
+        worker=worker,
+    )
+
+    with TestClient(app, base_url="http://127.0.0.1") as client:
+        missing = client.post("/v1/translate", json=translate_body())
+        wrong = client.get("/v1/models", headers={"X-Bridge-Secret": "nope"})
+        wrong_cancel = client.delete(
+            "/v1/requests/request-1", headers={"X-Bridge-Secret": "nope"}
+        )
+        health = client.get("/health")
+        ok = client.post(
+            "/v1/translate",
+            json=translate_body(),
+            headers={"X-Bridge-Secret": "bridge-secret"},
+        )
+
+    assert missing.status_code == 401
+    assert missing.json()["error"]["code"] == "chatgpt_web_bridge_unauthorized"
+    assert wrong.status_code == 401
+    assert wrong_cancel.status_code == 401
+    assert worker.cancelled == []
+    assert health.status_code == 200
+    assert ok.status_code == 200
+    assert "event: complete" in ok.text
+
+
+def test_bridge_loads_secret_from_environment(tmp_path: Path) -> None:
+    settings = BridgeSettings.from_environment(
+        {
+            "CHATGPT_WEB_PROFILE_DIR": str(tmp_path / "profile"),
+            "CHATGPT_WEB_BRIDGE_SECRET": "  bridge-secret  ",
+        }
+    )
+    blank = BridgeSettings.from_environment(
+        {
+            "CHATGPT_WEB_PROFILE_DIR": str(tmp_path / "profile"),
+            "CHATGPT_WEB_BRIDGE_SECRET": "  ",
+        }
+    )
+
+    assert settings.secret == "bridge-secret"
+    assert "bridge-secret" not in repr(settings)
+    assert blank.secret is None

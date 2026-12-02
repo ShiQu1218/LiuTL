@@ -184,7 +184,33 @@ cd server
 登入 profile 位於 repository 外，`CHATGPT_WEB_BRIDGE_URL` 維持
 `http://127.0.0.1:8765`。控制台啟動 Bridge 後，翻譯 API 透過 loopback SSE 使用它。
 
-## 6. Android App 建置與安裝
+建議在 `server/.env` 設定共用 secret（backend 與 Bridge 都從同一個檔案讀取）：
+
+```dotenv
+CHATGPT_WEB_BRIDGE_SECRET=<python -c "import secrets; print(secrets.token_urlsafe(32))">
+```
+
+設定後 backend 會以 `X-Bridge-Secret` header 呼叫 Bridge，Bridge 用常數時間比對，
+缺少或錯誤時 `/v1/*` 回 401（`/health` 不受影響，控制台健康檢查照常）。沒有設定時
+Bridge 啟動會記錄警告並維持舊行為，既有部署不需修改。修改後按「全部重新啟動」。
+
+## 6. Host header 檢查（防 DNS rebinding）
+
+backend 與 Bridge 都只接受預期的 `Host`，其他一律回 `400 Invalid host header`，
+避免惡意網頁把自己的網域解析到 `127.0.0.1` 後冒充同源呼叫 loopback 服務。
+
+| 服務／部署 | 接受的 Host |
+| --- | --- |
+| Bridge | `127.0.0.1`、`localhost` |
+| backend，`APP_HOST` 為 loopback（直接執行） | `127.0.0.1`、`localhost`、`[::1]`、`APP_HOST`、`API_EXPOSURE_HOST` |
+| backend，Tailscale Serve 或容器（有 `API_EXPOSURE_HOST`） | `127.0.0.1`、`localhost`、`[::1]`、`API_EXPOSURE_HOST` |
+| backend，非 loopback 直接綁定且未設 `API_EXPOSURE_HOST` | 不檢查（此模式強制 32 字元以上 Bearer Token） |
+
+連接埠不影響比對。Tailscale Serve 不論轉送 `<MAGICDNS_HOST>` 或 `127.0.0.1` 都在
+清單內；容器模式 host 端 `curl http://127.0.0.1:8787/health` 也照常可用。若改用
+其他名稱（例如 LAN 名稱或 `100.x` IP）連線，請把它設成 `API_EXPOSURE_HOST`。
+
+## 7. Android App 建置與安裝
 
 需求：JDK 17、Android SDK 35，Android 8.0（API 26）以上。
 
@@ -204,7 +230,7 @@ App 預設 URL 已是 `https://luis.tail640157.ts.net/`。首次使用：
 雲端 Provider 金鑰仍由 App 一次上傳給翻譯伺服器加密保存；App 不持有
 `LM_STUDIO_API_KEY` 或 `CREDENTIAL_ENCRYPTION_KEY`。
 
-## 7. 驗證矩陣
+## 8. 驗證矩陣
 
 | 測試位置 | MagicDNS HTTPS `443` | backend `8787` | LM Studio `1234` |
 | --- | --- | --- | --- |
@@ -225,7 +251,7 @@ Get-NetTCPConnection -State Listen | Where-Object LocalPort -in 8787,1234,8765
 
 手機端確認 `/v1/models`、實際翻譯、取消、快取與錯誤恢復。
 
-## 8. 連線診斷
+## 9. 連線診斷
 
 App 顯示逾時或找不到主機時，依序檢查：
 
@@ -236,8 +262,9 @@ App 顯示逾時或找不到主機時，依序檢查：
 4. `tailscale serve status --json` 內含 `http://127.0.0.1:8787`。
 5. `curl http://127.0.0.1:8787/health` 成功後，再測 MagicDNS HTTPS URL。
 6. policy grant 允許來源使用者到翻譯主機 `tcp:443`。
+7. App 收到 `400 Invalid host header`：App URL 的主機名稱必須等於 `API_EXPOSURE_HOST`（見第 6 節）。
 
-## 9. 舊 VPN 退役
+## 10. 舊 VPN 退役
 
 完成手機行動網路端到端驗收後：
 

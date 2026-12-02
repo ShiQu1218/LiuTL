@@ -82,7 +82,7 @@ def test_chatgpt_web_translation_stream_is_proxied_and_cached(tmp_path: Path) ->
         "model": "chatgpt-web",
         "items": [{"id": "p-1", "text": "source"}],
     }
-    with TestClient(app) as client:
+    with TestClient(app, base_url="http://127.0.0.1") as client:
         catalog = client.get(
             "/v1/models?provider=chatgpt_web",
             headers=headers,
@@ -129,7 +129,7 @@ def test_chatgpt_web_bridge_stream_error_is_returned_by_translation_api(
         make_settings(tmp_path),
         chatgpt_web_transport=httpx.MockTransport(handler),
     )
-    with TestClient(app) as client:
+    with TestClient(app, base_url="http://127.0.0.1") as client:
         response = client.post(
             "/v1/translate",
             json={
@@ -296,3 +296,28 @@ def test_chatgpt_web_split_retry_is_bounded_per_original_batch(
         asyncio.run(run())
 
     assert calls == MAX_CHATGPT_WEB_CALLS_PER_BATCH
+
+
+@pytest.mark.parametrize("secret", [None, "bridge-secret"])
+def test_bridge_secret_header_is_sent_only_when_configured(
+    tmp_path: Path, secret: str | None
+) -> None:
+    seen: list[str | None] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request.headers.get("X-Bridge-Secret"))
+        return httpx.Response(200, json={"models": [{"id": "chatgpt-web"}]})
+
+    async def run() -> None:
+        provider = ChatGPTWebProvider(
+            make_settings(tmp_path, chatgpt_web_bridge_secret=secret),
+            transport=httpx.MockTransport(handler),
+        )
+        try:
+            await provider.list_models()
+        finally:
+            await provider.close()
+
+    asyncio.run(run())
+
+    assert seen == [secret]

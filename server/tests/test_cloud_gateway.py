@@ -71,7 +71,7 @@ def test_cloud_credential_requires_gateway_token_and_is_encrypted_at_rest(
     settings = make_settings(tmp_path)
     app = create_app(settings)
 
-    with TestClient(app) as client:
+    with TestClient(app, base_url="http://127.0.0.1") as client:
         missing = client.put(
             "/v1/providers/gemini/credential",
             json={"apiKey": "gemini-secret"},
@@ -124,7 +124,7 @@ def test_cloud_credentials_require_an_explicit_server_bearer_token(
 ) -> None:
     app = create_app(make_settings(tmp_path, api_bearer_token=None))
 
-    with TestClient(app) as client:
+    with TestClient(app, base_url="http://127.0.0.1") as client:
         response = client.put(
             "/v1/providers/gemini/credential",
             json={"apiKey": "gemini-secret"},
@@ -157,7 +157,7 @@ def test_cloud_model_catalog_uses_only_the_server_stored_credential(
         make_settings(tmp_path),
         cloud_transport=httpx.MockTransport(handler),
     )
-    with TestClient(app) as client:
+    with TestClient(app, base_url="http://127.0.0.1") as client:
         saved = client.put(
             "/v1/providers/openai/credential",
             json={"apiKey": "openai-secret"},
@@ -183,7 +183,7 @@ def test_grok_model_catalog_includes_builtin_text_models_without_credential(
 ) -> None:
     app = create_app(make_settings(tmp_path))
 
-    with TestClient(app) as client:
+    with TestClient(app, base_url="http://127.0.0.1") as client:
         catalog = client.get(
             "/v1/models?provider=grok",
             headers={"Authorization": "Bearer gateway-token"},
@@ -215,7 +215,7 @@ def test_openrouter_catalog_does_not_fetch_its_large_remote_model_list(
         cloud_transport=httpx.MockTransport(handler),
     )
     headers = {"Authorization": "Bearer gateway-token"}
-    with TestClient(app) as client:
+    with TestClient(app, base_url="http://127.0.0.1") as client:
         saved = client.put(
             "/v1/providers/openrouter/credential",
             json={"apiKey": "openrouter-secret"},
@@ -270,7 +270,7 @@ def test_openai_translation_is_proxied_and_cached_without_returning_its_key(
         "items": [{"id": "p-1", "text": "source"}],
     }
     headers = {"Authorization": "Bearer gateway-token"}
-    with TestClient(app) as client:
+    with TestClient(app, base_url="http://127.0.0.1") as client:
         saved = client.put(
             "/v1/providers/openai/credential",
             json={"apiKey": "openai-secret"},
@@ -342,7 +342,7 @@ def test_openrouter_translation_accepts_a_manually_entered_model_name(
         "model": "anthropic/claude-sonnet-4.6",
         "items": [{"id": "p-1", "text": "source"}],
     }
-    with TestClient(app) as client:
+    with TestClient(app, base_url="http://127.0.0.1") as client:
         saved = client.put(
             "/v1/providers/openrouter/credential",
             json={"apiKey": "openrouter-secret"},
@@ -420,7 +420,7 @@ def test_local_model_id_cannot_collide_with_a_cloud_cache_identity(
         "chapterKey": "same-chapter",
         "items": [{"id": "p-1", "text": "source"}],
     }
-    with TestClient(app) as client:
+    with TestClient(app, base_url="http://127.0.0.1") as client:
         legacy_collision = CacheIdentity(
             chapter_key="same-chapter",
             model="openai:gpt-5.6-luna",
@@ -531,7 +531,7 @@ def test_openrouter_retries_without_response_format_on_http_400(
         cloud_transport=httpx.MockTransport(handler),
     )
     headers = {"Authorization": "Bearer gateway-token"}
-    with TestClient(app) as client:
+    with TestClient(app, base_url="http://127.0.0.1") as client:
         client.put(
             "/v1/providers/openrouter/credential",
             json={"apiKey": "openrouter-secret"},
@@ -761,7 +761,7 @@ def test_cloud_refusal_is_not_cached_by_translate_endpoint(tmp_path: Path) -> No
         "model": "gpt-5.6-luna",
         "items": [{"id": "p-1", "text": "A violent scene."}],
     }
-    with TestClient(app) as client:
+    with TestClient(app, base_url="http://127.0.0.1") as client:
         client.put(
             "/v1/providers/openai/credential",
             json={"apiKey": "openai-secret"},
@@ -792,7 +792,7 @@ def test_openrouter_does_not_drop_response_format_on_unrelated_http_400(
         make_settings(tmp_path), cloud_transport=httpx.MockTransport(handler)
     )
     headers = {"Authorization": "Bearer gateway-token"}
-    with TestClient(app) as client:
+    with TestClient(app, base_url="http://127.0.0.1") as client:
         client.put(
             "/v1/providers/openrouter/credential",
             json={"apiKey": "openrouter-secret"},

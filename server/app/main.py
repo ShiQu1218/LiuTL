@@ -16,6 +16,7 @@ from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from . import __version__
@@ -322,6 +323,9 @@ def create_app(
         lifespan=lifespan,
     )
     application.add_middleware(TranslateRequestGuard, settings=runtime_settings)
+    application.add_middleware(
+        TrustedHostMiddleware, allowed_hosts=runtime_settings.trusted_hosts
+    )
 
     @application.exception_handler(APIError)
     async def handle_api_error(_: Request, error: APIError) -> JSONResponse:

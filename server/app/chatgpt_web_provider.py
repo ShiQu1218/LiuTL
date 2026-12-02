@@ -61,9 +61,13 @@ class ChatGPTWebProvider:
         transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
         self.settings = settings
+        headers = {"Accept": "application/json"}
+        secret = settings.configured_chatgpt_web_bridge_secret
+        if secret is not None:
+            headers["X-Bridge-Secret"] = secret
         self._client = httpx.AsyncClient(
             base_url=f"{settings.chatgpt_web_bridge_url}/",
-            headers={"Accept": "application/json"},
+            headers=headers,
             timeout=settings.chatgpt_web_timeout_seconds,
             transport=transport,
             trust_env=False,

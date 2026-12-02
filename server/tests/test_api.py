@@ -160,7 +160,7 @@ def test_health_and_ready(tmp_path: Path) -> None:
         make_settings(tmp_path), lm_transport=translation_transport(calls)
     )
 
-    with TestClient(app) as client:
+    with TestClient(app, base_url="http://127.0.0.1") as client:
         namespace = build_cache_namespace("qwen3.5-9b", "1")
         assert client.get("/health").json() == {
             "status": "ok",
@@ -187,7 +187,8 @@ def test_translate_preserves_order_and_persists_cache(tmp_path: Path) -> None:
     settings = make_settings(tmp_path)
 
     with TestClient(
-        create_app(settings, lm_transport=translation_transport(calls, models))
+        create_app(settings, lm_transport=translation_transport(calls, models)),
+        base_url="http://127.0.0.1",
     ) as client:
         first = client.post("/v1/translate", json=request_body())
 
@@ -204,7 +205,8 @@ def test_translate_preserves_order_and_persists_cache(tmp_path: Path) -> None:
     assert models == ["qwen3.5-9b"]
 
     with TestClient(
-        create_app(settings, lm_transport=translation_transport(calls))
+        create_app(settings, lm_transport=translation_transport(calls)),
+        base_url="http://127.0.0.1",
     ) as client:
         second = client.post("/v1/translate", json=request_body())
 
@@ -232,7 +234,8 @@ def test_translate_repairs_link_markers_dropped_by_the_model(tmp_path: Path) -> 
     }
 
     with TestClient(
-        create_app(settings, lm_transport=marker_dropping_transport(calls))
+        create_app(settings, lm_transport=marker_dropping_transport(calls)),
+        base_url="http://127.0.0.1",
     ) as client:
         first = client.post("/v1/translate", json=body)
         second = client.post("/v1/translate", json=body)
@@ -263,7 +266,7 @@ def test_ephemeral_translation_never_reads_or_writes_server_cache(tmp_path: Path
     app = create_app(make_settings(tmp_path), lm_transport=translation_transport(calls))
     ephemeral_body = {**request_body(), "cacheMode": "ephemeral"}
 
-    with TestClient(app) as client:
+    with TestClient(app, base_url="http://127.0.0.1") as client:
         first = client.post("/v1/translate", json=ephemeral_body)
         second = client.post("/v1/translate", json=ephemeral_body)
         persistent = client.post("/v1/translate", json=request_body())
@@ -291,7 +294,8 @@ def test_translate_model_override_changes_response_and_cache_namespace(
         create_app(
             make_settings(tmp_path),
             lm_transport=translation_transport(calls, models),
-        )
+        ),
+        base_url="http://127.0.0.1",
     ) as client:
         response = client.post("/v1/translate", json=body)
 
@@ -313,7 +317,8 @@ def test_translate_cache_is_isolated_by_requested_model(tmp_path: Path) -> None:
         create_app(
             make_settings(tmp_path),
             lm_transport=translation_transport(calls, models),
-        )
+        ),
+        base_url="http://127.0.0.1",
     ) as client:
         default_first = client.post("/v1/translate", json=default_body)
         alternate_first = client.post("/v1/translate", json=alternate_body)
@@ -338,7 +343,8 @@ def test_translate_rejects_invalid_model_id(tmp_path: Path, model: str) -> None:
         create_app(
             make_settings(tmp_path),
             lm_transport=translation_transport(calls),
-        )
+        ),
+        base_url="http://127.0.0.1",
     ) as client:
         response = client.post("/v1/translate", json=body)
 
@@ -369,7 +375,7 @@ def test_models_lists_advertised_models_with_namespaces_without_token(
         make_settings(tmp_path, api_bearer_token="test-secret"),
         lm_transport=httpx.MockTransport(handler),
     )
-    with TestClient(app) as client:
+    with TestClient(app, base_url="http://127.0.0.1") as client:
         response = client.get("/v1/models")
 
     assert response.status_code == 200
@@ -402,7 +408,7 @@ def test_models_always_includes_configured_default_model(tmp_path: Path) -> None
 
     settings = make_settings(tmp_path, translation_model="configured-alias")
     app = create_app(settings, lm_transport=httpx.MockTransport(handler))
-    with TestClient(app) as client:
+    with TestClient(app, base_url="http://127.0.0.1") as client:
         response = client.get("/v1/models")
 
     assert response.status_code == 200
@@ -425,7 +431,7 @@ def test_models_error_does_not_expose_upstream_detail(tmp_path: Path) -> None:
     app = create_app(
         make_settings(tmp_path), lm_transport=httpx.MockTransport(handler)
     )
-    with TestClient(app) as client:
+    with TestClient(app, base_url="http://127.0.0.1") as client:
         response = client.get("/v1/models")
 
     assert response.status_code == 503
@@ -445,7 +451,8 @@ def test_cache_key_changes_with_language_model_prompt_chapter_and_source(
     body = request_body()
 
     with TestClient(
-        create_app(make_settings(tmp_path), lm_transport=translation_transport(calls))
+        create_app(make_settings(tmp_path), lm_transport=translation_transport(calls)),
+        base_url="http://127.0.0.1",
     ) as client:
         assert client.post("/v1/translate", json=body).status_code == 200
         changed_language = {**body, "targetLanguage": "zh-Hant-HK"}
@@ -462,7 +469,8 @@ def test_cache_key_changes_with_language_model_prompt_chapter_and_source(
         create_app(
             make_settings(tmp_path, translation_model="another-model"),
             lm_transport=translation_transport(calls),
-        )
+        ),
+        base_url="http://127.0.0.1",
     ) as client:
         assert client.post("/v1/translate", json=body).status_code == 200
 
@@ -470,7 +478,8 @@ def test_cache_key_changes_with_language_model_prompt_chapter_and_source(
         create_app(
             make_settings(tmp_path, prompt_version="2"),
             lm_transport=translation_transport(calls),
-        )
+        ),
+        base_url="http://127.0.0.1",
     ) as client:
         assert client.post("/v1/translate", json=body).status_code == 200
 
@@ -484,7 +493,8 @@ def test_blank_text_is_cached_without_calling_lm_studio(tmp_path: Path) -> None:
         "items": [{"id": "space", "text": " \n"}],
     }
     with TestClient(
-        create_app(make_settings(tmp_path), lm_transport=translation_transport(calls))
+        create_app(make_settings(tmp_path), lm_transport=translation_transport(calls)),
+        base_url="http://127.0.0.1",
     ) as client:
         first = client.post("/v1/translate", json=body)
         second = client.post("/v1/translate", json=body)
@@ -519,7 +529,8 @@ def test_non_translatable_symbols_and_numbers_bypass_lm_studio(
         ],
     }
     with TestClient(
-        create_app(make_settings(tmp_path), lm_transport=translation_transport(calls))
+        create_app(make_settings(tmp_path), lm_transport=translation_transport(calls)),
+        base_url="http://127.0.0.1",
     ) as client:
         first = client.post("/v1/translate", json=body)
         second = client.post("/v1/translate", json=body)
@@ -553,7 +564,7 @@ def test_optional_bearer_token(tmp_path: Path) -> None:
         make_settings(tmp_path, api_bearer_token="test-secret"),
         lm_transport=translation_transport(calls),
     )
-    with TestClient(app) as client:
+    with TestClient(app, base_url="http://127.0.0.1") as client:
         missing = client.post("/v1/translate", json=request_body())
         wrong = client.post(
             "/v1/translate",
@@ -581,7 +592,7 @@ def test_bearer_auth_happens_before_large_or_malformed_body(tmp_path: Path) -> N
         ),
         lm_transport=translation_transport([]),
     )
-    with TestClient(app) as client:
+    with TestClient(app, base_url="http://127.0.0.1") as client:
         response = client.post(
             "/v1/translate",
             content=b"{" * 2048,
@@ -597,7 +608,7 @@ def test_request_body_limit_applies_before_json_parsing(tmp_path: Path) -> None:
         make_settings(tmp_path, max_request_bytes=1024),
         lm_transport=translation_transport([]),
     )
-    with TestClient(app) as client:
+    with TestClient(app, base_url="http://127.0.0.1") as client:
         content_length_response = client.post(
             "/v1/translate",
             content=b"x" * 1025,
@@ -636,7 +647,10 @@ def test_request_body_limit_counts_chunked_asgi_messages(tmp_path: Path) -> None
         "path": "/v1/translate",
         "raw_path": b"/v1/translate",
         "query_string": b"",
-        "headers": [(b"content-type", b"application/json")],
+        "headers": [
+            (b"host", b"127.0.0.1:8787"),
+            (b"content-type", b"application/json"),
+        ],
         "client": ("127.0.0.1", 12345),
         "server": ("testserver", 80),
         "root_path": "",
@@ -660,7 +674,7 @@ def test_configured_batch_limits_return_clear_error(tmp_path: Path) -> None:
         make_settings(tmp_path, max_batch_items=1),
         lm_transport=translation_transport(calls),
     )
-    with TestClient(app) as client:
+    with TestClient(app, base_url="http://127.0.0.1") as client:
         response = client.post("/v1/translate", json=request_body())
 
     assert response.status_code == 413
@@ -699,7 +713,7 @@ def test_configured_character_limits_return_413(
     )
     body = request_body()
     body["items"] = items
-    with TestClient(app) as client:
+    with TestClient(app, base_url="http://127.0.0.1") as client:
         response = client.post("/v1/translate", json=body)
 
     assert response.status_code == 413
@@ -717,7 +731,7 @@ def test_item_count_above_schema_legacy_cap_uses_runtime_413(tmp_path: Path) -> 
     body["items"] = [
         {"id": f"p-{index}", "text": "x"} for index in range(201)
     ]
-    with TestClient(app) as client:
+    with TestClient(app, base_url="http://127.0.0.1") as client:
         response = client.post("/v1/translate", json=body)
 
     assert response.status_code == 413
@@ -742,7 +756,7 @@ def test_malformed_lm_studio_output_returns_bad_gateway(tmp_path: Path) -> None:
     app = create_app(
         make_settings(tmp_path), lm_transport=httpx.MockTransport(handler)
     )
-    with TestClient(app) as client:
+    with TestClient(app, base_url="http://127.0.0.1") as client:
         response = client.post("/v1/translate", json=request_body())
 
     assert response.status_code == 502
@@ -779,7 +793,7 @@ def test_truncated_lm_output_is_never_cached(tmp_path: Path) -> None:
         make_settings(tmp_path), lm_transport=httpx.MockTransport(handler)
     )
     body = {**request_body(), "model": "alternate-model"}
-    with TestClient(app) as client:
+    with TestClient(app, base_url="http://127.0.0.1") as client:
         first = client.post("/v1/translate", json=body)
         second = client.post("/v1/translate", json=body)
 
@@ -798,7 +812,7 @@ def test_ready_rejects_unavailable_model(tmp_path: Path) -> None:
     app = create_app(
         make_settings(tmp_path), lm_transport=httpx.MockTransport(handler)
     )
-    with TestClient(app) as client:
+    with TestClient(app, base_url="http://127.0.0.1") as client:
         response = client.get("/ready")
 
     assert response.status_code == 503
@@ -824,7 +838,8 @@ def test_model_matching_requires_the_identifier_sent_to_inference() -> None:
 def test_cache_namespace_changes_with_model_and_prompt_version(tmp_path: Path) -> None:
     transport = translation_transport([])
     with TestClient(
-        create_app(make_settings(tmp_path), lm_transport=transport)
+        create_app(make_settings(tmp_path), lm_transport=transport),
+        base_url="http://127.0.0.1",
     ) as client:
         original = client.get("/health").json()["cacheNamespace"]
 
@@ -832,7 +847,8 @@ def test_cache_namespace_changes_with_model_and_prompt_version(tmp_path: Path) -
         create_app(
             make_settings(tmp_path, translation_model="new-model"),
             lm_transport=translation_transport([]),
-        )
+        ),
+        base_url="http://127.0.0.1",
     ) as client:
         model_changed = client.get("/health").json()["cacheNamespace"]
 
@@ -840,7 +856,8 @@ def test_cache_namespace_changes_with_model_and_prompt_version(tmp_path: Path) -
         create_app(
             make_settings(tmp_path, prompt_version="2"),
             lm_transport=translation_transport([]),
-        )
+        ),
+        base_url="http://127.0.0.1",
     ) as client:
         prompt_changed = client.get("/health").json()["cacheNamespace"]
 
@@ -874,7 +891,7 @@ def test_lm_studio_error_does_not_expose_upstream_detail(tmp_path: Path) -> None
     app = create_app(
         make_settings(tmp_path), lm_transport=httpx.MockTransport(handler)
     )
-    with TestClient(app) as client:
+    with TestClient(app, base_url="http://127.0.0.1") as client:
         response = client.post("/v1/translate", json=request_body())
 
     assert response.status_code == 502
@@ -935,7 +952,7 @@ def test_preceding_context_is_forwarded_without_affecting_cache_identity(
         ],
     }
 
-    with TestClient(app) as client:
+    with TestClient(app, base_url="http://127.0.0.1") as client:
         first = client.post("/v1/translate", json=with_context)
         second = client.post("/v1/translate", json=with_different_context)
         third = client.post("/v1/translate", json=request_body())
@@ -959,3 +976,63 @@ def test_preceding_context_is_forwarded_without_affecting_cache_identity(
     assert "never translate or include precedingContext" in system_prompts[0]
     assert all(item["cached"] for item in second.json()["translations"])
     assert all(item["cached"] for item in third.json()["translations"])
+
+
+def test_loopback_server_rejects_a_rebinding_host_header(tmp_path: Path) -> None:
+    app = create_app(make_settings(tmp_path), lm_transport=translation_transport([]))
+
+    with TestClient(app, base_url="http://127.0.0.1") as client:
+        rejected = client.get("/health", headers={"Host": "evil.example:8787"})
+        allowed = [
+            client.get("/health", headers={"Host": host}).status_code
+            for host in ("127.0.0.1:8787", "localhost:8787", "[::1]:8787")
+        ]
+
+    assert rejected.status_code == 400
+    assert allowed == [200, 200, 200]
+
+
+def test_tailscale_serve_host_is_trusted(tmp_path: Path) -> None:
+    app = create_app(
+        make_settings(
+            tmp_path,
+            api_exposure_host="node.tail0000.ts.net",
+            api_bearer_token="x" * 32,
+            tailscale_serve_enabled=True,
+        ),
+        lm_transport=translation_transport([]),
+    )
+
+    with TestClient(app, base_url="http://127.0.0.1") as client:
+        serve = client.get("/health", headers={"Host": "node.tail0000.ts.net"})
+        local = client.get("/health", headers={"Host": "127.0.0.1:8787"})
+        rejected = client.get("/health", headers={"Host": "evil.example"})
+
+    assert (serve.status_code, local.status_code) == (200, 200)
+    assert rejected.status_code == 400
+
+
+def test_container_loopback_publication_trusts_host_loopback(tmp_path: Path) -> None:
+    app = create_app(
+        make_settings(tmp_path, app_host="0.0.0.0", api_exposure_host="127.0.0.1"),
+        lm_transport=translation_transport([]),
+    )
+
+    with TestClient(app, base_url="http://127.0.0.1") as client:
+        published = client.get("/health", headers={"Host": "127.0.0.1:8787"})
+        rejected = client.get("/health", headers={"Host": "evil.example"})
+
+    assert published.status_code == 200
+    assert rejected.status_code == 400
+
+
+def test_token_protected_wildcard_bind_accepts_any_host(tmp_path: Path) -> None:
+    app = create_app(
+        make_settings(tmp_path, app_host="0.0.0.0", api_bearer_token="x" * 32),
+        lm_transport=translation_transport([]),
+    )
+
+    with TestClient(app, base_url="http://127.0.0.1") as client:
+        response = client.get("/health", headers={"Host": "100.64.0.10:8787"})
+
+    assert response.status_code == 200
