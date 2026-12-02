@@ -909,7 +909,47 @@ def _parse_single_segment_plain_text(
         return None
     if _JSON_FRAGMENT_KEY_PATTERN.search(cleaned_text) is not None:
         return None
+    if _looks_like_non_translation(cleaned_text, source_text):
+        return None
     return {segment_id: cleaned_text}
+
+
+# Plain-text output has no JSON structure to vouch for it, so a refusal or a
+# commentary would otherwise be cached as the translation of the segment.
+# Each pattern needs a first-person refusal aimed at the task itself, so ordinary
+# narration such as "他無法處理這份痛苦" is never mistaken for a refusal.
+_REFUSAL_PATTERNS = tuple(
+    re.compile(pattern, flags=re.IGNORECASE | re.DOTALL)
+    for pattern in (
+        r"\bI\s*(?:['’]m|am)?\s*(?:can(?:not|['’]t)|unable to|not able to|won['’]t|"
+        r"will not|must decline)\b.{0,60}?\b(?:translat\w*|"
+        r"(?:this|that|your|the) (?:request|content|text|passage)|"
+        r"(?:help|assist) (?:you )?with (?:that|this)|guidelines|polic(?:y|ies))\b",
+        r"\bas an AI (?:language )?model\b",
+        r"我(?:無法|无法|不能|沒辦法|没办法)(?:為你|为你|為您|为您)?.{0,8}?"
+        r"(?:翻譯|翻译|(?:這個|这个|此|該|该|您的|你的)(?:請求|请求|要求|內容|内容)|"
+        r"(?:這段|这段)(?:內容|内容|文字))",
+        r"(?:作為|作为)(?:一個|一个)?(?:AI|人工智慧|人工智能)?(?:語言模型|语言模型)",
+    )
+)
+_PLAIN_TEXT_MAX_LENGTH_RATIO = 4
+_PLAIN_TEXT_LENGTH_SLACK = 40
+
+
+def _looks_like_refusal(text: str) -> bool:
+    return any(pattern.search(text) for pattern in _REFUSAL_PATTERNS)
+
+
+def _looks_like_non_translation(translated_text: str, source_text: str) -> bool:
+    """Reject refusals and commentary that a single-segment plain-text reply may carry."""
+
+    source_length = len(source_text.strip())
+    if len(translated_text) > (
+        source_length * _PLAIN_TEXT_MAX_LENGTH_RATIO + _PLAIN_TEXT_LENGTH_SLACK
+    ):
+        return True
+    # A source that itself apologises (dialogue) may legitimately translate to one.
+    return _looks_like_refusal(translated_text) and not _looks_like_refusal(source_text)
 
 
 def _parse_labelled_translations(

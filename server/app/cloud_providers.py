@@ -93,6 +93,35 @@ CLOUD_PROVIDER_MODELS: dict[TranslationProvider, tuple[str, ...]] = {
 _SPLITTABLE_CLOUD_ERROR_CODES = frozenset(
     {"invalid_cloud_provider_response", "incomplete_cloud_provider_response"}
 )
+
+# Upper bound on billed HTTP calls for one original translate() batch, including
+# split-and-retry, partial-salvage, simplified and response_format fallbacks.
+# 8 lets the app's largest cloud batch (6 segments) isolate one bad segment.
+MAX_CLOUD_CALLS_PER_BATCH = 8
+
+# Only a 400 that names structured output should trigger a retry without it.
+_RESPONSE_FORMAT_ERROR_PATTERN = re.compile(
+    r"response_format|json_schema|json[ _-]?(?:mode|object|schema)|"
+    r"structured[ _-]?outputs?|response[ _-]?schema",
+    flags=re.IGNORECASE,
+)
+
+
+class _CloudCallBudget:
+    """Shared per-batch call counter; mutated across the retry recursion on purpose."""
+
+    def __init__(self, limit: int) -> None:
+        self.remaining = limit
+        self.response_format_unsupported = False
+
+    def consume(self) -> None:
+        if self.remaining <= 0:
+            raise CloudProviderError(
+                502,
+                "cloud_retry_budget_exhausted",
+                "The cloud provider kept returning unusable output; retry limit reached",
+            )
+        self.remaining -= 1
 _OPENAI_REASONING_MODEL_PREFIXES = re.compile(r"^o[134](?:$|[._:-])")
 _GEMINI_DEFAULT_TEMPERATURE_MODEL_PATTERN = re.compile(
     r"^(?:models/)?gemini-(?:[3-9]|\d{2,})"
@@ -108,6 +137,7 @@ class CloudProviderError(Exception):
         *,
         raw_content: str | None = None,
         upstream_status_code: int | None = None,
+        upstream_body: str | None = None,
     ) -> None:
         super().__init__(message)
         self.status_code = status_code
@@ -115,6 +145,7 @@ class CloudProviderError(Exception):
         self.message = message
         self.raw_content = raw_content
         self.upstream_status_code = upstream_status_code
+        self.upstream_body = upstream_body
 
 
 def _is_reasoning_model(model: str) -> bool:
@@ -308,6 +339,7 @@ class CloudProviderClient:
             collect_term_candidates=collect_term_candidates,
             preceding_context=context_items,
             simplified_retry=False,
+            budget=_CloudCallBudget(MAX_CLOUD_CALLS_PER_BATCH),
         )
 
     async def _translate_batch(
@@ -324,6 +356,7 @@ class CloudProviderClient:
         collect_term_candidates: bool,
         preceding_context: tuple[PrecedingContextItem, ...],
         simplified_retry: bool,
+        budget: _CloudCallBudget,
     ) -> TranslationResult:
         expected_sources = {segment.id: segment.text for segment in segment_list}
         try:
@@ -338,9 +371,10 @@ class CloudProviderClient:
                 content_type=content_type,
                 collect_term_candidates=collect_term_candidates,
                 preceding_context=preceding_context,
+                budget=budget,
             )
         except CloudProviderError as exc:
-            if exc.code not in _SPLITTABLE_CLOUD_ERROR_CODES:
+            if exc.code not in _SPLITTABLE_CLOUD_ERROR_CODES or budget.remaining <= 0:
                 raise
             if len(segment_list) > 1 and exc.raw_content:
                 partial = extract_partial_translations(
@@ -368,6 +402,7 @@ class CloudProviderClient:
                         collect_term_candidates=collect_term_candidates,
                         preceding_context=preceding_context,
                         simplified_retry=False,
+                        budget=budget,
                     )
                     merged = {**partial.translations, **rest.translations}
                     return TranslationResult(
@@ -393,6 +428,7 @@ class CloudProviderClient:
                             collect_term_candidates=collect_term_candidates,
                             preceding_context=preceding_context,
                             simplified_retry=False,
+                            budget=budget,
                         )
                     )
                 translations: dict[str, str] = {}
@@ -417,6 +453,7 @@ class CloudProviderClient:
                     collect_term_candidates=False,
                     preceding_context=preceding_context,
                     simplified_retry=True,
+                    budget=budget,
                 )
             raise
 
@@ -433,6 +470,7 @@ class CloudProviderClient:
         content_type: TranslationContentType,
         collect_term_candidates: bool,
         preceding_context: tuple[PrecedingContextItem, ...],
+        budget: _CloudCallBudget,
     ) -> TranslationResult:
         expected_sources = {segment.id: segment.text for segment in segment_list}
         system_prompt = build_translation_system_prompt(
@@ -451,6 +489,7 @@ class CloudProviderClient:
 
         if provider is TranslationProvider.GEMINI:
             encoded_model = quote(model, safe="-._:")
+            budget.consume()
             payload = await self._request_json(
                 provider,
                 "POST",
@@ -465,6 +504,7 @@ class CloudProviderClient:
             )
             content = _extract_gemini_text(payload)
         elif provider is TranslationProvider.OPENAI:
+            budget.consume()
             payload = await self._request_json(
                 provider,
                 "POST",
@@ -487,6 +527,7 @@ class CloudProviderClient:
                 prompt_input=prompt_input,
                 system_prompt=system_prompt,
                 collect_term_candidates=collect_term_candidates,
+                budget=budget,
             )
             content = _extract_chat_completions_text(payload, provider_name="xAI")
         else:
@@ -498,6 +539,7 @@ class CloudProviderClient:
                 prompt_input=prompt_input,
                 system_prompt=system_prompt,
                 collect_term_candidates=collect_term_candidates,
+                budget=budget,
             )
             content = _extract_chat_completions_text(
                 payload,
@@ -528,37 +570,36 @@ class CloudProviderClient:
         prompt_input: str,
         system_prompt: str,
         collect_term_candidates: bool,
+        budget: _CloudCallBudget,
     ) -> Any:
-        try:
-            return await self._request_json(
-                provider,
-                "POST",
-                url,
-                api_key,
-                json_body=_chat_completions_request_body(
-                    model,
-                    prompt_input,
-                    system_prompt=system_prompt,
-                    collect_term_candidates=collect_term_candidates,
-                    include_response_format=True,
-                ),
-            )
-        except CloudProviderError as exc:
-            if exc.upstream_status_code != 400:
-                raise
-            return await self._request_json(
-                provider,
-                "POST",
-                url,
-                api_key,
-                json_body=_chat_completions_request_body(
-                    model,
-                    prompt_input,
-                    system_prompt=system_prompt,
-                    collect_term_candidates=collect_term_candidates,
-                    include_response_format=False,
-                ),
-            )
+        for include_response_format in (True, False):
+            if include_response_format and budget.response_format_unsupported:
+                continue
+            budget.consume()
+            try:
+                return await self._request_json(
+                    provider,
+                    "POST",
+                    url,
+                    api_key,
+                    json_body=_chat_completions_request_body(
+                        model,
+                        prompt_input,
+                        system_prompt=system_prompt,
+                        collect_term_candidates=collect_term_candidates,
+                        include_response_format=include_response_format,
+                    ),
+                )
+            except CloudProviderError as exc:
+                if (
+                    not include_response_format
+                    or exc.upstream_status_code != 400
+                    or not _RESPONSE_FORMAT_ERROR_PATTERN.search(exc.upstream_body or "")
+                ):
+                    raise
+                # Remember for the rest of this batch so split retries skip the doomed call.
+                budget.response_format_unsupported = True
+        raise AssertionError("unreachable")
 
     async def _credential_for(
         self,
@@ -634,6 +675,7 @@ class CloudProviderClient:
                 "cloud_provider_error",
                 f"The cloud provider returned HTTP {response.status_code}",
                 upstream_status_code=response.status_code,
+                upstream_body=response.text[:4000],
             )
         try:
             return response.json()

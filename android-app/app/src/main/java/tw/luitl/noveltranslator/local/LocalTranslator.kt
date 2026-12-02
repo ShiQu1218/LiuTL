@@ -230,6 +230,9 @@ internal fun parseLocalTranslations(output: String, request: TranslationRequest)
             require(linkBoundariesPreserved(source.text, cleaned)) {
                 "Translation link boundaries do not match the source"
             }
+            require(!looksLikeNonTranslation(cleaned, source.text)) {
+                "Local model output is a refusal or commentary, not a translation"
+            }
             return listOf(TranslationResponseItem(source.id, cleaned, cached = false))
         }
         throw IllegalArgumentException("Local model output is not valid JSON")
@@ -362,6 +365,32 @@ private fun extractTextString(obj: JsonObject): String? {
     val field = obj["text"] ?: obj["translation"] ?: obj["translatedText"] ?: return null
     val primitive = field as? JsonPrimitive ?: return null
     return if (primitive.isString) primitive.content else null
+}
+
+// Plain-text output has no JSON structure to vouch for it, so a refusal or commentary
+// would otherwise be cached as the translation. Mirrors server/app/lm_studio.py.
+private val REFUSAL_PATTERNS = listOf(
+    "\\bI\\s*(?:['’]m|am)?\\s*(?:can(?:not|['’]t)|unable to|not able to|won['’]t|" +
+        "will not|must decline)\\b.{0,60}?\\b(?:translat\\w*|" +
+        "(?:this|that|your|the) (?:request|content|text|passage)|" +
+        "(?:help|assist) (?:you )?with (?:that|this)|guidelines|polic(?:y|ies))\\b",
+    "\\bas an AI (?:language )?model\\b",
+    "我(?:無法|无法|不能|沒辦法|没办法)(?:為你|为你|為您|为您)?.{0,8}?" +
+        "(?:翻譯|翻译|(?:這個|这个|此|該|该|您的|你的)(?:請求|请求|要求|內容|内容)|" +
+        "(?:這段|这段)(?:內容|内容|文字))",
+    "(?:作為|作为)(?:一個|一个)?(?:AI|人工智慧|人工智能)?(?:語言模型|语言模型)",
+).map { Regex(it, setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)) }
+private const val PLAIN_TEXT_MAX_LENGTH_RATIO = 4
+private const val PLAIN_TEXT_LENGTH_SLACK = 40
+
+private fun looksLikeRefusal(text: String): Boolean = REFUSAL_PATTERNS.any { it.containsMatchIn(text) }
+
+private fun looksLikeNonTranslation(translated: String, source: String): Boolean {
+    if (translated.length > source.trim().length * PLAIN_TEXT_MAX_LENGTH_RATIO + PLAIN_TEXT_LENGTH_SLACK) {
+        return true
+    }
+    // A source that itself apologises (dialogue) may legitimately translate to one.
+    return looksLikeRefusal(translated) && !looksLikeRefusal(source)
 }
 
 private fun looksLikeJsonPayload(text: String): Boolean =
