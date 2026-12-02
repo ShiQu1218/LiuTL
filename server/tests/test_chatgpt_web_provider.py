@@ -291,7 +291,7 @@ def test_chatgpt_web_split_retry_is_bounded_per_original_batch(
         finally:
             await provider.close()
 
-    # Unbounded, 8 segments would cost 15 split calls plus 8 simplified retries.
+    # Unbounded, halving 8 segments down to accepted singles would cost 15 calls.
     with pytest.raises(ChatGPTWebProviderError):
         asyncio.run(run())
 
