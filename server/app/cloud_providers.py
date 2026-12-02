@@ -95,6 +95,14 @@ CLOUD_PROVIDER_MODELS: dict[TranslationProvider, tuple[str, ...]] = {
 _SPLITTABLE_CLOUD_ERROR_CODES = frozenset(
     {"invalid_cloud_provider_response", "incomplete_cloud_provider_response"}
 )
+# Errors that would fail every remaining call of the batch, not just one segment.
+_BATCH_ABORTING_CLOUD_ERROR_CODES = frozenset(
+    {
+        "cloud_provider_credential_rejected",
+        "cloud_provider_rate_limited",
+        "cloud_provider_unavailable",
+    }
+)
 
 # Upper bound on billed HTTP calls for one original translate() batch, including
 # split-and-retry, partial-salvage, simplified and response_format fallbacks.
@@ -375,11 +383,7 @@ class CloudProviderClient:
                 provider, segment_list, budget=budget, **options
             )
         except CloudProviderError as exc:
-            if (
-                exc.code not in _SPLITTABLE_CLOUD_ERROR_CODES
-                and exc.code != "cloud_retry_budget_exhausted"
-                and budget.abort_error is None
-            ):
+            if exc.code in _BATCH_ABORTING_CLOUD_ERROR_CODES and budget.abort_error is None:
                 budget.abort_error = exc
             failure = SegmentFailure(exc.status_code, exc.code, exc.message)
             return TranslationResult(

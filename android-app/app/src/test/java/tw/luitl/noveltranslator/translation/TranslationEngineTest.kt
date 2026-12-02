@@ -1021,6 +1021,7 @@ class TranslationEngineTest {
     private fun answerTranslationsByRequestedIds(
         requested: MutableList<List<String>>,
         failingIds: Set<String> = emptySet(),
+        serverErrorIds: Set<String> = emptySet(),
     ) {
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
@@ -1036,6 +1037,9 @@ class TranslationEngineTest {
                     .map { it.groupValues[1] }
                     .toList()
                 requested += ids
+                if (ids.any { it in serverErrorIds }) {
+                    return MockResponse().setResponseCode(500).setBody("{}")
+                }
                 val items = ids.joinToString(",") { id ->
                     if (id in failingIds) {
                         """{"id":"$id","text":null,"cached":false,""" +
@@ -1101,6 +1105,25 @@ class TranslationEngineTest {
         assertEquals(listOf(listOf("p1")), requested)
         assertEquals(1, third.translatedCount)
         assertTrue(third.failedSegments.isEmpty())
+    }
+
+    @Test
+    fun `failed segments stay eligible when a later batch of the run throws`() = runTest {
+        val requested = mutableListOf<List<String>>()
+        val failing = mutableSetOf("p1")
+        val serverErrors = mutableSetOf("p3")
+        answerTranslationsByRequestedIds(requested, failing, serverErrors)
+        val engine = TranslationEngine(TranslationApiClient(OkHttpClient()), MemoryTranslationCache())
+        val snapshot = aheadSnapshot(7)
+
+        val error = runCatching { engine.translateAhead(snapshot) }.exceptionOrNull()
+        assertTrue(error != null)
+
+        failing.clear()
+        serverErrors.clear()
+        requested.clear()
+        engine.translateAhead(snapshot)
+        assertTrue(requested.flatten().contains("p1"))
     }
 
     @Test

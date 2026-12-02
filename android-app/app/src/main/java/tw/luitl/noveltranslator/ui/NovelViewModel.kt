@@ -1099,7 +1099,8 @@ class NovelViewModel(
         if (pageFailedSegments.isNotEmpty()) {
             pageFailedSegments = emptyList()
             translationEngine.retryFailedSegments()
-            if (state.translationEnabled && !state.isTranslating) {
+            if (state.translationEnabled) {
+                // The coordinator coalesces this with an active look-ahead chain.
                 workCoordinator.submit(WorkRequest(pageEpoch, WorkMode.TRANSLATE_VIEWPORT))
                 return
             }

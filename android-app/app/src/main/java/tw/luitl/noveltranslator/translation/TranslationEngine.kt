@@ -217,6 +217,9 @@ class TranslationEngine(
         var remainingAheadCount = selection.remainingAheadCount
         var expectedNamespace = scope?.namespace
         val failedSegments = mutableListOf<FailedSegment>()
+        // Committed only when the run returns; if a later batch throws, the caller never sees
+        // these failures, so the segments must stay eligible instead of being skipped silently.
+        val newFailedSourceKeys = mutableSetOf<String>()
         onProgress(completed, selectedCandidates.size)
         val effectiveBatchSize = when {
             isOnDevice -> minOf(batchSize, ON_DEVICE_BATCH_SIZE)
@@ -302,7 +305,7 @@ class TranslationEngine(
             response.translations.forEach { item ->
                 val error = item.error ?: return@forEach
                 val sourceHash = sourceHashesById.getValue(item.id)
-                failedSourceKeys += failedSourceKeyFor(snapshot.chapterKey, sourceHash)
+                newFailedSourceKeys += failedSourceKeyFor(snapshot.chapterKey, sourceHash)
                 failedSegments += FailedSegment(
                     paragraphIds = candidatesBySourceHash.getValue(sourceHash).map(PageParagraph::id),
                     code = error.code,
@@ -369,6 +372,7 @@ class TranslationEngine(
             onProgress(completed, selectedCandidates.size)
         }
 
+        failedSourceKeys += newFailedSourceKeys
         return TranslationRunResult(
             restoredCount = restored.size,
             translatedCount = completed,
