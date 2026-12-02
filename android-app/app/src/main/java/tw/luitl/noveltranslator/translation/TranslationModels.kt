@@ -205,6 +205,20 @@ internal fun contextAuthorFor(value: String?): String? {
     }
 }
 
+internal fun resolveContentType(contentType: String, title: String?): String {
+    val normalizedContentType = contextContentTypeFor(contentType)
+    if (normalizedContentType != "auto") return normalizedContentType
+    val normalizedTitle = contextTitleFor(title.orEmpty()).orEmpty()
+        .split(Regex("\\s+"))
+        .filter(String::isNotEmpty)
+        .joinToString(" ")
+    val baseTitle = chapterTitleSuffix
+        .replace(normalizedTitle, "")
+        .trim(' ', '-', '|', '｜', '—', '–', ':', '：')
+    val titleLooksLikeNovel = chapterTitleMarker.containsMatchIn(normalizedTitle) && baseTitle.isNotBlank()
+    return if (titleLooksLikeNovel) "novel" else "generic"
+}
+
 /**
  * Local namespace state key for persistent glossary contexts.
  *
@@ -227,16 +241,10 @@ fun glossaryContextStateKeyFor(
     val baseTitle = chapterTitleSuffix
         .replace(normalizedTitle, "")
         .trim(' ', '-', '|', '｜', '—', '–', ':', '：')
-    val normalizedContentType = contextContentTypeFor(contentType)
     val normalizedRetention = contextRetentionFor(retention)
     val normalizedScopeId = contextScopeIdFor(scopeId)
     val normalizedAuthor = contextAuthorFor(author).orEmpty().lowercase(Locale.ROOT)
-    val titleLooksLikeNovel = chapterTitleMarker.containsMatchIn(normalizedTitle) && baseTitle.isNotBlank()
-    val effectiveContentType = when {
-        normalizedContentType != "auto" -> normalizedContentType
-        titleLooksLikeNovel -> "novel"
-        else -> "generic"
-    }
+    val effectiveContentType = resolveContentType(contentType, title)
     val sessionProfileStateKey = if (effectiveContentType == "generic") {
         ""
     } else {

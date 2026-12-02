@@ -10,15 +10,24 @@ import httpx
 
 from .config import Settings
 from .credentials import ProviderCredentialStore
-from .glossary import GlossaryTerm
+from .glossary import GlossaryCandidate, GlossaryTerm
 from .lm_studio import (
     LMStudioError,
     SourceSegment,
     TranslationResult,
+    extract_partial_translations,
     parse_translation_result,
 )
-from .models import TranslationContentType, TranslationProvider
-from .prompts import build_translation_system_prompt, translation_response_schema
+from .models import (
+    PrecedingContextItem,
+    TranslationContentType,
+    TranslationProvider,
+)
+from .prompts import (
+    build_translation_system_prompt,
+    build_translation_user_payload,
+    translation_response_schema,
+)
 
 GEMINI_API_BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
 OPENAI_API_BASE_URL = "https://api.openai.com/v1"
@@ -81,12 +90,36 @@ CLOUD_PROVIDER_MODELS: dict[TranslationProvider, tuple[str, ...]] = {
 }
 
 
+_SPLITTABLE_CLOUD_ERROR_CODES = frozenset(
+    {"invalid_cloud_provider_response", "incomplete_cloud_provider_response"}
+)
+_OPENAI_REASONING_MODEL_PREFIXES = re.compile(r"^o[134](?:$|[._:-])")
+
+
 class CloudProviderError(Exception):
-    def __init__(self, status_code: int, code: str, message: str) -> None:
+    def __init__(
+        self,
+        status_code: int,
+        code: str,
+        message: str,
+        *,
+        raw_content: str | None = None,
+        upstream_status_code: int | None = None,
+    ) -> None:
         super().__init__(message)
         self.status_code = status_code
         self.code = code
         self.message = message
+        self.raw_content = raw_content
+        self.upstream_status_code = upstream_status_code
+
+
+def _is_reasoning_model(model: str) -> bool:
+    normalized = model.strip().lower()
+    if "reasoning" in normalized and "non-reasoning" not in normalized:
+        return True
+    base_name = normalized.rsplit("/", 1)[-1]
+    return _OPENAI_REASONING_MODEL_PREFIXES.match(base_name) is not None
 
 
 def cloud_default_model(provider: TranslationProvider) -> str:
@@ -241,6 +274,7 @@ class CloudProviderClient:
         glossary_terms: Iterable[GlossaryTerm] = (),
         content_type: TranslationContentType = TranslationContentType.GENERIC,
         collect_term_candidates: bool = False,
+        preceding_context: Iterable[PrecedingContextItem] = (),
     ) -> TranslationResult:
         self._require_cloud_provider(provider)
         if not accepts_cloud_model(provider, model):
@@ -251,12 +285,7 @@ class CloudProviderClient:
             )
         segment_list = list(segments)
         glossary = tuple(glossary_terms)
-        expected_sources = {segment.id: segment.text for segment in segment_list}
-        system_prompt = build_translation_system_prompt(
-            content_type,
-            glossary,
-            collect_term_candidates=collect_term_candidates,
-        )
+        context_items = tuple(preceding_context)
         api_key = await self._credential_for(provider, required=True)
         if api_key is None:
             raise CloudProviderError(
@@ -264,17 +293,157 @@ class CloudProviderClient:
                 "provider_credential_missing",
                 "No API credential has been stored for the selected cloud provider",
             )
-        prompt_input = json.dumps(
-            {
-                "sourceLanguage": source_language,
-                "targetLanguage": target_language,
-                "items": [
-                    {"id": segment.id, "text": segment.text}
-                    for segment in segment_list
-                ],
-            },
-            ensure_ascii=False,
-            separators=(",", ":"),
+        return await self._translate_batch(
+            provider,
+            segment_list,
+            api_key=api_key,
+            source_language=source_language,
+            target_language=target_language,
+            model=model,
+            glossary_terms=glossary,
+            content_type=content_type,
+            collect_term_candidates=collect_term_candidates,
+            preceding_context=context_items,
+            simplified_retry=False,
+        )
+
+    async def _translate_batch(
+        self,
+        provider: TranslationProvider,
+        segment_list: list[SourceSegment],
+        *,
+        api_key: str,
+        source_language: str,
+        target_language: str,
+        model: str,
+        glossary_terms: tuple[GlossaryTerm, ...],
+        content_type: TranslationContentType,
+        collect_term_candidates: bool,
+        preceding_context: tuple[PrecedingContextItem, ...],
+        simplified_retry: bool,
+    ) -> TranslationResult:
+        expected_sources = {segment.id: segment.text for segment in segment_list}
+        try:
+            return await self._translate_once(
+                provider,
+                segment_list,
+                api_key=api_key,
+                source_language=source_language,
+                target_language=target_language,
+                model=model,
+                glossary_terms=glossary_terms,
+                content_type=content_type,
+                collect_term_candidates=collect_term_candidates,
+                preceding_context=preceding_context,
+            )
+        except CloudProviderError as exc:
+            if exc.code not in _SPLITTABLE_CLOUD_ERROR_CODES:
+                raise
+            if len(segment_list) > 1 and exc.raw_content:
+                partial = extract_partial_translations(
+                    exc.raw_content,
+                    expected_sources,
+                    collect_term_candidates=collect_term_candidates,
+                )
+                if partial is not None and 0 < len(partial.translations) < len(
+                    segment_list
+                ):
+                    remaining = [
+                        segment
+                        for segment in segment_list
+                        if segment.id not in partial.translations
+                    ]
+                    rest = await self._translate_batch(
+                        provider,
+                        remaining,
+                        api_key=api_key,
+                        source_language=source_language,
+                        target_language=target_language,
+                        model=model,
+                        glossary_terms=glossary_terms,
+                        content_type=content_type,
+                        collect_term_candidates=collect_term_candidates,
+                        preceding_context=preceding_context,
+                        simplified_retry=False,
+                    )
+                    merged = {**partial.translations, **rest.translations}
+                    return TranslationResult(
+                        translations={
+                            segment.id: merged[segment.id] for segment in segment_list
+                        },
+                        term_candidates=partial.term_candidates + rest.term_candidates,
+                    )
+            if len(segment_list) > 1:
+                middle = (len(segment_list) + 1) // 2
+                halves: list[TranslationResult] = []
+                for half in (segment_list[:middle], segment_list[middle:]):
+                    halves.append(
+                        await self._translate_batch(
+                            provider,
+                            half,
+                            api_key=api_key,
+                            source_language=source_language,
+                            target_language=target_language,
+                            model=model,
+                            glossary_terms=glossary_terms,
+                            content_type=content_type,
+                            collect_term_candidates=collect_term_candidates,
+                            preceding_context=preceding_context,
+                            simplified_retry=False,
+                        )
+                    )
+                translations: dict[str, str] = {}
+                term_candidates: tuple[GlossaryCandidate, ...] = ()
+                for part in halves:
+                    translations.update(part.translations)
+                    term_candidates += part.term_candidates
+                return TranslationResult(
+                    translations=translations,
+                    term_candidates=term_candidates,
+                )
+            if len(segment_list) == 1 and not simplified_retry:
+                return await self._translate_batch(
+                    provider,
+                    segment_list,
+                    api_key=api_key,
+                    source_language=source_language,
+                    target_language=target_language,
+                    model=model,
+                    glossary_terms=glossary_terms,
+                    content_type=content_type,
+                    collect_term_candidates=False,
+                    preceding_context=preceding_context,
+                    simplified_retry=True,
+                )
+            raise
+
+    async def _translate_once(
+        self,
+        provider: TranslationProvider,
+        segment_list: list[SourceSegment],
+        *,
+        api_key: str,
+        source_language: str,
+        target_language: str,
+        model: str,
+        glossary_terms: tuple[GlossaryTerm, ...],
+        content_type: TranslationContentType,
+        collect_term_candidates: bool,
+        preceding_context: tuple[PrecedingContextItem, ...],
+    ) -> TranslationResult:
+        expected_sources = {segment.id: segment.text for segment in segment_list}
+        system_prompt = build_translation_system_prompt(
+            content_type,
+            glossary_terms,
+            collect_term_candidates=collect_term_candidates,
+        )
+        prompt_input = build_translation_user_payload(
+            source_language=source_language,
+            target_language=target_language,
+            items=[
+                {"id": segment.id, "text": segment.text} for segment in segment_list
+            ],
+            preceding_context=preceding_context,
         )
 
         if provider is TranslationProvider.GEMINI:
@@ -306,31 +475,25 @@ class CloudProviderClient:
             )
             content = _extract_openai_responses_text(payload)
         elif provider is TranslationProvider.GROK:
-            payload = await self._request_json(
+            payload = await self._post_chat_completions_with_schema_fallback(
                 provider,
-                "POST",
                 f"{GROK_API_BASE_URL}/chat/completions",
                 api_key,
-                json_body=_chat_completions_request_body(
-                    model,
-                    prompt_input,
-                    system_prompt=system_prompt,
-                    collect_term_candidates=collect_term_candidates,
-                ),
+                model=model,
+                prompt_input=prompt_input,
+                system_prompt=system_prompt,
+                collect_term_candidates=collect_term_candidates,
             )
             content = _extract_chat_completions_text(payload, provider_name="xAI")
         else:
-            payload = await self._request_json(
+            payload = await self._post_chat_completions_with_schema_fallback(
                 provider,
-                "POST",
                 f"{OPENROUTER_API_BASE_URL}/chat/completions",
                 api_key,
-                json_body=_chat_completions_request_body(
-                    model,
-                    prompt_input,
-                    system_prompt=system_prompt,
-                    collect_term_candidates=collect_term_candidates,
-                ),
+                model=model,
+                prompt_input=prompt_input,
+                system_prompt=system_prompt,
+                collect_term_candidates=collect_term_candidates,
             )
             content = _extract_chat_completions_text(
                 payload,
@@ -348,7 +511,50 @@ class CloudProviderClient:
                 502,
                 "invalid_cloud_provider_response",
                 "The cloud provider did not return complete translation JSON",
+                raw_content=content,
             ) from exc
+
+    async def _post_chat_completions_with_schema_fallback(
+        self,
+        provider: TranslationProvider,
+        url: str,
+        api_key: str,
+        *,
+        model: str,
+        prompt_input: str,
+        system_prompt: str,
+        collect_term_candidates: bool,
+    ) -> Any:
+        try:
+            return await self._request_json(
+                provider,
+                "POST",
+                url,
+                api_key,
+                json_body=_chat_completions_request_body(
+                    model,
+                    prompt_input,
+                    system_prompt=system_prompt,
+                    collect_term_candidates=collect_term_candidates,
+                    include_response_format=True,
+                ),
+            )
+        except CloudProviderError as exc:
+            if exc.upstream_status_code != 400:
+                raise
+            return await self._request_json(
+                provider,
+                "POST",
+                url,
+                api_key,
+                json_body=_chat_completions_request_body(
+                    model,
+                    prompt_input,
+                    system_prompt=system_prompt,
+                    collect_term_candidates=collect_term_candidates,
+                    include_response_format=False,
+                ),
+            )
 
     async def _credential_for(
         self,
@@ -423,6 +629,7 @@ class CloudProviderClient:
                 status_code,
                 "cloud_provider_error",
                 f"The cloud provider returned HTTP {response.status_code}",
+                upstream_status_code=response.status_code,
             )
         try:
             return response.json()
@@ -476,6 +683,7 @@ def _gemini_request_body(
             {"role": "user", "parts": [{"text": prompt_input}]},
         ],
         "generationConfig": {
+            "temperature": 0.1,
             "responseMimeType": "application/json",
             "responseSchema": _gemini_response_schema(
                 collect_term_candidates=collect_term_candidates,
@@ -515,15 +723,20 @@ def _chat_completions_request_body(
     *,
     system_prompt: str = CLOUD_TRANSLATION_PROMPT,
     collect_term_candidates: bool = False,
+    include_response_format: bool = True,
 ) -> dict[str, Any]:
-    return {
+    body: dict[str, Any] = {
         "model": model,
         "stream": False,
         "messages": [
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": prompt_input},
         ],
-        "response_format": {
+    }
+    if not _is_reasoning_model(model):
+        body["temperature"] = 0.1
+    if include_response_format:
+        body["response_format"] = {
             "type": "json_schema",
             "json_schema": {
                 "name": "translation_response",
@@ -532,8 +745,8 @@ def _chat_completions_request_body(
                     collect_term_candidates=collect_term_candidates,
                 ),
             },
-        },
-    }
+        }
+    return body
 
 
 def _parse_gemini_models(payload: Any) -> list[str]:
@@ -587,18 +800,19 @@ def _extract_gemini_text(payload: Any) -> str:
             "invalid_cloud_provider_response",
             "Gemini did not return assistant content",
         )
+    text = "".join(
+        part["text"]
+        for part in parts
+        if isinstance(part, dict) and isinstance(part.get("text"), str)
+    )
     finish_reason = candidate.get("finishReason")
     if finish_reason not in (None, "STOP", "FINISH_REASON_UNSPECIFIED"):
         raise CloudProviderError(
             502,
             "incomplete_cloud_provider_response",
             "Gemini did not finish the translation normally",
+            raw_content=text if text.strip() else None,
         )
-    text = "".join(
-        part["text"]
-        for part in parts
-        if isinstance(part, dict) and isinstance(part.get("text"), str)
-    )
     if not text.strip():
         raise CloudProviderError(
             502,
@@ -639,23 +853,35 @@ def _extract_openai_responses_text(payload: Any) -> str:
 
 def _extract_chat_completions_text(payload: Any, *, provider_name: str) -> str:
     try:
-        content = payload["choices"][0]["message"]["content"]
+        choice = payload["choices"][0]
+        content = choice["message"]["content"]
     except (KeyError, IndexError, TypeError) as exc:
         raise CloudProviderError(
             502,
             "invalid_cloud_provider_response",
             f"{provider_name} did not return assistant content",
         ) from exc
+    text: str | None = None
     if isinstance(content, str) and content.strip():
-        return content
-    if isinstance(content, list):
-        text = "".join(
+        text = content
+    elif isinstance(content, list):
+        combined = "".join(
             part["text"]
             for part in content
             if isinstance(part, dict) and isinstance(part.get("text"), str)
         )
-        if text.strip():
-            return text
+        if combined.strip():
+            text = combined
+    finish_reason = choice.get("finish_reason") if isinstance(choice, dict) else None
+    if finish_reason == "length":
+        raise CloudProviderError(
+            502,
+            "incomplete_cloud_provider_response",
+            f"{provider_name} stopped before completing the translation",
+            raw_content=text,
+        )
+    if text is not None:
+        return text
     raise CloudProviderError(
         502,
         "invalid_cloud_provider_response",

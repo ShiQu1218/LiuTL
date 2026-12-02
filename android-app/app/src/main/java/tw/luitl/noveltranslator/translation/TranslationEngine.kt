@@ -5,6 +5,7 @@ import tw.luitl.noveltranslator.cache.CachedTranslationEntity
 import tw.luitl.noveltranslator.cache.TranslationCache
 import tw.luitl.noveltranslator.local.LlamaLocalTranslator
 import tw.luitl.noveltranslator.local.LocalTranslator
+import tw.luitl.noveltranslator.network.PrecedingContextItem
 import tw.luitl.noveltranslator.network.TranslationApiClient
 import tw.luitl.noveltranslator.network.TranslationApiException
 import tw.luitl.noveltranslator.network.TranslationModelCatalog
@@ -13,10 +14,20 @@ import tw.luitl.noveltranslator.network.TranslationRequestContext
 import tw.luitl.noveltranslator.network.TranslationRequestItem
 import tw.luitl.noveltranslator.network.TranslationResponse
 
-private const val CLOUD_PREFETCH_COUNT = 2
-private const val CLOUD_AHEAD_WINDOW = 8
-private const val CLOUD_BATCH_SIZE = 2
+private const val CLOUD_PREFETCH_COUNT = 6
+private const val CLOUD_AHEAD_WINDOW = 12
+private const val CLOUD_FIRST_BATCH_SIZE = 3
+private const val CLOUD_BATCH_SIZE = 6
 private const val CLOUD_MAX_BATCH_CHARS = 14_000
+private const val ON_DEVICE_PREFETCH_COUNT = 2
+private const val ON_DEVICE_AHEAD_WINDOW = 8
+private const val ON_DEVICE_BATCH_SIZE = 4
+private const val ON_DEVICE_MAX_BATCH_CHARS = 2_400
+private const val MAX_PRECEDING_CONTEXT_ITEMS = 3
+private const val MAX_PRECEDING_CONTEXT_ITEM_CHARS = 600
+private const val MAX_PRECEDING_CONTEXT_TOTAL_CHARS = 1_500
+private const val MAX_SINGLE_PARAGRAPH_CHARS = 12_000
+private val LINK_MARKER_REGEX = Regex("""\[\[NT_LINK_\d+_(?:START|END)]]""")
 
 class TranslationEngine(
     private val apiClient: TranslationApiClient,
@@ -151,21 +162,24 @@ class TranslationEngine(
         }
 
         val isOnDevice = options.provider == TranslationProvider.ON_DEVICE
-        val useSmallWindows = options.provider.usesCloudProvider || isOnDevice ||
+        val isCloud = options.provider.usesCloudProvider ||
             options.provider == TranslationProvider.OPENAI_COMPATIBLE
-        val aheadLimit = if (useSmallWindows) {
-            minOf(prefetchCount, CLOUD_PREFETCH_COUNT)
-        } else {
-            prefetchCount
+        val aheadLimit = when {
+            isOnDevice -> minOf(prefetchCount, ON_DEVICE_PREFETCH_COUNT)
+            isCloud -> minOf(prefetchCount, CLOUD_PREFETCH_COUNT)
+            else -> prefetchCount
         }
-        val effectiveAheadWindow = if (useSmallWindows) {
-            maxOf(minOf(aheadWindow, CLOUD_AHEAD_WINDOW), aheadLimit)
-        } else {
-            maxOf(aheadWindow, aheadLimit)
+        val effectiveAheadWindow = when {
+            isOnDevice -> maxOf(minOf(aheadWindow, ON_DEVICE_AHEAD_WINDOW), aheadLimit)
+            isCloud -> maxOf(minOf(aheadWindow, CLOUD_AHEAD_WINDOW), aheadLimit)
+            else -> maxOf(aheadWindow, aheadLimit)
         }
         val selection = ParagraphPrioritizer.selectNearestUntranslated(
             snapshot.paragraphs,
-            isTranslated = { paragraph -> sourceHashesById.getValue(paragraph.id) in cacheByKey },
+            isTranslated = { paragraph ->
+                sourceHashesById.getValue(paragraph.id) in cacheByKey ||
+                    !isTranslatableParagraph(paragraph.text)
+            },
             aheadLimit = aheadLimit,
             aheadWindow = effectiveAheadWindow,
         )
@@ -192,21 +206,41 @@ class TranslationEngine(
         var remainingAheadCount = selection.remainingAheadCount
         var expectedNamespace = scope?.namespace
         onProgress(completed, selectedCandidates.size)
-        val effectiveBatchSize = if (isOnDevice) {
-            minOf(batchSize, 4)
-        } else if (useSmallWindows) {
-            minOf(batchSize, CLOUD_BATCH_SIZE)
-        } else {
-            batchSize
+        val effectiveBatchSize = when {
+            isOnDevice -> minOf(batchSize, ON_DEVICE_BATCH_SIZE)
+            isCloud -> minOf(batchSize, CLOUD_BATCH_SIZE)
+            else -> batchSize
         }
-        val effectiveMaxBatchChars = if (isOnDevice) {
-            minOf(maxBatchChars, 3_000)
-        } else if (useSmallWindows) {
-            minOf(maxBatchChars, CLOUD_MAX_BATCH_CHARS)
+        val effectiveFirstBatchSize = if (isCloud) {
+            minOf(effectiveBatchSize, CLOUD_FIRST_BATCH_SIZE)
         } else {
-            maxBatchChars
+            effectiveBatchSize
         }
-        for (batch in batchParagraphs(candidates, effectiveBatchSize, effectiveMaxBatchChars)) {
+        val effectiveMaxBatchChars = when {
+            isOnDevice -> minOf(maxBatchChars, ON_DEVICE_MAX_BATCH_CHARS)
+            isCloud -> minOf(maxBatchChars, CLOUD_MAX_BATCH_CHARS)
+            else -> maxBatchChars
+        }
+        val orderedParagraphs = if (
+            snapshot.paragraphs.zipWithNext().all { (a, b) -> a.index <= b.index }
+        ) {
+            snapshot.paragraphs
+        } else {
+            snapshot.paragraphs.sortedBy(PageParagraph::index)
+        }
+        val batches = batchParagraphs(
+            paragraphs = candidates,
+            maxItems = effectiveBatchSize,
+            maxChars = effectiveMaxBatchChars,
+            firstBatchMaxItems = effectiveFirstBatchSize,
+        )
+        for (batch in batches) {
+            val precedingContext = collectPrecedingContext(
+                orderedParagraphs = orderedParagraphs,
+                batch = batch,
+                sourceHashesById = sourceHashesById,
+                cacheByKey = cacheByKey,
+            )
             val payload = TranslationRequest(
                 chapterKey = snapshot.chapterKey,
                 sourceLanguage = options.sourceLanguage,
@@ -218,6 +252,7 @@ class TranslationEngine(
                 cacheMode = options.cacheMode.takeIf {
                     it == TranslationCacheMode.EPHEMERAL
                 },
+                precedingContext = precedingContext.takeIf { it.isNotEmpty() },
             )
             val response = if (isOnDevice) {
                 localTranslator.translate(payload)
@@ -231,12 +266,18 @@ class TranslationEngine(
             if (scope != null && expectedNamespace != null &&
                 response.cacheNamespace != expectedNamespace
             ) {
-                // A POST response is authoritative even when /health failed and the scope came
-                // from offline Room data. Remember it so the retry cannot mix old and new scopes.
-                confirmNamespace(scope.namespaceStateKey, response.cacheNamespace)
-                throw CacheNamespaceChangedException()
-            }
-            if (scope != null) {
+                if (restored.isNotEmpty() && completed == 0) {
+                    // A POST response is authoritative even when /health failed and the scope came
+                    // from offline Room data. Remember it so the retry cannot mix old and new scopes.
+                    confirmNamespace(scope.namespaceStateKey, response.cacheNamespace)
+                    throw CacheNamespaceChangedException()
+                }
+                // No stale cached paragraphs were rendered from the old namespace; adopt the new
+                // authoritative namespace and keep this valid freshly-translated batch.
+                expectedNamespace = response.cacheNamespace
+                cacheWarning = confirmNamespace(scope.namespaceStateKey, response.cacheNamespace)
+                    ?: cacheWarning
+            } else if (scope != null) {
                 expectedNamespace = response.cacheNamespace
                 cacheWarning = confirmNamespace(scope.namespaceStateKey, response.cacheNamespace)
                     ?: cacheWarning
@@ -339,6 +380,18 @@ class TranslationEngine(
         baseUrl: String,
         apiToken: String,
     ): Boolean = apiClient.isProviderCredentialConfigured(baseUrl, apiToken, provider)
+
+    suspend fun configuredCloudProviders(
+        baseUrl: String,
+        apiToken: String,
+    ): Set<TranslationProvider> {
+        val statusesByWireName = apiClient.fetchProviderCredentialCatalog(baseUrl, apiToken)
+            .providers
+            .associate { status -> status.provider to status.configured }
+        return TranslationProvider.entries.filterTo(linkedSetOf()) { provider ->
+            provider.usesCloudProvider && statusesByWireName[provider.wireName] == true
+        }
+    }
 
     suspend fun saveProviderCredential(
         provider: TranslationProvider,
@@ -498,10 +551,15 @@ class TranslationEngine(
     ): TranslationResponse = try {
         apiClient.translate(baseUrl, apiToken, payload)
     } catch (error: TranslationApiException) {
-        if (payload.context != null && error.apiErrorCode == "context_unsupported") {
-            apiClient.translate(baseUrl, apiToken, payload.copy(context = null))
-        } else {
-            throw error
+        when {
+            error.apiErrorCode == "context_and_preceding_context_unsupported" ->
+                apiClient.translate(baseUrl, apiToken, payload.copy(context = null, precedingContext = null))
+            !payload.precedingContext.isNullOrEmpty() &&
+                error.apiErrorCode == "preceding_context_unsupported" ->
+                translateWithContextFallback(baseUrl, apiToken, payload.copy(precedingContext = null))
+            payload.context != null && error.apiErrorCode == "context_unsupported" ->
+                translateWithContextFallback(baseUrl, apiToken, payload.copy(context = null))
+            else -> throw error
         }
     }
 
@@ -681,22 +739,88 @@ internal fun languageCacheKeyFor(sourceLanguage: String, targetLanguage: String)
         "source:${sourceLanguage.trim()}|target:${targetLanguage.trim()}"
     }
 
+internal fun collectPrecedingContext(
+    orderedParagraphs: List<PageParagraph>,
+    batch: List<PageParagraph>,
+    sourceHashesById: Map<String, String>,
+    cacheByKey: Map<String, String>,
+): List<PrecedingContextItem> {
+    if (batch.isEmpty() || orderedParagraphs.isEmpty()) return emptyList()
+    val firstBatchIndex = batch.minOf(PageParagraph::index)
+    val candidates = orderedParagraphs
+        .asSequence()
+        .filter { it.index < firstBatchIndex }
+        .toList()
+        .takeLast(MAX_PRECEDING_CONTEXT_ITEMS)
+    if (candidates.isEmpty()) return emptyList()
+
+    val collectedReversed = mutableListOf<PrecedingContextItem>()
+    var remainingChars = MAX_PRECEDING_CONTEXT_TOTAL_CHARS
+    for (paragraph in candidates.asReversed()) {
+        val source = paragraph.text.trim().take(MAX_PRECEDING_CONTEXT_ITEM_CHARS)
+        if (source.isEmpty()) continue
+        val translation = sourceHashesById[paragraph.id]
+            ?.let(cacheByKey::get)
+            ?.trim()
+            ?.take(MAX_PRECEDING_CONTEXT_ITEM_CHARS)
+            ?.takeIf(String::isNotEmpty)
+        val itemChars = source.length + (translation?.length ?: 0)
+        if (collectedReversed.isNotEmpty() && itemChars > remainingChars) {
+            break
+        }
+        val effectiveTranslation = if (itemChars > remainingChars && translation != null) {
+            val allowedTranslation = (remainingChars - source.length).coerceAtLeast(0)
+            translation.take(allowedTranslation).takeIf(String::isNotEmpty)
+        } else {
+            translation
+        }
+        val finalSource = if (source.length > remainingChars) {
+            source.take(remainingChars)
+        } else {
+            source
+        }
+        if (finalSource.isEmpty()) break
+        collectedReversed += PrecedingContextItem(
+            source = finalSource,
+            translation = effectiveTranslation,
+        )
+        remainingChars -= finalSource.length + (effectiveTranslation?.length ?: 0)
+        if (remainingChars <= 0) break
+    }
+    return collectedReversed.asReversed()
+}
+
+internal fun isTranslatableParagraph(text: String): Boolean =
+    text.replace(LINK_MARKER_REGEX, "").any(Char::isLetter)
+
 internal fun batchParagraphs(
     paragraphs: List<PageParagraph>,
     maxItems: Int,
     maxChars: Int,
+    maxSingleParagraphChars: Int = maxOf(maxChars, MAX_SINGLE_PARAGRAPH_CHARS),
+    firstBatchMaxItems: Int = maxItems,
 ): List<List<PageParagraph>> {
-    require(maxItems > 0 && maxChars > 0)
+    require(maxItems > 0 && firstBatchMaxItems > 0 && maxChars > 0)
     val batches = mutableListOf<List<PageParagraph>>()
     var current = mutableListOf<PageParagraph>()
     var currentChars = 0
 
     for (paragraph in paragraphs) {
-        require(paragraph.text.length <= maxChars) {
+        require(paragraph.text.length <= maxSingleParagraphChars) {
             "單一段落超過翻譯批次字數限制"
         }
+        if (paragraph.text.length > maxChars) {
+            if (current.isNotEmpty()) {
+                batches += current
+                current = mutableListOf()
+                currentChars = 0
+            }
+            batches += listOf(paragraph)
+            continue
+        }
+        val activeMaxItems = if (batches.isEmpty()) firstBatchMaxItems else maxItems
         if (current.isNotEmpty() &&
-            (current.size >= maxItems || currentChars + paragraph.text.length > maxChars)
+            (current.size >= activeMaxItems || currentChars + paragraph.text.length > maxChars)
         ) {
             batches += current
             current = mutableListOf()

@@ -9,25 +9,37 @@ from uuid import uuid4
 import httpx
 
 from .config import Settings
-from .glossary import GlossaryTerm
+from .glossary import GlossaryCandidate, GlossaryTerm
 from .lm_studio import (
     LMStudioError,
     SourceSegment,
     TranslationResult,
+    extract_partial_translations,
     parse_translation_result,
 )
-from .models import TranslationContentType
-from .prompts import build_translation_system_prompt
+from .models import PrecedingContextItem, TranslationContentType
+from .prompts import build_translation_system_prompt, build_translation_user_payload
 
 CHATGPT_WEB_MODEL = "chatgpt-web"
+_SPLITTABLE_CHATGPT_WEB_ERROR_CODES = frozenset(
+    {"invalid_chatgpt_web_response", "incomplete_chatgpt_web_response"}
+)
 
 
 class ChatGPTWebProviderError(Exception):
-    def __init__(self, status_code: int, code: str, message: str) -> None:
+    def __init__(
+        self,
+        status_code: int,
+        code: str,
+        message: str,
+        *,
+        raw_content: str | None = None,
+    ) -> None:
         super().__init__(message)
         self.status_code = status_code
         self.code = code
         self.message = message
+        self.raw_content = raw_content
 
 
 def accepts_chatgpt_web_model(model_id: str) -> bool:
@@ -115,6 +127,7 @@ class ChatGPTWebProvider:
         glossary_terms: Iterable[GlossaryTerm] = (),
         content_type: TranslationContentType = TranslationContentType.GENERIC,
         collect_term_candidates: bool = False,
+        preceding_context: Iterable[PrecedingContextItem] = (),
     ) -> TranslationResult:
         if not accepts_chatgpt_web_model(model):
             raise ChatGPTWebProviderError(
@@ -124,22 +137,145 @@ class ChatGPTWebProvider:
             )
 
         segment_list = list(segments)
+        glossary = tuple(glossary_terms)
+        context_items = tuple(preceding_context)
+        return await self._translate_batch(
+            segment_list,
+            source_language=source_language,
+            target_language=target_language,
+            model=model,
+            glossary_terms=glossary,
+            content_type=content_type,
+            collect_term_candidates=collect_term_candidates,
+            preceding_context=context_items,
+            simplified_retry=False,
+        )
+
+    async def _translate_batch(
+        self,
+        segment_list: list[SourceSegment],
+        *,
+        source_language: str,
+        target_language: str,
+        model: str,
+        glossary_terms: tuple[GlossaryTerm, ...],
+        content_type: TranslationContentType,
+        collect_term_candidates: bool,
+        preceding_context: tuple[PrecedingContextItem, ...],
+        simplified_retry: bool,
+    ) -> TranslationResult:
+        expected_sources = {segment.id: segment.text for segment in segment_list}
+        try:
+            return await self._translate_once(
+                segment_list,
+                source_language=source_language,
+                target_language=target_language,
+                model=model,
+                glossary_terms=glossary_terms,
+                content_type=content_type,
+                collect_term_candidates=collect_term_candidates,
+                preceding_context=preceding_context,
+            )
+        except ChatGPTWebProviderError as exc:
+            if exc.code not in _SPLITTABLE_CHATGPT_WEB_ERROR_CODES:
+                raise
+            if len(segment_list) > 1 and exc.raw_content:
+                partial = extract_partial_translations(
+                    exc.raw_content,
+                    expected_sources,
+                    collect_term_candidates=collect_term_candidates,
+                )
+                if partial is not None and 0 < len(partial.translations) < len(
+                    segment_list
+                ):
+                    remaining = [
+                        segment
+                        for segment in segment_list
+                        if segment.id not in partial.translations
+                    ]
+                    rest = await self._translate_batch(
+                        remaining,
+                        source_language=source_language,
+                        target_language=target_language,
+                        model=model,
+                        glossary_terms=glossary_terms,
+                        content_type=content_type,
+                        collect_term_candidates=collect_term_candidates,
+                        preceding_context=preceding_context,
+                        simplified_retry=False,
+                    )
+                    merged = {**partial.translations, **rest.translations}
+                    return TranslationResult(
+                        translations={
+                            segment.id: merged[segment.id] for segment in segment_list
+                        },
+                        term_candidates=partial.term_candidates + rest.term_candidates,
+                    )
+            if len(segment_list) > 1:
+                middle = (len(segment_list) + 1) // 2
+                halves: list[TranslationResult] = []
+                for half in (segment_list[:middle], segment_list[middle:]):
+                    halves.append(
+                        await self._translate_batch(
+                            half,
+                            source_language=source_language,
+                            target_language=target_language,
+                            model=model,
+                            glossary_terms=glossary_terms,
+                            content_type=content_type,
+                            collect_term_candidates=collect_term_candidates,
+                            preceding_context=preceding_context,
+                            simplified_retry=False,
+                        )
+                    )
+                translations: dict[str, str] = {}
+                term_candidates: tuple[GlossaryCandidate, ...] = ()
+                for part in halves:
+                    translations.update(part.translations)
+                    term_candidates += part.term_candidates
+                return TranslationResult(
+                    translations=translations,
+                    term_candidates=term_candidates,
+                )
+            if len(segment_list) == 1 and not simplified_retry:
+                return await self._translate_batch(
+                    segment_list,
+                    source_language=source_language,
+                    target_language=target_language,
+                    model=model,
+                    glossary_terms=glossary_terms,
+                    content_type=content_type,
+                    collect_term_candidates=False,
+                    preceding_context=preceding_context,
+                    simplified_retry=True,
+                )
+            raise
+
+    async def _translate_once(
+        self,
+        segment_list: list[SourceSegment],
+        *,
+        source_language: str,
+        target_language: str,
+        model: str,
+        glossary_terms: tuple[GlossaryTerm, ...],
+        content_type: TranslationContentType,
+        collect_term_candidates: bool,
+        preceding_context: tuple[PrecedingContextItem, ...],
+    ) -> TranslationResult:
         expected_sources = {segment.id: segment.text for segment in segment_list}
         system_prompt = build_translation_system_prompt(
             content_type,
-            tuple(glossary_terms),
+            glossary_terms,
             collect_term_candidates=collect_term_candidates,
         )
-        prompt_input = json.dumps(
-            {
-                "sourceLanguage": source_language,
-                "targetLanguage": target_language,
-                "items": [
-                    {"id": segment.id, "text": segment.text} for segment in segment_list
-                ],
-            },
-            ensure_ascii=False,
-            separators=(",", ":"),
+        prompt_input = build_translation_user_payload(
+            source_language=source_language,
+            target_language=target_language,
+            items=[
+                {"id": segment.id, "text": segment.text} for segment in segment_list
+            ],
+            preceding_context=preceding_context,
         )
         prompt = f"{system_prompt}\n\nInput JSON:\n{prompt_input}"
         request_id = str(uuid4())
@@ -165,6 +301,7 @@ class ChatGPTWebProvider:
                 502,
                 "invalid_chatgpt_web_response",
                 "ChatGPT Web did not return complete translation JSON",
+                raw_content=content,
             ) from exc
 
     async def _stream_bridge_response(
@@ -224,6 +361,7 @@ class ChatGPTWebProvider:
                 502,
                 "incomplete_chatgpt_web_response",
                 "The ChatGPT Web bridge stream ended before completion",
+                raw_content=latest_text if latest_text.strip() else None,
             )
         return latest_text
 

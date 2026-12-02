@@ -167,7 +167,8 @@ class TranslationCache:
     async def get_many(self, cache_keys: Sequence[str]) -> dict[str, str]:
         if not cache_keys:
             return {}
-        return await asyncio.to_thread(self._get_many_sync, tuple(cache_keys))
+        unique_keys = tuple(dict.fromkeys(cache_keys))
+        return await asyncio.to_thread(self._get_many_sync, unique_keys)
 
     def _get_many_sync(self, cache_keys: tuple[str, ...]) -> dict[str, str]:
         placeholders = ",".join("?" for _ in cache_keys)

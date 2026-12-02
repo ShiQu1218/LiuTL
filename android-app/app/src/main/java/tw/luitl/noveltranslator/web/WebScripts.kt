@@ -360,12 +360,19 @@ internal object WebScripts {
               const id = source.getAttribute('data-nt-paragraph-id');
               if (id && !sourcesById.has(id)) sourcesById.set(id, source);
             });
+            // Pass 1 (Read): capture computed typography for every target before mutating
+            // the DOM so Chromium does not flush style and layout on every iteration.
+            const entries = [];
             for (const item of items) {
               // IDs are allocated by extractParagraphs. A single map avoids rescanning the DOM
               // for every cached paragraph and does not depend on CSS.escape support.
               const source = sourcesById.get(item.id);
               if (!source) continue;
               const typography = captureSourceTypography(source);
+              entries.push({ item, source, typography });
+            }
+            // Pass 2 (Write): apply DOM classes, insert translation elements, styles, and text.
+            for (const { item, source, typography } of entries) {
               source.classList.add('nt-source-translated');
               let translated;
               if (source.matches(containedSourceSelector) ||

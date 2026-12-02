@@ -107,6 +107,39 @@ class TranslationApiClientTest {
         assertTrue(body.contains("\"context\":{\"contentType\":\"auto\""))
         assertTrue(body.contains("\"sourceUrl\":\"https://novel.example/book/1/chapter/2\""))
         assertTrue(body.contains("\"title\":\"作品名稱 - 第 2 章\""))
+        assertFalse(body.contains("\"precedingContext\""))
+    }
+
+    @Test
+    fun `serializes precedingContext when provided and detects 422 extra_forbidden`() = runTest {
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(422)
+                .setBody(
+                    """{"detail":[{"type":"extra_forbidden","loc":["body","precedingContext"],"msg":"Extra inputs are not permitted"}]}""",
+                ),
+        )
+
+        val error = runCatching {
+            TranslationApiClient(OkHttpClient()).translate(
+                baseUrl = server.url("/").toString(),
+                apiToken = "",
+                payload = TranslationRequest(
+                    chapterKey = "sha256:chapter",
+                    sourceLanguage = "ja",
+                    targetLanguage = "zh-Hant-TW",
+                    items = listOf(TranslationRequestItem("p1", "source text")),
+                    precedingContext = listOf(
+                        PrecedingContextItem(source = "prev source", translation = "前文譯文"),
+                    ),
+                ),
+            )
+        }.exceptionOrNull()
+
+        val body = server.takeRequest().body.readUtf8()
+        assertTrue(body.contains("\"precedingContext\":[{\"source\":\"prev source\",\"translation\":\"前文譯文\"}]"))
+        assertTrue(error is TranslationApiException)
+        assertEquals("preceding_context_unsupported", (error as TranslationApiException).apiErrorCode)
     }
 
     @Test

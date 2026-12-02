@@ -47,22 +47,38 @@ _AUTO_CONFIRMABLE_TYPES = {
     "abbreviation",
 }
 _CHAPTER_TITLE_PATTERN = re.compile(
-    r"(?:\s*[-|｜—–:：]\s*)?(?:"
-    r"chapter\s*\d+[\w.-]*|chap\.?\s*\d+[\w.-]*|"
-    r"episode\s*\d+[\w.-]*|volume\s*\d+[\w.-]*|"
-    r"第\s*[0-9０-９零〇一二三四五六七八九十百千萬]+\s*[章話回節])"
+    r"(?:\s*[-|｜—–:：]\s*|\s+)?(?:"
+    r"chapter\s*\d+[\w.-]*|chap\.?\s*\d+[\w.-]*|ch\.?\s*\d+[\w.-]*|"
+    r"episode\s*\d+[\w.-]*|ep\.?\s*\d+[\w.-]*|volume\s*\d+[\w.-]*|"
+    r"#\s*\d+[\w.-]*|"
+    r"第\s*[0-9０-９零〇一二三四五六七八九十百千萬]+\s*[章話回節]|"
+    r"(?<![0-9０-９\w])[0-9０-９]+\s*[章話回節])"
     r"(?:\s*[-|｜—–:：].*)?$",
     re.IGNORECASE,
 )
 _CHAPTER_MARKER_PATTERN = re.compile(
-    r"(?:\bchapter\b|\bchap\.?(?:\s|$)|\bepisode\b|\bvolume\b|"
-    r"第\s*[0-9０-９零〇一二三四五六七八九十百千萬]+\s*[章話回節])",
+    r"(?:\bchapter\b|\bchap\.?(?:\s|$)|\bch\.?\s*\d+|\bepisode\b|\bep\.?\s*\d+|"
+    r"\bvolume\b|(?:^|[\s\-|｜—–:：])#\s*\d+\b|"
+    r"第\s*[0-9０-９零〇一二三四五六七八九十百千萬]+\s*[章話回節]|"
+    r"(?<![0-9０-９\w])[0-9０-９]+\s*[章話回節])",
     re.IGNORECASE,
 )
 _NOVEL_CHAPTER_PATH_SEGMENT_PATTERN = re.compile(
-    r"(?:chapter|chap|episode|volume)(?:[-_.]?\d+[\w.-]*)?"
+    r"(?:chapters?|chap|episodes?|volume)(?:[-_.]?\d+[\w.-]*)?"
     r"|第\s*[0-9０-９零〇一二三四五六七八九十百千萬]+\s*[章話回節]",
     re.IGNORECASE,
+)
+_NUMERIC_CHAPTER_PATH_SEGMENT_PATTERN = re.compile(
+    r"\d+(?:\.html?)?",
+    re.IGNORECASE,
+)
+_KNOWN_NOVEL_HOSTS = frozenset(
+    {
+        "ncode.syosetu.com",
+        "novel18.syosetu.com",
+        "kakuyomu.jp",
+        "syosetu.org",
+    }
 )
 _NOVEL_IDENTIFIER_QUERY_KEYS = {
     "book",
@@ -603,7 +619,7 @@ class GlossaryStore:
         target_language: str,
         source_texts: Sequence[str],
     ) -> list[GlossaryTerm]:
-        if not resolved.persists_terms:
+        if not resolved.persists_terms or not source_texts:
             return []
         return await asyncio.to_thread(
             self._matching_terms_sync,
@@ -636,9 +652,12 @@ class GlossaryStore:
         target_language: str,
         source_texts: Sequence[str],
     ) -> list[GlossaryTerm]:
-        if not resolved.persists_terms or resolved.scope_id is None:
+        if (
+            not resolved.persists_terms
+            or resolved.scope_id is None
+            or not source_texts
+        ):
             return []
-        normalized_sources = tuple(normalize_term(text) for text in source_texts)
         rows = connection.execute(
             """
             SELECT * FROM glossary_terms
@@ -647,6 +666,15 @@ class GlossaryStore:
             """,
             (resolved.scope_id, target_language),
         ).fetchall()
+        if not rows:
+            return []
+        normalized_sources = tuple(
+            normalized
+            for text in source_texts
+            if (normalized := normalize_term(text))
+        )
+        if not normalized_sources:
+            return []
         ranked_rows: list[tuple[sqlite3.Row, int]] = []
         for row in rows:
             source = str(row["source_normalized"])
@@ -837,13 +865,14 @@ class GlossaryStore:
         translated_texts: Sequence[str],
         chapter_key: str,
     ) -> int:
-        if not resolved.persists_terms:
+        candidate_tuple = tuple(candidates)
+        if not resolved.persists_terms or not candidate_tuple:
             return resolved.glossary_version
         return await asyncio.to_thread(
             self._record_candidates_sync,
             resolved.scope_id,
             target_language,
-            tuple(candidates),
+            candidate_tuple,
             tuple(source_texts),
             tuple(translated_texts),
             _stored_chapter_key(chapter_key),
@@ -1207,6 +1236,11 @@ def _novel_work_identity(source_url: str | None) -> str | None:
             if index:
                 return "path:" + "/".join(segments[:index])
             break
+    if (
+        len(segments) >= 2
+        and _NUMERIC_CHAPTER_PATH_SEGMENT_PATTERN.fullmatch(segments[-1])
+    ):
+        return "path:" + "/".join(segments[:-1])
     if segments:
         # A site without an identifiable chapter segment still receives a
         # collision-resistant, opaque identity. Callers can supply scopeId for
@@ -1229,9 +1263,21 @@ def _base_title(title: str | None) -> str:
     return _CHAPTER_TITLE_PATTERN.sub("", normalized).strip(" -|｜—–:：")
 
 
-def _looks_like_novel(title: str | None, _source_url: str | None) -> bool:
+def _looks_like_novel(title: str | None, source_url: str | None) -> bool:
     if title is not None and _CHAPTER_MARKER_PATTERN.search(title):
         return bool(_base_title(title))
+    if source_url is not None and _base_title(title):
+        try:
+            parsed = urlsplit(source_url)
+        except ValueError:
+            return False
+        host = (parsed.hostname or "").lower()
+        if host in _KNOWN_NOVEL_HOSTS:
+            segments = [
+                segment for segment in parsed.path.split("/") if segment.strip()
+            ]
+            if len(segments) >= 2:
+                return True
     return False
 
 

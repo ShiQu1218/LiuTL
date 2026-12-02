@@ -9,6 +9,8 @@ MODEL_ID_MAX_LENGTH = 256
 API_KEY_MAX_LENGTH = 4096
 SCOPE_ID_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$"
 TERM_MAX_LENGTH = 256
+PRECEDING_CONTEXT_MAX_ITEMS = 6
+PRECEDING_CONTEXT_TEXT_MAX_LENGTH = 2000
 
 
 class TranslationProvider(str, Enum):
@@ -104,6 +106,38 @@ class TranslationContext(BaseModel):
         return value
 
 
+class PrecedingContextItem(BaseModel):
+    """One preceding paragraph pair used to preserve continuity across batches."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    source: str = Field(
+        min_length=1,
+        max_length=PRECEDING_CONTEXT_TEXT_MAX_LENGTH,
+    )
+    translation: str | None = Field(
+        default=None,
+        max_length=PRECEDING_CONTEXT_TEXT_MAX_LENGTH,
+    )
+
+    @field_validator("source")
+    @classmethod
+    def strip_source(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("source must not be blank")
+        return value
+
+    @field_validator("translation", mode="before")
+    @classmethod
+    def strip_optional_translation(cls, value: object) -> object:
+        if isinstance(value, str):
+            value = value.strip()
+            if not value:
+                return None
+        return value
+
+
 class TranslateItem(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -146,6 +180,11 @@ class TranslateRequest(BaseModel):
     cache_mode: TranslationCacheMode = Field(
         default=TranslationCacheMode.PERSISTENT,
         alias="cacheMode",
+    )
+    preceding_context: list[PrecedingContextItem] = Field(
+        default_factory=list,
+        alias="precedingContext",
+        max_length=PRECEDING_CONTEXT_MAX_ITEMS,
     )
     items: list[TranslateItem] = Field(min_length=1)
 

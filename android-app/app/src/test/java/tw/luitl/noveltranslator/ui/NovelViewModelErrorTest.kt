@@ -46,21 +46,22 @@ class NovelViewModelErrorTest {
     }
 
     @Test
-    fun `cloud providers pause between look-ahead runs`() {
+    fun `cloud providers use a short pause between look-ahead runs`() {
         listOf(
             TranslationProvider.GEMINI,
             TranslationProvider.OPENAI,
             TranslationProvider.GROK,
             TranslationProvider.OPENROUTER,
         ).forEach { provider ->
-            assertEquals(1_500L, chainPauseMillisFor(provider))
+            assertEquals(300L, chainPauseMillisFor(provider))
         }
     }
 
     @Test
-    fun `local and ChatGPT Web runs chain immediately`() {
+    fun `ChatGPT Web pauses between look-ahead runs while local providers chain immediately`() {
+        assertEquals(1_500L, chainPauseMillisFor(TranslationProvider.CHATGPT_WEB))
         assertEquals(0L, chainPauseMillisFor(TranslationProvider.LOCAL_SERVER))
-        assertEquals(0L, chainPauseMillisFor(TranslationProvider.CHATGPT_WEB))
+        assertEquals(0L, chainPauseMillisFor(TranslationProvider.ON_DEVICE))
     }
 
     @Test
