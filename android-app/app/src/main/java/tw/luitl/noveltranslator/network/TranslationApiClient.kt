@@ -287,9 +287,6 @@ class TranslationApiClient(
         }
     }
 
-    suspend fun fetchCacheNamespace(baseUrl: String): String =
-        fetchHealth(baseUrl).cacheNamespace
-
     suspend fun translate(
         baseUrl: String,
         apiToken: String,

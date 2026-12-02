@@ -2,9 +2,14 @@ package tw.luitl.noveltranslator.local
 
 import java.io.File
 import java.io.IOException
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
@@ -34,7 +39,8 @@ class ModelRepositoryTest {
     private fun repository(
         client: OkHttpClient = OkHttpClient(),
         space: Long = Long.MAX_VALUE,
-    ) = ModelRepository(temporary.root, settings, client, downloads, { space }, { unloads++ })
+        verify: (File, String) -> Boolean = ::verifyModelSha256,
+    ) = ModelRepository(temporary.root, settings, client, downloads, { space }, { unloads++ }, verify)
 
     private fun install(file: RemoteModelFile = model): InstalledModel {
         val target = File(File(temporary.root, file.repo.replace("/", "__")), file.path)
@@ -154,6 +160,44 @@ class ModelRepositoryTest {
     }
 
     @Test
+    fun `sha256 verification does not block the active model lookup`() = runBlocking {
+        val active = install(RemoteModelFile("owner/model", "active.gguf", 3, ABC_SHA256))
+        settings.updateLocalModels { it.copy(installed = listOf(active), activePath = active.path) }
+        repository().download(model)
+        install()
+        downloads.status = ModelDownloadStatus.COMPLETE
+        val started = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val repo = repository(verify = { file, expected ->
+            started.countDown()
+            release.await()
+            verifyModelSha256(file, expected)
+        })
+        val poll = async(Dispatchers.IO) { repo.queryProgress() }
+        try {
+            assertTrue(started.await(5, TimeUnit.SECONDS))
+            assertEquals(active.path, withTimeout(2_000) { repo.activeModel() }?.path)
+        } finally {
+            release.countDown()
+        }
+        assertEquals(ModelDownloadStatus.COMPLETE, poll.await().single().status)
+    }
+
+    @Test
+    fun `download cancelled during verification is not installed`() = runBlocking {
+        repository().download(model)
+        install()
+        downloads.status = ModelDownloadStatus.COMPLETE
+        val repo = repository(verify = { file, expected ->
+            runBlocking { store.updateLocalModels { it.copy(pending = emptyList()) } }
+            verifyModelSha256(file, expected)
+        })
+        repo.queryProgress()
+        assertTrue(settings.localModels.first().installed.isEmpty())
+        assertNull(settings.localModels.first().activePath)
+    }
+
+    @Test
     fun `hash mismatch deletes file and keeps a persistent error`() = runBlocking {
         repository().download(model)
         val installed = install()
@@ -216,11 +260,11 @@ class ModelRepositoryTest {
                 pending = listOf(PendingModelDownload(7, model), PendingModelDownload(8, other.model)),
             )
         }
-        val repo = ModelRepository(temporary.root, settings, OkHttpClient(), downloads, { Long.MAX_VALUE }) {
+        val repo = ModelRepository(temporary.root, settings, OkHttpClient(), downloads, { Long.MAX_VALUE }, unload = {
             assertEquals(installed.path, settings.localModels.first().activePath)
             assertTrue(File(installed.path).exists())
             unloads++
-        }
+        })
         downloads.onRemove = {
             assertNull(settings.localModels.first().activePath)
             assertTrue(File(installed.path).exists())

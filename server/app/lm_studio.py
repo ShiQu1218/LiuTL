@@ -376,14 +376,6 @@ _JSON_FRAGMENT_KEY_PATTERN = re.compile(
 _TRAILING_DIGITS_PATTERN = re.compile(r"(\d+)$")
 
 
-def parse_translation_content(
-    content: str, expected_sources: dict[str, str]
-) -> dict[str, str]:
-    """Backward-compatible helper returning only the translated segment mapping."""
-
-    return parse_translation_result(content, expected_sources).translations
-
-
 def parse_translation_result(
     content: str,
     expected_sources: dict[str, str],

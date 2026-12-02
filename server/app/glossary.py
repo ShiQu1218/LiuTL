@@ -459,17 +459,6 @@ class GlossaryStore:
         finally:
             connection.close()
 
-    async def glossary_version(self, scope_id: str) -> int:
-        return await asyncio.to_thread(self._glossary_version_sync, scope_id)
-
-    def _glossary_version_sync(self, scope_id: str) -> int:
-        connection = self._connect()
-        try:
-            row = _scope_row(connection, scope_id)
-            return int(row["glossary_version"])
-        finally:
-            connection.close()
-
     async def list_terms(
         self,
         scope_id: str,
@@ -610,38 +599,6 @@ class GlossaryStore:
             if connection.in_transaction:
                 connection.rollback()
             raise
-        finally:
-            connection.close()
-
-    async def matching_terms(
-        self,
-        resolved: ResolvedTranslationContext,
-        target_language: str,
-        source_texts: Sequence[str],
-    ) -> list[GlossaryTerm]:
-        if not resolved.persists_terms or not source_texts:
-            return []
-        return await asyncio.to_thread(
-            self._matching_terms_sync,
-            resolved,
-            target_language,
-            tuple(source_texts),
-        )
-
-    def _matching_terms_sync(
-        self,
-        resolved: ResolvedTranslationContext,
-        target_language: str,
-        source_texts: tuple[str, ...],
-    ) -> list[GlossaryTerm]:
-        connection = self._connect()
-        try:
-            return self._matching_terms_in_connection(
-                connection,
-                resolved,
-                target_language,
-                source_texts,
-            )
         finally:
             connection.close()
 
@@ -839,22 +796,6 @@ class GlossaryStore:
             raise
         finally:
             connection.close()
-
-    async def claim_candidate_analysis(
-        self,
-        resolved: ResolvedTranslationContext,
-        chapter_key: str,
-        target_language: str,
-        source_texts: Sequence[str],
-    ) -> bool:
-        """Compatibility wrapper for callers deciding whether to request analysis."""
-
-        return await self.should_collect_candidate_analysis(
-            resolved,
-            chapter_key,
-            target_language,
-            source_texts,
-        )
 
     async def record_candidates(
         self,
