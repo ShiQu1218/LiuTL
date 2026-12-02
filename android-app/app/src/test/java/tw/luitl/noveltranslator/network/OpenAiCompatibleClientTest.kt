@@ -76,8 +76,8 @@ class OpenAiCompatibleClientTest {
         assertEquals("Bearer secret-key", recorded.getHeader("Authorization"))
         val body = Json.parseToJsonElement(recorded.body.readUtf8()).jsonObject
         assertEquals("default", body.getValue("model").jsonPrimitive.content)
-        assertEquals(8192, body.getValue("max_tokens").jsonPrimitive.content.toInt())
-        assertEquals("false", body.getValue("stream").jsonPrimitive.content)
+        assertEquals(OPENAI_COMPATIBLE_MAX_TOKENS, body.getValue("max_tokens").jsonPrimitive.content.toInt())
+        assertEquals("true", body.getValue("stream").jsonPrimitive.content)
         assertEquals(
             "json_schema",
             body.getValue("response_format").jsonObject.getValue("type").jsonPrimitive.content,
@@ -85,6 +85,53 @@ class OpenAiCompatibleClientTest {
         assertEquals("騎士拔出劍。", response.translations.single().text)
         assertEquals("default", response.model)
         assertTrue(response.cacheNamespace.matches(Regex("^sha256:[0-9a-f]{64}$")))
+    }
+
+    private fun sse(vararg events: String) =
+        events.joinToString("") { "data: $it\n\n" } + "data: [DONE]\n\n"
+
+    @Test
+    fun `streamed deltas are joined as utf8 across one byte chunks and reasoning is ignored`() = runTest {
+        val answer = """{"translations":[{"id":"p1","text":"騎士拔出劍。"}]}"""
+        val deltas = answer.chunked(5).map { """{"choices":[{"delta":{"content":${JsonPrimitive(it)}}}]}""" }
+        server.enqueue(
+            MockResponse()
+                .setHeader("Content-Type", "text/event-stream")
+                .setChunkedBody(
+                    sse(
+                        """{"choices":[{"delta":{"reasoning_content":"思考{\"translations\":[]}"}}]}""",
+                        *deltas.toTypedArray(),
+                        """{"choices":[{"delta":{},"finish_reason":"stop"}]}""",
+                    ),
+                    1,
+                ),
+        )
+
+        val response = client.translate(server.url("/").toString(), "k", request("p1" to "The knight drew his sword."))
+
+        assertEquals("騎士拔出劍。", response.translations.single().text)
+        assertEquals("text/event-stream, application/json", server.takeRequest().getHeader("Accept"))
+    }
+
+    @Test
+    fun `non json bodies and stream error events become clear errors`() = runTest {
+        server.enqueue(MockResponse().setHeader("Content-Type", "text/plain").setBody("error code: 524"))
+        server.enqueue(
+            MockResponse().setHeader("Content-Type", "text/event-stream")
+                .setBody(sse("""{"error":{"message":"model crashed"}}""")),
+        )
+        server.enqueue(
+            MockResponse().setHeader("Content-Type", "text/event-stream")
+                .setBody(sse("""{"choices":[{"delta":{"content":"{"}}]}""", """{"choices":[{"delta":{},"finish_reason":"length"}]}""")),
+        )
+        val base = server.url("/").toString()
+
+        val nonJson = failureOf { client.translate(base, "k", request("p" to "x")) }
+        assertTrue(nonJson.message.orEmpty().contains("error code: 524"))
+        val streamError = failureOf { client.translate(base, "k", request("p" to "x")) }
+        assertTrue(streamError.message.orEmpty().contains("model crashed"))
+        val length = failureOf { client.translate(base, "k", request("p" to "x")) }
+        assertEquals("incomplete_model_response", length.apiErrorCode)
     }
 
     @Test

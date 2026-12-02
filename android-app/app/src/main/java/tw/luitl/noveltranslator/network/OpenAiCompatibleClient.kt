@@ -7,6 +7,8 @@ import java.net.UnknownHostException
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -26,11 +28,12 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
 import tw.luitl.noveltranslator.local.localSystemPrompt
 import tw.luitl.noveltranslator.local.localUserMessage
 
 /** Output budget for reasoning models, which spend tokens in reasoning_content first. */
-internal const val OPENAI_COMPATIBLE_MAX_TOKENS = 8192
+internal const val OPENAI_COMPATIBLE_MAX_TOKENS = 32768
 private const val OPENAI_COMPATIBLE_PROMPT_VERSION = "1"
 private const val MODEL_LIST_TIMEOUT_SECONDS = 20L
 private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
@@ -99,12 +102,9 @@ internal class OpenAiCompatibleClient(
         apiKey: String,
         payload: TranslationRequest,
     ): Map<String, String> {
-        val body = execute(root, "chat/completions", apiKey, chatCompletionRequest(payload).toString())
-        val content = extractMessageContent(
-            runCatching { json.parseToJsonElement(body) }.getOrElse {
-                throw invalidResponse("API 回傳的內容不是 JSON")
-            },
-        )
+        val content = execute(root, "chat/completions", apiKey, chatCompletionRequest(payload).toString()) {
+            readChatCompletion(it, json)
+        }
         return parseOpenAiTranslations(content, payload.items.associate { it.id to it.text })
     }
 
@@ -113,9 +113,11 @@ internal class OpenAiCompatibleClient(
         path: String,
         apiKey: String,
         postBody: String?,
+        readBody: suspend (Response) -> String = { it.body?.string().orEmpty() },
     ): String {
         val endpoint = root.newBuilder().addPathSegments(path).build()
-        val builder = Request.Builder().url(endpoint).header("Accept", "application/json")
+        val builder = Request.Builder().url(endpoint)
+            .header("Accept", if (postBody == null) "application/json" else "text/event-stream, application/json")
         apiKey.trim().takeIf(String::isNotEmpty)?.let { builder.header("Authorization", "Bearer $it") }
         if (postBody != null) builder.post(postBody.toRequestBody(JSON_MEDIA_TYPE))
         val response = try {
@@ -128,9 +130,14 @@ internal class OpenAiCompatibleClient(
             throw describeOpenAiConnectionFailure(root, error)
         }
         response.use {
-            val text = it.body?.string().orEmpty()
             if (!it.isSuccessful) throw openAiHttpError(it.code, endpoint)
-            return text
+            return try {
+                readBody(it)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: IOException) {
+                throw describeOpenAiConnectionFailure(root, error)
+            }
         }
     }
 }
@@ -154,7 +161,9 @@ internal fun chatCompletionRequest(payload: TranslationRequest): JsonObject = bu
     put("model", payload.model)
     put("temperature", 0.1)
     put("max_tokens", OPENAI_COMPATIBLE_MAX_TOKENS)
-    put("stream", false)
+    // Streaming keeps bytes flowing so proxies such as Cloudflare (100 s idle limit) do not
+    // cut off slow reasoning models.
+    put("stream", true)
     putJsonObject("response_format") {
         put("type", "json_schema")
         putJsonObject("json_schema") {
@@ -181,11 +190,73 @@ private val TRANSLATION_RESPONSE_SCHEMA: JsonElement = Json.parseToJsonElement(
         """"additionalProperties":false}}},"required":["translations"],"additionalProperties":false}""",
 )
 
+/**
+ * Reads a streamed (SSE) chat completion, or a plain JSON one from servers that ignore
+ * stream=true. Okio decodes each complete line as UTF-8, so multi-byte characters split
+ * across network chunks are never decoded piecemeal.
+ */
+internal suspend fun readChatCompletion(response: Response, json: Json): String {
+    val body = response.body ?: throw invalidResponse("API 回應沒有內容")
+    val isStream = body.contentType()?.subtype == "event-stream"
+    if (!isStream) {
+        val text = body.string()
+        val parsed = runCatching { json.parseToJsonElement(text) }.getOrElse {
+            throw invalidResponse("API 回傳非預期內容（不是 JSON 或串流）：${text.trim().take(120)}")
+        }
+        streamError(parsed)?.let { throw it }
+        return extractMessageContent(parsed)
+    }
+    val source = body.source()
+    val content = StringBuilder()
+    var finishReason: String? = null
+    while (true) {
+        currentCoroutineContext().ensureActive()
+        val line = source.readUtf8Line() ?: break
+        if (!line.startsWith("data:")) continue
+        val data = line.removePrefix("data:").trim()
+        if (data == "[DONE]") break
+        if (data.isEmpty()) continue
+        val event = runCatching { json.parseToJsonElement(data) }.getOrElse {
+            throw invalidResponse("API 串流含有非 JSON 資料：${data.take(120)}")
+        }
+        streamError(event)?.let { throw it }
+        val choice = (event as? JsonObject)?.get("choices")?.let { it as? JsonArray }
+            ?.firstOrNull() as? JsonObject ?: continue
+        // reasoning_content deltas are ignored; only answer content is kept.
+        ((choice["delta"] as? JsonObject)?.get("content") as? JsonPrimitive)?.contentOrNull
+            ?.let(content::append)
+        (choice["finish_reason"] as? JsonPrimitive)?.contentOrNull?.let { finishReason = it }
+    }
+    return checkedContent(finishReason, content.toString())
+}
+
+private fun streamError(event: JsonElement): TranslationApiException? {
+    val error = (event as? JsonObject)?.get("error") ?: return null
+    val message = ((error as? JsonObject)?.get("message") as? JsonPrimitive)?.contentOrNull
+        ?: (error as? JsonPrimitive)?.contentOrNull ?: error.toString()
+    return TranslationApiException(
+        "API 回報錯誤：${message.take(240)}",
+        httpStatusCode = 502,
+        apiErrorCode = "openai_compatible_upstream_error",
+    )
+}
+
 /** Reads choices[0].message.content; reasoning_content is deliberately ignored. */
 internal fun extractMessageContent(payload: JsonElement): String {
     val choice = runCatching { payload.jsonObject.getValue("choices").jsonArray[0].jsonObject }
         .getOrElse { throw invalidResponse("API 回應沒有助理內容") }
-    val finishReason = (choice["finish_reason"] as? JsonPrimitive)?.contentOrNull
+    val content = (choice["message"] as? JsonObject)?.get("content")
+    val text = when (content) {
+        is JsonPrimitive -> content.contentOrNull.orEmpty()
+        is JsonArray -> content.joinToString("") {
+            ((it as? JsonObject)?.get("text") as? JsonPrimitive)?.contentOrNull.orEmpty()
+        }
+        else -> ""
+    }
+    return checkedContent((choice["finish_reason"] as? JsonPrimitive)?.contentOrNull, text)
+}
+
+private fun checkedContent(finishReason: String?, text: String): String {
     if (finishReason != "stop") {
         if (finishReason == "length") {
             throw TranslationApiException(
@@ -195,14 +266,6 @@ internal fun extractMessageContent(payload: JsonElement): String {
             )
         }
         throw invalidResponse("模型未正常結束回應（finish_reason=$finishReason）")
-    }
-    val content = (choice["message"] as? JsonObject)?.get("content")
-    val text = when (content) {
-        is JsonPrimitive -> content.contentOrNull.orEmpty()
-        is JsonArray -> content.joinToString("") {
-            ((it as? JsonObject)?.get("text") as? JsonPrimitive)?.contentOrNull.orEmpty()
-        }
-        else -> ""
     }
     if (text.isBlank()) throw invalidResponse("模型回傳空白內容")
     return text
