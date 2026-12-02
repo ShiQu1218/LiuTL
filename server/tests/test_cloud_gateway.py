@@ -1085,7 +1085,7 @@ def _post_openai(
         "model": "gpt-5.6-luna",
         "items": items,
     }
-    with TestClient(app) as client:
+    with TestClient(app, base_url="http://127.0.0.1") as client:
         client.put(
             "/v1/providers/openai/credential",
             json={"apiKey": "openai-secret"},
