@@ -15,7 +15,6 @@ from app.lm_studio import (
     SourceSegment,
     TranslationResult,
     extract_partial_translations,
-    parse_translation_content,
     parse_translation_result,
 )
 
@@ -43,9 +42,9 @@ def test_parser_rejects_invalid_translation_sets(
     items: list[dict[str, str]],
 ) -> None:
     with pytest.raises(LMStudioError) as error:
-        parse_translation_content(
+        parse_translation_result(
             model_content(items), {"segment-0": "non-empty source"}
-        )
+        ).translations
 
     assert error.value.status_code == 502
     assert error.value.code == "invalid_lm_studio_response"
@@ -59,7 +58,7 @@ def test_parser_accepts_reasoning_before_exact_json() -> None:
         + "\n```"
     )
 
-    assert parse_translation_content(content, {"segment-0": "source"}) == {
+    assert parse_translation_result(content, {"segment-0": "source"}).translations == {
         "segment-0": "正確譯文"
     }
 
@@ -74,7 +73,7 @@ def test_parser_removes_small_model_translation_labels_and_trailing_notes() -> N
         ]
     )
 
-    assert parse_translation_content(content, {"segment-0": "source"}) == {
+    assert parse_translation_result(content, {"segment-0": "source"}).translations == {
         "segment-0": "真正的譯文"
     }
 
@@ -87,10 +86,10 @@ def test_parser_accepts_conservative_labelled_fallback_and_ignores_commentary() 
     備註：以上依照要求翻譯。
     """
 
-    assert parse_translation_content(
+    assert parse_translation_result(
         content,
         {"segment-0": "first", "segment-1": "second"},
-    ) == {"segment-0": "第一段譯文", "segment-1": "第二段譯文"}
+    ).translations == {"segment-0": "第一段譯文", "segment-1": "第二段譯文"}
 
 
 def test_parser_preserves_note_text_when_source_contains_a_note() -> None:
@@ -98,10 +97,10 @@ def test_parser_preserves_note_text_when_source_contains_a_note() -> None:
         [{"id": "segment-0", "text": "操作說明。\nNote: 請勿關閉電源。"}]
     )
 
-    assert parse_translation_content(
+    assert parse_translation_result(
         content,
         {"segment-0": "Instructions.\nNote: keep power on."},
-    ) == {"segment-0": "操作說明。\nNote: 請勿關閉電源。"}
+    ).translations == {"segment-0": "操作說明。\nNote: 請勿關閉電源。"}
 
 
 def test_lm_client_does_not_inherit_environment_proxy(
@@ -368,7 +367,7 @@ def test_translate_complete_batch_makes_one_request() -> None:
 def test_parser_strips_extended_and_unclosed_reasoning_tags(prefix: str) -> None:
     content = prefix + model_content([{"id": "segment-0", "text": "正確譯文"}])
 
-    assert parse_translation_content(content, {"segment-0": "source"}) == {
+    assert parse_translation_result(content, {"segment-0": "source"}).translations == {
         "segment-0": "正確譯文"
     }
 
@@ -388,23 +387,23 @@ def test_parser_repairs_trailing_commas_and_unescaped_newlines() -> None:
         "],}"
     )
 
-    assert parse_translation_content(content, {"segment-0": "line 1\nline 2"}) == {
+    assert parse_translation_result(content, {"segment-0": "line 1\nline 2"}).translations == {
         "segment-0": "第一行\n第二行\t縮排,}"
     }
 
 
 def test_parser_repairs_curly_quotes_only_when_standard_json_fails() -> None:
     curly_json = '{“translations”: [{“id”: “segment-0”, “text”: “你好世界”}]}'
-    assert parse_translation_content(curly_json, {"segment-0": "hello"}) == {
+    assert parse_translation_result(curly_json, {"segment-0": "hello"}).translations == {
         "segment-0": "你好世界"
     }
 
     valid_json_with_curly_prose = model_content(
         [{"id": "segment-0", "text": "他說：“你好”"}]
     )
-    assert parse_translation_content(
+    assert parse_translation_result(
         valid_json_with_curly_prose, {"segment-0": 'He said: "Hello"'}
-    ) == {"segment-0": "他說：“你好”"}
+    ).translations == {"segment-0": "他說：“你好”"}
 
 
 @pytest.mark.parametrize(
@@ -417,7 +416,7 @@ def test_parser_accepts_broadened_translation_field_names(field_name: str) -> No
         ensure_ascii=False,
     )
 
-    assert parse_translation_content(content, {"segment-0": "source"}) == {
+    assert parse_translation_result(content, {"segment-0": "source"}).translations == {
         "segment-0": "譯文"
     }
 
@@ -427,17 +426,17 @@ def test_parser_accepts_ordered_list_of_strings_fallback() -> None:
     wrapped = json.dumps({"translations": ["第一段", "第二段"]}, ensure_ascii=False)
     bare = json.dumps(["第一段", "第二段"], ensure_ascii=False)
 
-    assert parse_translation_content(wrapped, expected) == {
+    assert parse_translation_result(wrapped, expected).translations == {
         "segment-0": "第一段",
         "segment-1": "第二段",
     }
-    assert parse_translation_content(bare, expected) == {
+    assert parse_translation_result(bare, expected).translations == {
         "segment-0": "第一段",
         "segment-1": "第二段",
     }
 
     with pytest.raises(LMStudioError):
-        parse_translation_content(json.dumps(["只有一段"]), expected)
+        parse_translation_result(json.dumps(["只有一段"]), expected).translations
 
 
 @pytest.mark.parametrize(
@@ -453,20 +452,20 @@ def test_parser_normalises_minor_id_mismatches(
 ) -> None:
     content = json.dumps({"translations": returned_items}, ensure_ascii=False)
 
-    assert parse_translation_content(
+    assert parse_translation_result(
         content, {"segment-0": "first", "segment-1": "second"}
-    ) == {"segment-0": "一", "segment-1": "二"}
+    ).translations == {"segment-0": "一", "segment-1": "二"}
 
 
 def test_parser_single_segment_plain_text_fallback_and_fragment_rejection() -> None:
     plain = "```text\nTranslation: 這是單段譯文。\n\n譯者註：補充說明\n```"
-    assert parse_translation_content(plain, {"segment-0": "Single paragraph."}) == {
+    assert parse_translation_result(plain, {"segment-0": "Single paragraph."}).translations == {
         "segment-0": "這是單段譯文。"
     }
 
     broken_json = '{"translations":[{"id":"segment-0","text":"截斷的譯文'
     with pytest.raises(LMStudioError):
-        parse_translation_content(broken_json, {"segment-0": "Single paragraph."})
+        parse_translation_result(broken_json, {"segment-0": "Single paragraph."}).translations
 
 
 @pytest.mark.parametrize(
@@ -484,23 +483,23 @@ def test_parser_single_segment_plain_text_fallback_and_fragment_rejection() -> N
 )
 def test_parser_single_segment_plain_text_rejects_refusals(refusal: str) -> None:
     with pytest.raises(LMStudioError):
-        parse_translation_content(refusal, {"segment-0": "She drew the knife."})
+        parse_translation_result(refusal, {"segment-0": "She drew the knife."}).translations
 
 
 def test_parser_single_segment_plain_text_rejects_commentary_far_longer_than_source() -> None:
     commentary = "這句話的意思是說話者在表達驚訝，" * 6
     with pytest.raises(LMStudioError):
-        parse_translation_content(commentary, {"segment-0": "Oh!"})
+        parse_translation_result(commentary, {"segment-0": "Oh!"}).translations
 
 
 def test_parser_single_segment_plain_text_keeps_dialogue_that_mirrors_source_apology() -> None:
     source = "\"I'm sorry, I can't help it,\" she said."
-    assert parse_translation_content(
+    assert parse_translation_result(
         "「抱歉，我無法控制自己。」她說。", {"segment-0": source}
-    ) == {"segment-0": "「抱歉，我無法控制自己。」她說。"}
-    assert parse_translation_content(
+    ).translations == {"segment-0": "「抱歉，我無法控制自己。」她說。"}
+    assert parse_translation_result(
         "「對不起。」", {"segment-0": "「ごめんなさい。」"}
-    ) == {"segment-0": "「對不起。」"}
+    ).translations == {"segment-0": "「對不起。」"}
 
 
 @pytest.mark.parametrize(
@@ -517,17 +516,17 @@ def test_parser_single_segment_plain_text_keeps_dialogue_that_mirrors_source_apo
 def test_parser_single_segment_plain_text_keeps_ordinary_negative_prose(
     source: str, translation: str
 ) -> None:
-    assert parse_translation_content(translation, {"segment-0": source}) == {
+    assert parse_translation_result(translation, {"segment-0": source}).translations == {
         "segment-0": translation
     }
 
 
 def test_parser_refusal_exemption_needs_a_refusal_in_the_source() -> None:
     with pytest.raises(LMStudioError):
-        parse_translation_content(
+        parse_translation_result(
             "I'm sorry, but I can't translate this.",
             {"segment-0": "I can't help but laugh."},
-        )
+        ).translations
 
 
 def test_extract_partial_translations_salvages_subset_and_truncated_stream() -> None:

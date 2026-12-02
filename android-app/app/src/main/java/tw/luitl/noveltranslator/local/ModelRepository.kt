@@ -55,6 +55,7 @@ class ModelRepository internal constructor(
     private val downloads: ModelDownloads,
     private val availableBytes: () -> Long = { StatFs(directory.absolutePath).availableBytes },
     private val unload: suspend () -> Unit = { LlamaSession.instance.unload() },
+    private val verifySha256: (File, String) -> Boolean = ::verifyModelSha256,
 ) {
     constructor(context: Context, settings: SettingsRepository, httpClient: OkHttpClient) : this(
         requireNotNull(context.getExternalFilesDir("models")) { "無法使用模型儲存空間" },
@@ -99,35 +100,57 @@ class ModelRepository internal constructor(
     }
 
     suspend fun queryProgress(): List<ModelDownloadProgress> = withContext(Dispatchers.IO) {
-        mutex.withLock {
-            settings.localModels.first().pending.map { pending ->
-                if (pending.error != null) return@map failedProgress(pending, pending.error)
-                val progress = downloads.query(pending)
-                    ?: failedProgress(pending, "下載紀錄已移除")
-                when (progress.status) {
-                    ModelDownloadStatus.COMPLETE -> {
-                        try {
-                            val target = modelFile(pending.model)
-                            require(verifyModelSha256(target, pending.model.sha256)) { "模型 SHA-256 驗證失敗" }
-                            val installed = InstalledModel(pending.model, target.absolutePath)
-                            settings.updateLocalModels { state ->
-                                state.copy(
-                                    pending = state.pending.filterNot { it.downloadId == pending.downloadId },
-                                    installed = state.installed.filterNot { it.path == installed.path } + installed,
-                                    activePath = state.activePath ?: installed.path,
-                                )
-                            }
-                            progress
-                        } catch (error: CancellationException) {
-                            throw error
-                        } catch (error: Exception) {
-                            failDownload(pending, error.message ?: "模型驗證失敗")
-                        }
-                    }
-                    ModelDownloadStatus.FAILED -> failDownload(pending, progress.error ?: "模型下載失敗")
-                    else -> progress
-                }
+        val snapshot = mutex.withLock { settings.localModels.first().pending }
+        snapshot.mapNotNull { pollDownload(it) }
+    }
+
+    /** Returns null when the download was cancelled or deleted while it was being polled. */
+    private suspend fun pollDownload(snapshot: PendingModelDownload): ModelDownloadProgress? {
+        // Re-read under the lock: an overlapping poll may have failed this download since the snapshot.
+        val (pending, progress) = mutex.withLock {
+            val pending = currentPending(snapshot) ?: return null
+            if (pending.error != null) return failedProgress(pending, pending.error)
+            val progress = downloads.query(pending) ?: failedProgress(pending, "下載紀錄已移除")
+            when (progress.status) {
+                ModelDownloadStatus.COMPLETE -> pending to progress
+                ModelDownloadStatus.FAILED -> return failDownload(pending, progress.error ?: "模型下載失敗")
+                else -> return progress
             }
+        }
+        // Hash outside the lock: a multi-GB GGUF takes tens of seconds and activeModel() shares this lock.
+        val verificationError = try {
+            if (verifySha256(modelFile(pending.model), pending.model.sha256)) null else "模型 SHA-256 驗證失敗"
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            error.message ?: "模型驗證失敗"
+        }
+        return mutex.withLock {
+            val current = currentPending(pending) ?: return null
+            if (current.error != null) return failedProgress(current, current.error)
+            if (verificationError != null) return failDownload(pending, verificationError)
+            try {
+                installVerified(pending)
+                progress
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                failDownload(pending, error.message ?: "模型驗證失敗")
+            }
+        }
+    }
+
+    private suspend fun currentPending(pending: PendingModelDownload): PendingModelDownload? =
+        settings.localModels.first().pending.firstOrNull { it.downloadId == pending.downloadId }
+
+    private suspend fun installVerified(pending: PendingModelDownload) {
+        val installed = InstalledModel(pending.model, modelFile(pending.model).absolutePath)
+        settings.updateLocalModels { state ->
+            state.copy(
+                pending = state.pending.filterNot { it.downloadId == pending.downloadId },
+                installed = state.installed.filterNot { it.path == installed.path } + installed,
+                activePath = state.activePath ?: installed.path,
+            )
         }
     }
 
