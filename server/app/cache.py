@@ -17,9 +17,13 @@ def build_cache_namespace(
     prompt_version: str,
     *,
     translation_context_key: str = "",
-    glossary_version: int = 0,
 ) -> str:
-    """Return an opaque client-cache namespace without exposing prompt details."""
+    """Return an opaque client-cache namespace without exposing prompt details.
+
+    Glossary changes are deliberately excluded: the app keeps one namespace per
+    chapter scope, so a glossary-dependent value would discard every cached
+    paragraph whenever any term in the work changes.
+    """
 
     identity: dict[str, object] = {
         "namespaceVersion": CACHE_NAMESPACE_VERSION,
@@ -29,7 +33,6 @@ def build_cache_namespace(
     }
     if translation_context_key:
         identity["translationContext"] = translation_context_key
-        identity["glossaryVersion"] = glossary_version
     canonical = json.dumps(
         identity,
         ensure_ascii=False,
@@ -49,7 +52,9 @@ class CacheIdentity:
     target_language: str
     source_text: str
     translation_context_key: str = ""
-    glossary_version: int = 0
+    # Hash of the glossary terms that occur in this segment, so an unrelated
+    # term change does not invalidate it. Empty when no term matched.
+    glossary_fingerprint: str = ""
     _key: str = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
@@ -68,7 +73,8 @@ class CacheIdentity:
         }
         if self.translation_context_key:
             identity["translationContext"] = self.translation_context_key
-            identity["glossaryVersion"] = self.glossary_version
+        if self.glossary_fingerprint:
+            identity["glossaryFingerprint"] = self.glossary_fingerprint
         canonical = json.dumps(
             identity,
             ensure_ascii=False,
@@ -95,8 +101,9 @@ class CacheWrite:
 class TranslationCache:
     """Small persistent SQLite cache with one connection per operation."""
 
-    def __init__(self, path: Path) -> None:
+    def __init__(self, path: Path, *, retention_days: int = 180) -> None:
         self.path = path.expanduser()
+        self.retention_days = retention_days
 
     def _connect(self) -> sqlite3.Connection:
         connection = sqlite3.connect(str(self.path), timeout=30)
@@ -149,6 +156,12 @@ class TranslationCache:
                 CREATE INDEX IF NOT EXISTS idx_translations_chapter
                 ON translations(chapter_key, model, source_language, target_language)
                 """
+            )
+            # Rows are only upserted, so without this the table grows forever.
+            connection.execute(
+                "DELETE FROM translations "
+                "WHERE updated_at < strftime('%Y-%m-%dT%H:%M:%fZ', 'now', ?)",
+                (f"-{self.retention_days} days",),
             )
             connection.commit()
         finally:

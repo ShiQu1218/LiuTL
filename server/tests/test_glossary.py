@@ -205,7 +205,6 @@ def test_confirmed_glossary_is_injected_and_invalidates_scope_cache(
         "qwen3.5-9b",
         "1",
         translation_context_key=f"scope:{scope_id}",
-        glossary_version=1,
     )
     assert first.json()["translations"][0]["cached"] is False
     assert second.json()["translations"][0]["cached"] is True
@@ -213,6 +212,57 @@ def test_confirmed_glossary_is_injected_and_invalidates_scope_cache(
     assert revised.json()["glossaryVersion"] == 2
     assert third.json()["translations"][0]["cached"] is False
     assert "\"source\":\"Aria\",\"target\":\"阿莉亞\"" in requests[1]["messages"][0]["content"]
+    assert len(requests) == 2
+
+
+def test_unrelated_glossary_change_keeps_existing_chapter_cache(
+    tmp_path: Path,
+) -> None:
+    requests: list[dict[str, Any]] = []
+    app = create_app(make_settings(tmp_path), lm_transport=translation_transport(requests))
+    context = novel_context("Skyline — Chapter 1", 1)
+
+    with TestClient(app) as client:
+        scope_id = client.post(
+            "/v1/contexts/resolve",
+            json={"context": context},
+        ).json()["scopeId"]
+        client.put(
+            f"/v1/contexts/{scope_id}/glossary/terms",
+            json={
+                "sourceTerm": "Aria",
+                "targetTerm": "艾莉亞",
+                "targetLanguage": "zh-Hant-TW",
+                "termType": "person",
+                "status": "locked",
+            },
+        )
+        payload = translation_payload(chapter_key="chapter-one", context=context)
+        plain_payload = translation_payload(
+            chapter_key="chapter-one",
+            context=context,
+            text="The rain kept falling.",
+        )
+        first = client.post("/v1/translate", json=payload)
+        plain_first = client.post("/v1/translate", json=plain_payload)
+        unrelated = client.put(
+            f"/v1/contexts/{scope_id}/glossary/terms",
+            json={
+                "sourceTerm": "Borin",
+                "targetTerm": "博林",
+                "targetLanguage": "zh-Hant-TW",
+                "termType": "person",
+                "status": "confirmed",
+            },
+        )
+        second = client.post("/v1/translate", json=payload)
+        plain_second = client.post("/v1/translate", json=plain_payload)
+
+    assert unrelated.json()["glossaryVersion"] == 2
+    assert second.json()["translations"][0]["cached"] is True
+    assert plain_second.json()["translations"][0]["cached"] is True
+    assert second.json()["cacheNamespace"] == first.json()["cacheNamespace"]
+    assert plain_second.json()["cacheNamespace"] == plain_first.json()["cacheNamespace"]
     assert len(requests) == 2
 
 
