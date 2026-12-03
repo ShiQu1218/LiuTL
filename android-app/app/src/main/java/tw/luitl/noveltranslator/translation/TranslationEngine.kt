@@ -9,7 +9,6 @@ import tw.luitl.noveltranslator.local.linkBoundariesPreserved
 import tw.luitl.noveltranslator.network.PrecedingContextItem
 import tw.luitl.noveltranslator.network.TranslationApiClient
 import tw.luitl.noveltranslator.network.TranslationApiException
-import tw.luitl.noveltranslator.network.TranslationItemError
 import tw.luitl.noveltranslator.network.TranslationModelCatalog
 import tw.luitl.noveltranslator.network.TranslationRequest
 import tw.luitl.noveltranslator.network.TranslationRequestContext
@@ -190,7 +189,7 @@ class TranslationEngine(
             isTranslated = { paragraph ->
                 val sourceHash = sourceHashesById.getValue(paragraph.id)
                 sourceHash in cacheByKey ||
-                    failedSourceKeyFor(snapshot.chapterKey, sourceHash) in failedSourceKeys ||
+                    failedSourceKeyFor(snapshot.chapterKey, options, sourceHash) in failedSourceKeys ||
                     !isTranslatableParagraph(paragraph.text)
             },
             aheadLimit = aheadLimit,
@@ -305,11 +304,9 @@ class TranslationEngine(
                 throw TranslationApiException("翻譯伺服器回傳的段落 ID 與目前批次不一致")
             }
             response.translations.forEach { item ->
-                val error = item.error
-                    ?: brokenLinkErrorFor(sourcesById.getValue(item.id).text, item.text)
-                    ?: return@forEach
+                val error = item.error ?: return@forEach
                 val sourceHash = sourceHashesById.getValue(item.id)
-                newFailedSourceKeys += failedSourceKeyFor(snapshot.chapterKey, sourceHash)
+                newFailedSourceKeys += failedSourceKeyFor(snapshot.chapterKey, options, sourceHash)
                 failedSegments += FailedSegment(
                     paragraphIds = candidatesBySourceHash.getValue(sourceHash).map(PageParagraph::id),
                     code = error.code,
@@ -317,16 +314,17 @@ class TranslationEngine(
                 )
             }
             val succeeded = response.translations.mapNotNull { item ->
-                item.text
-                    ?.takeIf {
-                        item.error == null &&
-                            linkBoundariesPreserved(sourcesById.getValue(item.id).text, it)
-                    }
-                    ?.let { TranslatedItem(item.id, it) }
+                item.text?.takeIf { item.error == null }?.let { TranslatedItem(item.id, it) }
+            }
+            // A translation that lost link markers was already paid for: show it (the renderer
+            // drops stray markers) and keep it for this session, but never persist it, so a
+            // later session gets a chance at a translation that keeps the links.
+            val (persistable, linkBroken) = succeeded.partition {
+                linkBoundariesPreserved(sourcesById.getValue(it.id).text, it.text)
             }
             val cacheEntries = scope?.let { cacheScope ->
                 val updatedAtEpochMillis = clock()
-                succeeded.map { translated ->
+                persistable.map { translated ->
                     val source = sourcesById.getValue(translated.id)
                     CachedTranslationEntity(
                         serverBaseKey = cacheScope.serverBaseKey,
@@ -355,12 +353,14 @@ class TranslationEngine(
                 val recentCache = recentPersistentCacheFor(
                     recentPersistentCacheKey(snapshot, scope),
                 )
-                cacheEntries.forEach { entry ->
-                    cacheByKey[entry.sourceHash] = entry.translatedText
+                val sessionEntries = cacheEntries.map { it.sourceHash to it.translatedText } +
+                    linkBroken.map { sourceHashesById.getValue(it.id) to it.text }
+                sessionEntries.forEach { (sourceHash, translatedText) ->
+                    cacheByKey[sourceHash] = translatedText
                     putRecentTranslation(
                         recentCache,
-                        entry.sourceHash,
-                        RecentTranslation(response.cacheNamespace, entry.translatedText),
+                        sourceHash,
+                        RecentTranslation(response.cacheNamespace, translatedText),
                     )
                 }
             } else {
@@ -750,18 +750,13 @@ private class CacheNamespaceChangedException : Exception()
 
 private data class TranslatedItem(val id: String, val text: String)
 
-internal const val LINK_BOUNDARIES_BROKEN_CODE = "link_boundaries_broken"
-
-/** Mirrors the server's check so a translation that lost link markers is never cached. */
-private fun brokenLinkErrorFor(sourceText: String, translatedText: String?): TranslationItemError? =
-    if (translatedText != null && !linkBoundariesPreserved(sourceText, translatedText)) {
-        TranslationItemError(LINK_BOUNDARIES_BROKEN_CODE, "譯文遺失或打亂了原文的連結標記")
-    } else {
-        null
-    }
-
-private fun failedSourceKeyFor(chapterKey: String, sourceHash: String): String =
-    "$chapterKey\u0000$sourceHash"
+/** Keyed by provider and model too, so switching either sends failed segments again. */
+private fun failedSourceKeyFor(
+    chapterKey: String,
+    options: TranslationOptions,
+    sourceHash: String,
+): String = listOf(chapterKey, options.provider.wireName, options.model, sourceHash)
+    .joinToString("\u0000")
 
 internal fun serverBaseKeyFor(baseUrl: String): String =
     "server:${sha256(baseUrl.trim().trimEnd('/') + '/')}"

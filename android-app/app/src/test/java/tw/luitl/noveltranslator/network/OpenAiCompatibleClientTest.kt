@@ -149,7 +149,7 @@ class OpenAiCompatibleClientTest {
     }
 
     @Test
-    fun `split retry stops at the per batch call budget`() = runTest {
+    fun `split retry stops at the per batch call budget and keeps translated segments`() = runTest {
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
                 val ids = Regex("seg[0-9]").findAll(request.body.readUtf8()).map { it.value }.toSet()
@@ -163,16 +163,74 @@ class OpenAiCompatibleClientTest {
         }
 
         // Unbounded, halving 6 items down to singles would cost 11 calls.
-        val failure = failureOf {
-            client.translate(
-                server.url("/").toString(),
-                "k",
-                request(*Array(6) { "seg$it" to "source $it" }),
-            )
+        val response = client.translate(
+            server.url("/").toString(),
+            "k",
+            request(*Array(6) { "seg$it" to "source $it" }),
+        )
+
+        assertEquals(OPENAI_COMPATIBLE_MAX_CALLS_PER_BATCH, server.requestCount)
+        assertEquals(listOf("T", "T", "T", null, null, null), response.translations.map { it.text })
+        assertEquals(
+            listOf(null, null, null, "retry_budget_exhausted", "retry_budget_exhausted", "retry_budget_exhausted"),
+            response.translations.map { it.error?.code },
+        )
+    }
+
+    @Test
+    fun `one segment with unusable output fails alone while the paid rest is kept`() = runTest {
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val ids = Regex("seg[0-9]").findAll(request.body.readUtf8()).map { it.value }.toList()
+                if ("seg1" in ids) return completion("not json at all")
+                return completion(
+                    ids.joinToString(",", """{"translations":[""", "]}") { """{"id":"$it","text":"T$it"}""" },
+                )
+            }
         }
 
-        assertEquals("retry_budget_exhausted", failure.apiErrorCode)
-        assertEquals(OPENAI_COMPATIBLE_MAX_CALLS_PER_BATCH, server.requestCount)
+        val response = client.translate(
+            server.url("/").toString(),
+            "k",
+            request("seg0" to "a", "seg1" to "b", "seg2" to "c"),
+        )
+
+        assertEquals(listOf("Tseg0", null, "Tseg2"), response.translations.map { it.text })
+        assertEquals("invalid_model_response", response.translations[1].error?.code)
+    }
+
+    @Test
+    fun `batch wide error stops further calls and fails the untried segments`() = runTest {
+        server.enqueue(completion("", finish = "length"))
+        server.enqueue(completion("", finish = "length"))
+        server.enqueue(completion("""{"translations":[{"id":"a","text":"甲"}]}"""))
+        server.enqueue(MockResponse().setResponseCode(503))
+
+        val response = client.translate(
+            server.url("/").toString(),
+            "k",
+            request("a" to "A", "b" to "B", "c" to "C"),
+        )
+
+        assertEquals(4, server.requestCount)
+        assertEquals(listOf("甲", null, null), response.translations.map { it.text })
+        assertEquals(
+            listOf(null, "openai_compatible_upstream_error", "openai_compatible_upstream_error"),
+            response.translations.map { it.error?.code },
+        )
+    }
+
+    @Test
+    fun `batch with no translated segment still fails as a whole`() = runTest {
+        server.enqueue(completion("not json"))
+        server.enqueue(completion("not json"))
+        server.enqueue(completion("not json"))
+
+        val failure = failureOf {
+            client.translate(server.url("/").toString(), "k", request("a" to "A", "b" to "B"))
+        }
+
+        assertEquals("invalid_model_response", failure.apiErrorCode)
     }
 
     @Test

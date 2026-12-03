@@ -73,38 +73,70 @@ internal class OpenAiCompatibleClient(
         payload: TranslationRequest,
     ): TranslationResponse {
         val root = openAiApiRoot(baseUrl)
-        val translated = translateSplitting(root, apiKey, payload, payload.items, CallBudget())
+        val result = SplitResult()
+        translateSplitting(root, apiKey, payload, payload.items, SplitState(), result)
+        // Like the server's PartialBatchTranslator: fail as a whole only when nothing was translated.
+        if (result.translations.isEmpty()) result.failures.values.firstOrNull()?.let { throw it }
         return TranslationResponse(
-            translations = payload.items.map {
-                TranslationResponseItem(it.id, translated.getValue(it.id), cached = false)
+            translations = payload.items.map { item ->
+                val failure = result.failures[item.id]
+                TranslationResponseItem(
+                    id = item.id,
+                    text = result.translations[item.id],
+                    cached = false,
+                    error = failure?.let {
+                        TranslationItemError(it.apiErrorCode ?: "openai_compatible_error", it.message.orEmpty())
+                    },
+                )
             },
             model = payload.model,
             cacheNamespace = openAiCacheNamespace(root, payload.model),
         )
     }
 
-    /** Halves a batch when output is incomplete or malformed, like LMStudioClient.translate. */
+    /**
+     * Halves a batch when output is incomplete or malformed, like the server's
+     * PartialBatchTranslator: a part that still fails becomes per-segment failures, so the
+     * segments already translated (and billed) are kept.
+     */
     private suspend fun translateSplitting(
         root: HttpUrl,
         apiKey: String,
         payload: TranslationRequest,
         items: List<TranslationRequestItem>,
-        budget: CallBudget,
-    ): Map<String, String> {
-        try {
-            budget.consume()
-            return translateOnce(root, apiKey, payload.copy(items = items))
+        state: SplitState,
+        result: SplitResult,
+    ) {
+        val error = try {
+            state.consume()
+            result.translations += translateOnce(root, apiKey, payload.copy(items = items))
+            return
         } catch (error: TranslationApiException) {
-            if (items.size <= 1 || error.apiErrorCode !in SPLITTABLE_ERROR_CODES) throw error
+            error
         }
-        val middle = (items.size + 1) / 2
-        return translateSplitting(root, apiKey, payload, items.subList(0, middle), budget) +
-            translateSplitting(root, apiKey, payload, items.subList(middle, items.size), budget)
+        if (items.size > 1 && error.apiErrorCode in SPLITTABLE_ERROR_CODES) {
+            val middle = (items.size + 1) / 2
+            translateSplitting(root, apiKey, payload, items.subList(0, middle), state, result)
+            translateSplitting(root, apiKey, payload, items.subList(middle, items.size), state, result)
+            return
+        }
+        // Errors that are not about this part's output (HTTP, auth, connection, budget) would
+        // fail every later call too, so the rest of the batch fails without calling again.
+        if (error.apiErrorCode !in SPLITTABLE_ERROR_CODES) state.abort = error
+        items.forEach { result.failures[it.id] = error }
+    }
+
+    private class SplitResult {
+        val translations = mutableMapOf<String, String>()
+        val failures = linkedMapOf<String, TranslationApiException>()
     }
 
     /** Shared across one batch's split recursion on purpose. */
-    private class CallBudget(private var remaining: Int = OPENAI_COMPATIBLE_MAX_CALLS_PER_BATCH) {
+    private class SplitState(private var remaining: Int = OPENAI_COMPATIBLE_MAX_CALLS_PER_BATCH) {
+        var abort: TranslationApiException? = null
+
         fun consume() {
+            abort?.let { throw it }
             if (remaining <= 0) {
                 throw TranslationApiException(
                     "模型持續回傳無法使用的內容，已達重試上限",

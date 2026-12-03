@@ -1070,6 +1070,7 @@ class TranslationEngineTest {
     private suspend fun TranslationEngine.translateAhead(
         snapshot: PageSnapshot,
         provider: TranslationProvider = TranslationProvider.OPENROUTER,
+        render: suspend (List<RenderedTranslation>) -> Boolean = { true },
     ) = translateViewport(
         snapshot = snapshot,
         baseUrl = server.url("/").toString(),
@@ -1079,7 +1080,7 @@ class TranslationEngineTest {
         } else {
             TranslationOptions(provider = provider, model = cloudModel)
         },
-        render = { true },
+        render = render,
     )
 
     @Test
@@ -1111,32 +1112,68 @@ class TranslationEngineTest {
     }
 
     @Test
-    fun `translation with broken link boundaries is reported failed and never cached`() = runTest {
+    fun `translation with broken link boundaries is rendered but never cached or paid again`() = runTest {
         val requested = mutableListOf<List<String>>()
         val linkPreserving = mutableSetOf<String>()
         answerTranslationsByRequestedIds(requested, linkPreservingIds = linkPreserving)
         val cache = MemoryTranslationCache()
         val engine = TranslationEngine(TranslationApiClient(OkHttpClient()), cache)
         val snapshot = linkedSnapshot()
+        val rendered = mutableListOf<RenderedTranslation>()
 
-        val first = engine.translateAhead(snapshot)
+        val first = engine.translateAhead(snapshot, render = { rendered += it; true })
 
-        assertEquals(2, first.translatedCount)
-        assertEquals(listOf(listOf("p1")), first.failedSegments.map { it.paragraphIds })
-        assertEquals("link_boundaries_broken", first.failedSegments.single().code)
+        assertEquals(3, first.translatedCount)
+        assertTrue(first.failedSegments.isEmpty())
+        assertTrue(RenderedTranslation("p1", "譯文 p1") in rendered)
+        assertEquals(null, first.cacheWarning)
         assertEquals(2, cache.entries.size)
-        assertFalse(cache.entries.any { "NT_LINK" in it.translatedText || it.translatedText == "譯文 p1" })
+        assertFalse(cache.entries.any { it.translatedText == "譯文 p1" })
 
+        // The paid text stays visible for this session; another scan must not bill it again.
         requested.clear()
-        engine.translateAhead(snapshot)
+        rendered.clear()
+        engine.translateAhead(snapshot, render = { rendered += it; true })
         assertEquals(emptyList<List<String>>(), requested)
+        assertTrue(RenderedTranslation("p1", "譯文 p1") in rendered)
 
+        // Never persisted: a new session asks again and can cache a repaired translation.
         linkPreserving += "p1"
-        engine.retryFailedSegments()
-        val retried = engine.translateAhead(snapshot)
+        val restarted = TranslationEngine(TranslationApiClient(OkHttpClient()), cache)
+        val retried = restarted.translateAhead(snapshot)
         assertEquals(listOf(listOf("p1")), requested)
         assertEquals(1, retried.translatedCount)
         assertTrue(cache.entries.any { it.translatedText == LINKED_TRANSLATION })
+    }
+
+    @Test
+    fun `failed segments are sent again after switching provider or model`() = runTest {
+        val requested = mutableListOf<List<String>>()
+        answerTranslationsByRequestedIds(requested, failingIds = setOf("p1"))
+        val engine = TranslationEngine(TranslationApiClient(OkHttpClient()), MemoryTranslationCache())
+        val snapshot = aheadSnapshot(3)
+        val translate: suspend (TranslationOptions) -> TranslationRunResult = { options ->
+            engine.translateViewport(
+                snapshot = snapshot,
+                baseUrl = server.url("/").toString(),
+                apiToken = "gateway-token",
+                options = options,
+                render = { true },
+            )
+        }
+
+        val first = translate(TranslationOptions(provider = TranslationProvider.OPENROUTER, model = cloudModel))
+        assertEquals(listOf(listOf("p1")), first.failedSegments.map { it.paragraphIds })
+        requested.clear()
+        translate(TranslationOptions(provider = TranslationProvider.OPENROUTER, model = cloudModel))
+        assertFalse(requested.flatten().contains("p1"))
+        requested.clear()
+        translate(TranslationOptions(provider = TranslationProvider.OPENROUTER, model = "other/model"))
+        assertTrue(requested.flatten().contains("p1"))
+
+        requested.clear()
+        translate(TranslationOptions(provider = TranslationProvider.LOCAL_SERVER))
+        assertTrue(requested.flatten().contains("p1"))
     }
 
     @Test
