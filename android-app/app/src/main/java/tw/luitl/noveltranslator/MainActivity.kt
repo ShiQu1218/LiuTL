@@ -2543,7 +2543,11 @@ private fun TranslationSettingsSheet(
     val needsConnectionSetup = state.translationProvider != TranslationProvider.ON_DEVICE &&
         state.requestBaseUrl.isBlank()
     var connectionExpanded by remember {
-        mutableStateOf(state.translationProvider.usesGatewayProvider)
+        mutableStateOf(state.translationProvider.usesGatewayProvider || needsConnectionSetup)
+    }
+    // Open (never auto-close) the fields when a provider switch needs setup, so they stay put while typing.
+    LaunchedEffect(needsConnectionSetup) {
+        if (needsConnectionSetup) connectionExpanded = true
     }
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -2691,10 +2695,10 @@ private fun TranslationSettingsSheet(
                 item {
                     TextButton(onClick = { connectionExpanded = !connectionExpanded }) {
                         val label = "伺服器連線與快取"
-                        Text(if (connectionExpanded || needsConnectionSetup) "收合$label" else label)
+                        Text(if (connectionExpanded) "收合$label" else label)
                     }
                 }
-                if (connectionExpanded || needsConnectionSetup) {
+                if (connectionExpanded) {
                     item {
                         OutlinedTextField(
                             value = state.requestBaseUrl,
