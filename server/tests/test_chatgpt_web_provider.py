@@ -14,7 +14,6 @@ from app.cache import build_cache_namespace
 from app.chatgpt_web_provider import (
     MAX_CHATGPT_WEB_CALLS_PER_BATCH,
     ChatGPTWebProvider,
-    ChatGPTWebProviderError,
 )
 from app.config import Settings
 from app.lm_studio import SourceSegment

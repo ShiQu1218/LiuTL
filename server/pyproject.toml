@@ -23,6 +23,7 @@ chatgpt-web = [
 ]
 test = [
     "pytest>=8.3,<10",
+    "pytest-cov>=6",
 ]
 
 [project.scripts]
@@ -36,5 +37,22 @@ testpaths = ["tests"]
 [tool.setuptools.dynamic]
 version = { attr = "app.__version__" }
 
+[tool.coverage.run]
+source = ["app"]
+branch = true
+
+[tool.coverage.report]
+# CI measured 76.39% (ubuntu, Python 3.12, chatgpt-web extra). Raise it when coverage improves;
+# never lower it.
+fail_under = 76.3
+precision = 2
+
 [tool.setuptools.packages.find]
 include = ["app*"]
+
+[tool.ruff]
+target-version = "py311"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F"]

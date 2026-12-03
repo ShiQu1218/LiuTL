@@ -4,6 +4,7 @@ plugins {
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.kotlin.serialization)
     alias(libs.plugins.ksp)
+    jacoco
 }
 
 android {
@@ -21,6 +22,12 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk {
             abiFilters += "arm64-v8a"
+        }
+    }
+
+    buildTypes {
+        debug {
+            enableUnitTestCoverage = true
         }
     }
 
@@ -81,4 +88,32 @@ dependencies {
 
 ksp {
     arg("room.schemaLocation", "$projectDir/schemas")
+}
+
+// Coverage floor for JVM unit tests. Raise the minimums when coverage improves; never lower them.
+tasks.register<JacocoCoverageVerification>("verifyDebugUnitTestCoverage") {
+    dependsOn("testDebugUnitTest")
+    executionData.setFrom(
+        layout.buildDirectory.file("outputs/unit_test_code_coverage/debugUnitTest/testDebugUnitTest.exec"),
+    )
+    classDirectories.setFrom(
+        layout.buildDirectory.dir("tmp/kotlin-classes/debug").map { dir ->
+            dir.asFileTree.matching {
+                exclude("**/R.class", "**/R$*.class", "**/BuildConfig.class", "**/*_Impl*.class")
+            }
+        },
+    )
+    sourceDirectories.setFrom(files("src/main/java"))
+    violationRules {
+        rule {
+            limit {
+                counter = "LINE"
+                minimum = "0.35".toBigDecimal()
+            }
+            limit {
+                counter = "BRANCH"
+                minimum = "0.235".toBigDecimal()
+            }
+        }
+    }
 }
