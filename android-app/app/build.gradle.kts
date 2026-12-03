@@ -7,7 +7,7 @@ plugins {
 }
 
 // Single source of the app version. The release workflow refuses a tag that differs from it.
-val appVersionName = "0.2.5"
+val appVersionName = "0.2.6"
 
 // MAJOR.MINOR.PATCH -> MMmmpp, so every release tag gets a strictly larger versionCode.
 fun versionCodeOf(versionName: String): Int {
