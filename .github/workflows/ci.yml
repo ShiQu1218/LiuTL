@@ -81,12 +81,21 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
       - name: Install
-        # The chatgpt-web extra and a browser let the Playwright bridge tests run instead of skipping.
-        run: |
-          pip install -e ".[test,chatgpt-web]"
-          python -m playwright install --with-deps chromium
+        run: pip install -e ".[test,chatgpt-web]"
+      # The browser lets the Playwright bridge tests run instead of skipping. Its system
+      # packages come from the runner's apt mirror, which has stalled a job for 14 minutes,
+      # so only one version pays for it; the bridge code does not depend on the version.
+      - name: Install the Playwright browser
+        if: matrix.python-version == '3.12'
+        timeout-minutes: 8
+        run: python -m playwright install --with-deps chromium
+      # The coverage floor counts the Playwright tests, so it is checked where they run.
       - name: Run tests with the coverage floor
+        if: matrix.python-version == '3.12'
         run: python -m pytest --cov=app --cov-report=term
+      - name: Run tests
+        if: matrix.python-version != '3.12'
+        run: python -m pytest
 
   # Branch protection requires a check named "server-tests"; the matrix jobs are named per version,
   # so this job reports their combined result under the required name.

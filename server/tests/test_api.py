@@ -1422,3 +1422,67 @@ def test_unexpected_glossary_error_after_translation_keeps_paid_segments_cached(
     assert failed.status_code == 500
     assert [item["cached"] for item in retried.json()["translations"]] == [True, True]
     assert len(calls) == 1
+
+
+def test_cancel_during_link_repair_caches_segments_whose_repair_parts_were_paid(
+    tmp_path: Path,
+) -> None:
+    first = "A0 [[NT_LINK_0_START]]A1[[NT_LINK_0_END]] A2."
+    second = "B0 [[NT_LINK_0_START]]B1[[NT_LINK_0_END]] B2."
+    calls: list[list[str]] = []
+    cancel_repair = [True]
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        items = json.loads(body["messages"][-1]["content"])["items"]
+        texts = [item["text"] for item in items]
+        calls.append(texts)
+        if cancel_repair[0] and texts == ["A0", "A1", "A2.", "B0", "B1", "B2."]:
+            # Malformed reply: the repair batch is split and retried in halves.
+            return httpx.Response(
+                200,
+                json={"choices": [{"finish_reason": "stop", "message": {"content": "x"}}]},
+            )
+        if cancel_repair[0] and texts[0] == "B0":
+            # The client disconnects while the second repair half is still running.
+            raise asyncio.CancelledError
+        return _completion(
+            items,
+            {
+                # Markers dropped: both segments need link repair.
+                first: "甲零 甲一 甲二。",
+                second: "乙零 乙一 乙二。",
+                "A0": "甲零",
+                "A1": "甲一",
+                "A2.": "甲二。",
+                "B0": "乙零",
+                "B1": "乙一",
+                "B2.": "乙二。",
+            },
+        )
+
+    body = {
+        "chapterKey": "https://novel.test/chapter/two-links",
+        "sourceLanguage": "en",
+        "targetLanguage": "zh-Hant-TW",
+        "items": [{"id": "p-a", "text": first}, {"id": "p-b", "text": second}],
+    }
+    with TestClient(
+        create_app(make_settings(tmp_path), lm_transport=httpx.MockTransport(handler)),
+        base_url="http://127.0.0.1",
+    ) as client:
+        with pytest.raises(BaseException):
+            client.post("/v1/translate", json=body)
+        cancel_repair[0] = False
+        calls.clear()
+        response = client.post("/v1/translate", json=body)
+
+    assert response.status_code == 200
+    repaired_first, repaired_second = response.json()["translations"]
+    # The first segment's repair parts were paid for, so it is cached already repaired.
+    assert repaired_first["cached"] is True
+    assert repaired_first["text"] == (
+        "甲零 [[NT_LINK_0_START]]甲一[[NT_LINK_0_END]] 甲二。"
+    )
+    assert repaired_second["cached"] is False
+    assert calls[0] == [second]

@@ -1114,14 +1114,22 @@ async def _persist_paid_segments(
 ) -> None:
     """Cache what the provider returned before the request was abandoned.
 
-    Only segments whose links survived are written, like on the normal path.
+    Only segments whose links survived are written, like on the normal path; a
+    segment with broken links is written only if all its repair parts were paid.
     """
-    writes = [
-        CacheWrite(identity=identity, translated_text=paid[segment_id])
-        for segment_id, identity in translatable
-        if segment_id in paid
-        and link_boundaries_preserved(identity.source_text, paid[segment_id])
-    ]
+    writes = []
+    for segment_id, identity in translatable:
+        translated_text = paid.get(segment_id)
+        if translated_text is None:
+            continue
+        if not link_boundaries_preserved(identity.source_text, translated_text):
+            plan = build_link_repair_plan(segment_id, identity.source_text)
+            if plan is None or not plan.segments or any(
+                part.id not in paid for part in plan.segments
+            ):
+                continue
+            translated_text = plan.render(paid)
+        writes.append(CacheWrite(identity=identity, translated_text=translated_text))
     if not writes:
         return
     try:
