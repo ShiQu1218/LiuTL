@@ -1280,3 +1280,145 @@ def test_lm_studio_request_deadline_keeps_the_finished_segment(tmp_path: Path) -
     assert first["text"] == "譯一"
     assert second["text"] is None
     assert second["error"]["code"] == "request_deadline_exceeded"
+
+
+def _completion(items: list[dict[str, str]], texts: dict[str, str]) -> httpx.Response:
+    translated = [{"id": item["id"], "text": texts[item["text"]]} for item in items]
+    content = json.dumps({"translations": translated}, ensure_ascii=False)
+    return httpx.Response(
+        200,
+        json={"choices": [{"finish_reason": "stop", "message": {"content": content}}]},
+    )
+
+
+def test_cancelled_request_still_caches_segments_already_paid_for(
+    tmp_path: Path,
+) -> None:
+    calls: list[list[str]] = []
+    cancel_unfinished = [True]
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        items = json.loads(body["messages"][-1]["content"])["items"]
+        calls.append([item["text"] for item in items])
+        if cancel_unfinished[0] and len(items) > 1:
+            # Malformed reply: the batch is split and retried in halves.
+            return httpx.Response(
+                200,
+                json={"choices": [{"finish_reason": "stop", "message": {"content": "x"}}]},
+            )
+        if cancel_unfinished[0] and items[0]["text"] == "第二段":
+            # The client disconnects while the second half is still running.
+            raise asyncio.CancelledError
+        return _completion(items, {"第一段": "譯一", "第二段": "譯二"})
+
+    with TestClient(
+        create_app(make_settings(tmp_path), lm_transport=httpx.MockTransport(handler)),
+        base_url="http://127.0.0.1",
+    ) as client:
+        with pytest.raises(BaseException):
+            client.post("/v1/translate", json=request_body())
+        cancel_unfinished[0] = False
+        calls.clear()
+        response = client.post("/v1/translate", json=request_body())
+
+    assert response.status_code == 200
+    first, second = response.json()["translations"]
+    assert (first["text"], first["cached"]) == ("譯一", True)
+    assert (second["text"], second["cached"]) == ("譯二", False)
+    assert calls == [["第二段"]]
+
+
+def test_cancel_during_link_repair_caches_valid_segments_but_not_broken_links(
+    tmp_path: Path,
+) -> None:
+    linked = "Before [[NT_LINK_0_START]]linked phrase[[NT_LINK_0_END]] after."
+    calls: list[list[str]] = []
+    cancel_repair = [True]
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        items = json.loads(body["messages"][-1]["content"])["items"]
+        calls.append([item["text"] for item in items])
+        if cancel_repair[0] and items[0]["text"] == "Before":
+            raise asyncio.CancelledError
+        return _completion(
+            items,
+            {
+                "Plain.": "純文字。",
+                # Markers dropped: the segment needs link repair.
+                linked: "連結前方 已翻譯連結 連結後方。",
+                "Before": "連結前方",
+                "linked phrase": "已翻譯連結",
+                "after.": "連結後方。",
+            },
+        )
+
+    body = {
+        "chapterKey": "https://novel.test/chapter/linked",
+        "sourceLanguage": "en",
+        "targetLanguage": "zh-Hant-TW",
+        "items": [{"id": "p-plain", "text": "Plain."}, {"id": "p-linked", "text": linked}],
+    }
+    with TestClient(
+        create_app(make_settings(tmp_path), lm_transport=httpx.MockTransport(handler)),
+        base_url="http://127.0.0.1",
+    ) as client:
+        with pytest.raises(BaseException):
+            client.post("/v1/translate", json=body)
+        cancel_repair[0] = False
+        calls.clear()
+        response = client.post("/v1/translate", json=body)
+
+    assert response.status_code == 200
+    plain, repaired = response.json()["translations"]
+    assert (plain["text"], plain["cached"]) == ("純文字。", True)
+    assert repaired["cached"] is False
+    assert "[[NT_LINK_0_START]]" in repaired["text"]
+    assert calls[0] == [linked]
+
+
+def test_unexpected_glossary_error_after_translation_keeps_paid_segments_cached(
+    tmp_path: Path,
+) -> None:
+    calls: list[list[str]] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        items = json.loads(body["messages"][-1]["content"])["items"]
+        calls.append([item["text"] for item in items])
+        translated = [{"id": item["id"], "text": "譯" + item["text"]} for item in items]
+        content = json.dumps(
+            {"translations": translated, "termCandidates": []}, ensure_ascii=False
+        )
+        return httpx.Response(
+            200,
+            json={"choices": [{"finish_reason": "stop", "message": {"content": content}}]},
+        )
+
+    app = create_app(
+        make_settings(tmp_path), lm_transport=httpx.MockTransport(handler)
+    )
+    with TestClient(
+        app, base_url="http://127.0.0.1", raise_server_exceptions=False
+    ) as client:
+        glossary = app.state.glossary
+
+        async def collect(*_: Any, **__: Any) -> bool:
+            return True
+
+        async def explode(*_: Any, **__: Any) -> bool:
+            raise RuntimeError("glossary bug")
+
+        original_collect = glossary.should_collect_candidate_analysis
+        original_record = glossary.record_successful_candidate_analysis
+        glossary.should_collect_candidate_analysis = collect
+        glossary.record_successful_candidate_analysis = explode
+        failed = client.post("/v1/translate", json=request_body())
+        glossary.should_collect_candidate_analysis = original_collect
+        glossary.record_successful_candidate_analysis = original_record
+        retried = client.post("/v1/translate", json=request_body())
+
+    assert failed.status_code == 500
+    assert [item["cached"] for item in retried.json()["translations"]] == [True, True]
+    assert len(calls) == 1
