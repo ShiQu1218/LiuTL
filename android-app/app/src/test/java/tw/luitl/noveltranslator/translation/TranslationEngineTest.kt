@@ -1152,7 +1152,7 @@ class TranslationEngineTest {
         answerTranslationsByRequestedIds(requested, failingIds = setOf("p1"))
         val engine = TranslationEngine(TranslationApiClient(OkHttpClient()), MemoryTranslationCache())
         val snapshot = aheadSnapshot(3)
-        val translate: suspend (TranslationOptions) -> Unit = { options ->
+        val translate: suspend (TranslationOptions) -> TranslationRunResult = { options ->
             engine.translateViewport(
                 snapshot = snapshot,
                 baseUrl = server.url("/").toString(),
@@ -1162,7 +1162,11 @@ class TranslationEngineTest {
             )
         }
 
+        val first = translate(TranslationOptions(provider = TranslationProvider.OPENROUTER, model = cloudModel))
+        assertEquals(listOf(listOf("p1")), first.failedSegments.map { it.paragraphIds })
+        requested.clear()
         translate(TranslationOptions(provider = TranslationProvider.OPENROUTER, model = cloudModel))
+        assertFalse(requested.flatten().contains("p1"))
         requested.clear()
         translate(TranslationOptions(provider = TranslationProvider.OPENROUTER, model = "other/model"))
         assertTrue(requested.flatten().contains("p1"))
