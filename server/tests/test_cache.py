@@ -4,6 +4,7 @@ import asyncio
 from contextlib import closing
 import sqlite3
 from pathlib import Path
+from types import SimpleNamespace
 from typing import NoReturn
 
 import app.cache as cache_module
@@ -61,7 +62,9 @@ def test_put_many_purges_expired_rows_without_restart(
     old = CacheIdentity("c", "m", "p", "en", "zh-Hant-TW", "old text")
     fresh = CacheIdentity("c", "m", "p", "en", "zh-Hant-TW", "fresh text")
     now = [1_000.0]
-    monkeypatch.setattr(cache_module.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(
+        cache_module, "time", SimpleNamespace(monotonic=lambda: now[0])
+    )
 
     async def scenario() -> dict[str, str]:
         cache = TranslationCache(path, retention_days=30)
@@ -86,7 +89,9 @@ def test_put_many_does_not_purge_more_often_than_the_interval(
     path = tmp_path / "translations.db"
     old = CacheIdentity("c", "m", "p", "en", "zh-Hant-TW", "old text")
     fresh = CacheIdentity("c", "m", "p", "en", "zh-Hant-TW", "fresh text")
-    monkeypatch.setattr(cache_module.time, "monotonic", lambda: 1_000.0)
+    monkeypatch.setattr(
+        cache_module, "time", SimpleNamespace(monotonic=lambda: 1_000.0)
+    )
 
     async def scenario() -> dict[str, str]:
         cache = TranslationCache(path, retention_days=30)
