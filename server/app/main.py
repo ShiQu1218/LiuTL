@@ -184,9 +184,21 @@ def _has_valid_bearer_token(
         scheme, token = values[0].decode("latin-1").split(None, 1)
     except ValueError:
         return False
-    return scheme.casefold() == "bearer" and hmac.compare_digest(
-        token.encode("utf-8"), expected_token.encode("utf-8")
-    )
+    return scheme.casefold() == "bearer" and _token_matches(token, expected_token)
+
+
+def _token_matches(provided: str, expected: str) -> bool:
+    """Compare as bytes: compare_digest raises TypeError on non-ASCII str.
+
+    Header values arrive latin-1 decoded (ASGI), so encoding back to latin-1
+    recovers the raw bytes the client sent.
+    """
+
+    try:
+        provided_bytes = provided.encode("latin-1")
+    except UnicodeEncodeError:
+        return False
+    return hmac.compare_digest(provided_bytes, expected.encode("utf-8"))
 
 
 async def _send_guard_error(
@@ -232,7 +244,7 @@ async def require_api_token(
     if (
         credentials is None
         or credentials.scheme.lower() != "bearer"
-        or not hmac.compare_digest(credentials.credentials, expected)
+        or not _token_matches(credentials.credentials, expected)
     ):
         raise APIError(401, "unauthorized", "A valid bearer token is required")
 
@@ -253,7 +265,7 @@ async def require_cloud_gateway_token(
     if (
         credentials is None
         or credentials.scheme.lower() != "bearer"
-        or not hmac.compare_digest(credentials.credentials, expected)
+        or not _token_matches(credentials.credentials, expected)
     ):
         raise APIError(401, "unauthorized", "A valid bearer token is required")
 

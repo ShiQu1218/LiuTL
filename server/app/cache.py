@@ -4,12 +4,15 @@ import asyncio
 import hashlib
 import json
 import sqlite3
+import time
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
 CACHE_SCHEMA_VERSION = 2
 CACHE_NAMESPACE_VERSION = 2
+# Expired rows are purged at startup and then at most this often on writes.
+PURGE_INTERVAL_SECONDS = 24 * 60 * 60
 
 
 def build_cache_namespace(
@@ -106,6 +109,7 @@ class TranslationCache:
     def __init__(self, path: Path, *, retention_days: int = 180) -> None:
         self.path = path.expanduser()
         self.retention_days = retention_days
+        self._last_purge = time.monotonic()
 
     def _connect(self) -> sqlite3.Connection:
         connection = sqlite3.connect(str(self.path), timeout=30)
@@ -159,15 +163,19 @@ class TranslationCache:
                 ON translations(chapter_key, model, source_language, target_language)
                 """
             )
-            # Rows are only upserted, so without this the table grows forever.
-            connection.execute(
-                "DELETE FROM translations "
-                "WHERE updated_at < strftime('%Y-%m-%dT%H:%M:%fZ', 'now', ?)",
-                (f"-{self.retention_days} days",),
-            )
+            self._purge_expired(connection)
             connection.commit()
         finally:
             connection.close()
+
+    def _purge_expired(self, connection: sqlite3.Connection) -> None:
+        # Rows are only upserted, so without this the table grows forever.
+        connection.execute(
+            "DELETE FROM translations "
+            "WHERE updated_at < strftime('%Y-%m-%dT%H:%M:%fZ', 'now', ?)",
+            (f"-{self.retention_days} days",),
+        )
+        self._last_purge = time.monotonic()
 
     async def ping(self) -> None:
         await asyncio.to_thread(self._ping_sync)
@@ -237,6 +245,10 @@ class TranslationCache:
                 """,
                 rows,
             )
+            # put_many is the only way rows are added, so purging here keeps a
+            # long-running server within retention without a restart.
+            if time.monotonic() - self._last_purge >= PURGE_INTERVAL_SECONDS:
+                self._purge_expired(connection)
             connection.commit()
         finally:
             connection.close()
