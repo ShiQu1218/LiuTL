@@ -31,7 +31,7 @@ class Settings(BaseSettings):
         max_length=MODEL_ID_MAX_LENGTH,
     )
     prompt_version: str = Field(
-        default="1",
+        default="2",
         min_length=1,
         max_length=64,
         pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]*$",

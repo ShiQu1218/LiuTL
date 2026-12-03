@@ -394,6 +394,7 @@ class CloudProviderClient:
             content_type,
             glossary_terms,
             collect_term_candidates=collect_term_candidates,
+            target_language=target_language,
         )
         prompt_input = build_translation_user_payload(
             source_language=source_language,

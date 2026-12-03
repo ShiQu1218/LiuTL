@@ -31,13 +31,14 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import tw.luitl.noveltranslator.local.localSystemPrompt
 import tw.luitl.noveltranslator.local.localUserMessage
+import tw.luitl.noveltranslator.local.resolveLocalContentType
 
 /** Output budget for reasoning models, which spend tokens in reasoning_content first. */
 internal const val OPENAI_COMPATIBLE_MAX_TOKENS = 32768
 
 /** Billed calls per original batch across split retries; mirrors the server's MAX_CLOUD_CALLS_PER_BATCH. */
 internal const val OPENAI_COMPATIBLE_MAX_CALLS_PER_BATCH = 8
-private const val OPENAI_COMPATIBLE_PROMPT_VERSION = "1"
+private const val OPENAI_COMPATIBLE_PROMPT_VERSION = "2"
 private const val MODEL_LIST_TIMEOUT_SECONDS = 20L
 private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
 private val SPLITTABLE_ERROR_CODES = setOf("invalid_model_response", "incomplete_model_response")
@@ -240,7 +241,14 @@ internal fun chatCompletionRequest(payload: TranslationRequest): JsonObject = bu
     putJsonArray("messages") {
         add(buildJsonObject {
             put("role", "system")
-            put("content", localSystemPrompt(payload.context?.contentType ?: "auto"))
+            put(
+                "content",
+                localSystemPrompt(
+                    resolveLocalContentType(payload.context),
+                    payload.precedingContext,
+                    targetLanguage = payload.targetLanguage,
+                ),
+            )
         })
         add(buildJsonObject {
             put("role", "user")

@@ -3536,6 +3536,7 @@ private val SOURCE_LANGUAGES = listOf(
 private val TARGET_LANGUAGES = listOf(
     LanguageOption("zh-Hant-TW", "繁體中文（台灣）"),
     LanguageOption("zh-Hant-HK", "繁體中文（香港）"),
+    LanguageOption("zh-CN", "簡體中文"),
     LanguageOption("en", "英文"),
     LanguageOption("ja", "日文"),
     LanguageOption("ko", "韓文"),

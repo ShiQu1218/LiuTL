@@ -161,7 +161,7 @@ def test_health_and_ready(tmp_path: Path) -> None:
     )
 
     with TestClient(app, base_url="http://127.0.0.1") as client:
-        namespace = build_cache_namespace("qwen3.5-9b", "1")
+        namespace = build_cache_namespace("qwen3.5-9b", "2")
         assert client.get("/health").json() == {
             "status": "ok",
             "version": "0.2.1",
@@ -199,7 +199,7 @@ def test_translate_preserves_order_and_persists_cache(tmp_path: Path) -> None:
             {"id": "p-2", "text": "繁中：第二段", "cached": False, "error": None},
         ],
         "model": "qwen3.5-9b",
-        "cacheNamespace": build_cache_namespace("qwen3.5-9b", "1"),
+        "cacheNamespace": build_cache_namespace("qwen3.5-9b", "2"),
     }
     assert len(calls) == 1
     assert models == ["qwen3.5-9b"]
@@ -302,7 +302,7 @@ def test_translate_model_override_changes_response_and_cache_namespace(
     assert response.status_code == 200
     assert response.json()["model"] == "alternate-model"
     assert response.json()["cacheNamespace"] == build_cache_namespace(
-        "alternate-model", "1"
+        "alternate-model", "2"
     )
     assert models == ["alternate-model"]
 
@@ -384,15 +384,15 @@ def test_models_lists_advertised_models_with_namespaces_without_token(
         "models": [
             {
                 "id": "qwen3.5-9b",
-                "cacheNamespace": build_cache_namespace("qwen3.5-9b", "1"),
+                "cacheNamespace": build_cache_namespace("qwen3.5-9b", "2"),
             },
             {
                 "id": "another-model",
-                "cacheNamespace": build_cache_namespace("another-model", "1"),
+                "cacheNamespace": build_cache_namespace("another-model", "2"),
             },
             {
                 "id": "trimmed-model",
-                "cacheNamespace": build_cache_namespace("trimmed-model", "1"),
+                "cacheNamespace": build_cache_namespace("trimmed-model", "2"),
             },
         ],
     }
@@ -476,7 +476,7 @@ def test_cache_key_changes_with_language_model_prompt_chapter_and_source(
 
     with TestClient(
         create_app(
-            make_settings(tmp_path, prompt_version="2"),
+            make_settings(tmp_path, prompt_version="3"),
             lm_transport=translation_transport(calls),
         ),
         base_url="http://127.0.0.1",
@@ -905,7 +905,7 @@ def test_cache_namespace_changes_with_model_and_prompt_version(tmp_path: Path) -
 
     with TestClient(
         create_app(
-            make_settings(tmp_path, prompt_version="2"),
+            make_settings(tmp_path, prompt_version="3"),
             lm_transport=translation_transport([]),
         ),
         base_url="http://127.0.0.1",

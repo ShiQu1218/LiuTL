@@ -34,11 +34,82 @@ _PROFILE_INSTRUCTIONS: dict[TranslationContentType, str] = {
 }
 
 
+_ZH_TW_TARGETS = frozenset({"zh-hant-tw", "zh-tw", "zh-hant"})
+_ZH_HK_TARGETS = frozenset({"zh-hant-hk", "zh-hk"})
+_ZH_CN_TARGETS = frozenset({"zh-cn", "zh-hans", "zh-hans-cn"})
+
+
+def normalize_target_language(target_language: str | None) -> str:
+    """Normalize a BCP-47 language tag for prompt matching."""
+
+    return (target_language or "").strip().lower().replace("_", "-")
+
+
+def target_language_instruction(target_language: str | None) -> str:
+    """Return explicit script and written-Chinese rules for the target language."""
+
+    if target_language is None:
+        return (
+            "When targetLanguage is zh-Hant-TW or zh-TW, write strictly in Traditional "
+            "Chinese Standard Written Mandarin (繁體中文／台灣正體書面語) with natural "
+            "Taiwan terminology, and translate any Cantonese (粵語／粵文) or dialect "
+            "source into Standard Written Mandarin rather than keeping Cantonese wording. "
+            "When targetLanguage is zh-Hant-HK or zh-HK, write strictly in Traditional "
+            "Chinese Standard Written Chinese (繁體中文／香港書面語) with natural Hong "
+            "Kong terminology, and translate colloquial Cantonese into Standard Written "
+            "Chinese. When targetLanguage is zh-CN or zh-Hans, write strictly in "
+            "Simplified Chinese Standard Written Mandarin (简体中文书面语) with natural "
+            "Mainland China terminology, and translate any Cantonese or dialect source "
+            "into Standard Written Mandarin. "
+        )
+
+    normalized = normalize_target_language(target_language)
+    if normalized in _ZH_TW_TARGETS:
+        return (
+            "Target language: Traditional Chinese (Taiwan Standard Written Mandarin, "
+            "繁體中文／台灣正體書面語). Use Traditional Chinese characters and natural "
+            "Taiwan Mandarin written Chinese (書面語) and terminology. When the source "
+            "text is in Cantonese (粵語／粵文) or any other Chinese dialect or regional "
+            "colloquialism, actively translate its vocabulary and grammar (such as "
+            "唔、係、嘅、咗、佢、喺、冇、啲、咁、咩、乜) into natural Standard Written "
+            "Mandarin in Traditional Chinese (such as 不、是、的、了、他／她、在、沒有、"
+            "些、這麼、什麼) rather than keeping Cantonese wording. Never use Simplified "
+            "Chinese characters. "
+        )
+    if normalized in _ZH_HK_TARGETS:
+        return (
+            "Target language: Traditional Chinese (Hong Kong Standard Written Chinese, "
+            "繁體中文／香港書面語). Use Traditional Chinese characters and natural Hong "
+            "Kong Standard Written Chinese (書面語) and terminology. When the source "
+            "text is in spoken Cantonese (粵語／粵文) or other regional colloquialisms, "
+            "actively translate Cantonese vocabulary and grammar (such as "
+            "唔、係、嘅、咗、佢、喺、冇、啲、咁、咩、乜) into natural Standard Written "
+            "Chinese (such as 不、是、的、了、他／她、在、沒有、些、這麼、什麼) rather "
+            "than keeping colloquial Cantonese wording. Never use Simplified Chinese "
+            "characters. "
+        )
+    if normalized in _ZH_CN_TARGETS:
+        return (
+            "Target language: Simplified Chinese (Standard Written Mandarin, "
+            "简体中文书面语). Use Simplified Chinese characters and natural Standard "
+            "Written Mandarin (书面语) and Mainland China terminology. When the source "
+            "text is in Cantonese (粤语／粤文), Traditional Chinese, or any other "
+            "Chinese dialect or regional colloquialism, actively translate its "
+            "vocabulary and grammar (such as 唔、係、嘅、咗、佢、喺、冇、啲、咁、咩、乜) "
+            "into natural Standard Written Mandarin in Simplified Chinese (such as "
+            "不、是、的、了、他／她、在、没有、些、这么、什么) rather than keeping "
+            "Cantonese wording or Traditional characters. Never use Traditional "
+            "Chinese characters. "
+        )
+    return ""
+
+
 def build_translation_system_prompt(
     content_type: TranslationContentType,
     glossary_terms: Iterable[GlossaryTerm] = (),
     *,
     collect_term_candidates: bool = False,
+    target_language: str | None = None,
 ) -> str:
     """Build a provider-neutral translation prompt from reviewed terminology."""
 
@@ -59,8 +130,7 @@ def build_translation_system_prompt(
         "[[NT_LINK_<number>_START]] and [[NT_LINK_<number>_END]], preserve every "
         "token exactly, keep each matching pair around its translated link text, "
         "and never add, remove, reorder, or duplicate those tokens. "
-        "When targetLanguage is zh-Hant-TW, use Traditional Chinese characters "
-        "and natural Taiwan terminology. "
+        + target_language_instruction(target_language)
         + _PROFILE_INSTRUCTIONS[content_type]
     )
 

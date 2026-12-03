@@ -281,7 +281,7 @@ def test_openai_translation_is_proxied_and_cached_without_returning_its_key(
 
     expected_namespace = build_cache_namespace(
         "provider:v1:openai:gpt-5.6-luna",
-        "1",
+        "2",
     )
     assert saved.status_code == 200
     assert first.status_code == 200
