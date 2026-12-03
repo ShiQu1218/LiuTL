@@ -1,4 +1,5 @@
-FROM python:3.12-slim
+# Pinned by digest so a rebuild gets the same base image; bump the tag and digest together.
+FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
@@ -8,10 +9,15 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
-COPY pyproject.toml README.md ./
+COPY pyproject.toml README.md requirements.lock ./
 COPY app ./app
 
-RUN pip install --no-cache-dir . \
+# requirements.lock pins every runtime dependency with hashes (regenerate with
+# `uv pip compile pyproject.toml --python-version 3.12 --universal --generate-hashes -o requirements.lock`).
+# The app itself installs without resolving; pip check fails the build if the lock misses a dependency.
+RUN pip install --no-cache-dir --require-hashes -r requirements.lock \
+    && pip install --no-cache-dir --no-deps . \
+    && pip check \
     && addgroup --system app \
     && adduser --system --ingroup app app \
     && mkdir -p /data \
