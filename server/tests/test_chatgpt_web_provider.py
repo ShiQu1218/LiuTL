@@ -276,13 +276,13 @@ def test_chatgpt_web_split_retry_is_bounded_per_original_batch(
             content=sse("complete", {"text": "Not JSON at all."}).encode(),
         )
 
-    async def run() -> None:
+    async def run() -> Any:
         provider = ChatGPTWebProvider(
             make_settings(tmp_path),
             transport=httpx.MockTransport(handler),
         )
         try:
-            await provider.translate(
+            return await provider.translate(
                 [SourceSegment(id=f"s{i}", text=f"src {i}") for i in range(8)],
                 source_language="en",
                 target_language="zh-Hant-TW",
@@ -292,10 +292,129 @@ def test_chatgpt_web_split_retry_is_bounded_per_original_batch(
             await provider.close()
 
     # Unbounded, halving 8 segments down to accepted singles would cost 15 calls.
-    with pytest.raises(ChatGPTWebProviderError):
-        asyncio.run(run())
+    result = asyncio.run(run())
 
     assert calls == MAX_CHATGPT_WEB_CALLS_PER_BATCH
+    # Singles accept plain text; segments left when the budget ran out fail alone.
+    assert set(result.translations) == {"s0", "s1"}
+    assert {k: f.code for k, f in result.failures.items()} == {
+        "s2": "invalid_chatgpt_web_response",
+        "s3": "invalid_chatgpt_web_response",
+        **{f"s{i}": "chatgpt_web_retry_budget_exhausted" for i in range(4, 8)},
+    }
+
+
+def _web_ids(request: httpx.Request) -> list[str]:
+    prompt = json.loads(request.content)["prompt"]
+    return [
+        item["id"]
+        for item in json.loads(prompt.split("Input JSON:\n", 1)[1])["items"]
+    ]
+
+
+def _web_complete(ids: list[str]) -> httpx.Response:
+    text = json.dumps({"translations": [{"id": i, "text": f"T-{i}"} for i in ids]})
+    return httpx.Response(
+        200,
+        headers={"content-type": "text/event-stream"},
+        content=sse("complete", {"text": text}).encode(),
+    )
+
+
+def _web_malformed() -> httpx.Response:
+    return httpx.Response(
+        200,
+        headers={"content-type": "text/event-stream"},
+        content=sse("complete", {"text": '{"translations": []}'}).encode(),
+    )
+
+
+def _run_web_translate(tmp_path: Path, handler: Any, ids: list[str]) -> Any:
+    async def run() -> Any:
+        provider = ChatGPTWebProvider(
+            make_settings(tmp_path),
+            transport=httpx.MockTransport(handler),
+        )
+        try:
+            return await provider.translate(
+                [SourceSegment(id=i, text=f"src {i}") for i in ids],
+                source_language="en",
+                target_language="zh-Hant-TW",
+                model="chatgpt-web",
+            )
+        finally:
+            await provider.close()
+
+    return asyncio.run(run())
+
+
+def test_chatgpt_web_keeps_translated_segments_when_one_segment_fails(
+    tmp_path: Path,
+) -> None:
+    seen_ids: list[list[str]] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        ids = _web_ids(request)
+        seen_ids.append(ids)
+        if "b" in ids:
+            return _web_malformed()
+        return _web_complete(ids)
+
+    result = _run_web_translate(tmp_path, handler, ["a", "b", "c"])
+
+    assert dict(result.translations) == {"a": "T-a", "c": "T-c"}
+    assert list(result.failures) == ["b"]
+    assert result.failures["b"].code == "invalid_chatgpt_web_response"
+    # ["b"] gets its one simplified retry, then fails alone.
+    assert seen_ids == [["a", "b", "c"], ["a", "b"], ["a"], ["b"], ["b"], ["c"]]
+
+
+def test_chatgpt_web_session_error_fails_the_rest_without_more_turns(
+    tmp_path: Path,
+) -> None:
+    seen_ids: list[list[str]] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        ids = _web_ids(request)
+        seen_ids.append(ids)
+        if len(ids) > 2:
+            return _web_malformed()
+        if ids == ["a", "b"]:
+            return _web_complete(ids)
+        return httpx.Response(
+            429,
+            json={"error": {"code": "chatgpt_web_rate_limited", "message": "Slow down"}},
+        )
+
+    result = _run_web_translate(tmp_path, handler, ["a", "b", "c", "d", "e"])
+
+    assert dict(result.translations) == {"a": "T-a", "b": "T-b"}
+    assert {k: f.code for k, f in result.failures.items()} == {
+        "c": "chatgpt_web_rate_limited",
+        "d": "chatgpt_web_rate_limited",
+        "e": "chatgpt_web_rate_limited",
+    }
+    assert seen_ids == [["a", "b", "c", "d", "e"], ["a", "b", "c"], ["a", "b"], ["c"]]
+
+
+def test_chatgpt_web_budget_exhaustion_keeps_finished_segments(
+    tmp_path: Path,
+) -> None:
+    calls = 0
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        ids = _web_ids(request)
+        if ids == ["s0"]:
+            return _web_complete(ids)
+        return _web_malformed()
+
+    result = _run_web_translate(tmp_path, handler, [f"s{i}" for i in range(8)])
+
+    assert calls == MAX_CHATGPT_WEB_CALLS_PER_BATCH
+    assert dict(result.translations) == {"s0": "T-s0"}
+    assert set(result.failures) == {f"s{i}" for i in range(1, 8)}
 
 
 @pytest.mark.parametrize("secret", [None, "bridge-secret"])

@@ -9,15 +9,15 @@ from uuid import uuid4
 import httpx
 
 from .config import Settings
-from .glossary import GlossaryCandidate, GlossaryTerm
+from .glossary import GlossaryTerm
 from .lm_studio import (
     LMStudioError,
     SourceSegment,
     TranslationResult,
-    extract_partial_translations,
     parse_translation_result,
 )
 from .models import PrecedingContextItem, TranslationContentType
+from .partial_batch import PartialBatchTranslator, SplitPolicy
 from .prompts import build_translation_system_prompt, build_translation_user_payload
 from .retry_budget import CallBudget
 
@@ -28,6 +28,26 @@ CHATGPT_WEB_MODEL = "chatgpt-web"
 MAX_CHATGPT_WEB_CALLS_PER_BATCH = 6
 _SPLITTABLE_CHATGPT_WEB_ERROR_CODES = frozenset(
     {"invalid_chatgpt_web_response", "incomplete_chatgpt_web_response"}
+)
+# Session-level errors that would fail every remaining turn of the batch too.
+_BATCH_ABORTING_CHATGPT_WEB_ERROR_CODES = frozenset(
+    {
+        "chatgpt_web_authentication_required",
+        "chatgpt_web_bridge_unauthorized",
+        "chatgpt_web_bridge_unavailable",
+        "chatgpt_web_browser_not_ready",
+        "chatgpt_web_browser_unavailable",
+        "chatgpt_web_browser_verification_required",
+        "chatgpt_web_login_timeout",
+        "chatgpt_web_model_unavailable",
+        "chatgpt_web_navigation_failed",
+        "chatgpt_web_navigation_timeout",
+        "chatgpt_web_page_closed",
+        "chatgpt_web_rate_limited",
+        "chatgpt_web_session_expired",
+        "chatgpt_web_timeout",
+        "chatgpt_web_ui_changed",
+    }
 )
 
 
@@ -45,6 +65,13 @@ class ChatGPTWebProviderError(Exception):
         self.code = code
         self.message = message
         self.raw_content = raw_content
+
+
+_SPLIT_POLICY = SplitPolicy(
+    error_type=ChatGPTWebProviderError,
+    splittable_codes=_SPLITTABLE_CHATGPT_WEB_ERROR_CODES,
+    aborting_codes=_BATCH_ABORTING_CHATGPT_WEB_ERROR_CODES,
+)
 
 
 def accepts_chatgpt_web_model(model_id: str) -> bool:
@@ -145,136 +172,35 @@ class ChatGPTWebProvider:
                 "The selected ChatGPT Web model is not supported",
             )
 
-        segment_list = list(segments)
         glossary = tuple(glossary_terms)
         context_items = tuple(preceding_context)
-        return await self._translate_batch(
-            segment_list,
-            source_language=source_language,
-            target_language=target_language,
-            model=model,
-            glossary_terms=glossary,
-            content_type=content_type,
-            collect_term_candidates=collect_term_candidates,
-            preceding_context=context_items,
-            simplified_retry=False,
-            budget=CallBudget(
-                MAX_CHATGPT_WEB_CALLS_PER_BATCH,
-                lambda: ChatGPTWebProviderError(
-                    502,
-                    "chatgpt_web_retry_budget_exhausted",
-                    "ChatGPT Web kept returning unusable output; retry limit reached",
-                ),
+        budget = CallBudget(
+            MAX_CHATGPT_WEB_CALLS_PER_BATCH,
+            lambda: ChatGPTWebProviderError(
+                502,
+                "chatgpt_web_retry_budget_exhausted",
+                "ChatGPT Web kept returning unusable output; retry limit reached",
             ),
         )
 
-    async def _translate_batch(
-        self,
-        segment_list: list[SourceSegment],
-        *,
-        source_language: str,
-        target_language: str,
-        model: str,
-        glossary_terms: tuple[GlossaryTerm, ...],
-        content_type: TranslationContentType,
-        collect_term_candidates: bool,
-        preceding_context: tuple[PrecedingContextItem, ...],
-        simplified_retry: bool,
-        budget: CallBudget,
-    ) -> TranslationResult:
-        expected_sources = {segment.id: segment.text for segment in segment_list}
-        try:
+        async def translate_once(
+            segment_list: list[SourceSegment], collect_candidates: bool
+        ) -> TranslationResult:
             budget.consume()
             return await self._translate_once(
                 segment_list,
                 source_language=source_language,
                 target_language=target_language,
                 model=model,
-                glossary_terms=glossary_terms,
+                glossary_terms=glossary,
                 content_type=content_type,
-                collect_term_candidates=collect_term_candidates,
-                preceding_context=preceding_context,
+                collect_term_candidates=collect_candidates,
+                preceding_context=context_items,
             )
-        except ChatGPTWebProviderError as exc:
-            if (
-                exc.code not in _SPLITTABLE_CHATGPT_WEB_ERROR_CODES
-                or budget.remaining <= 0
-            ):
-                raise
-            if len(segment_list) > 1 and exc.raw_content:
-                partial = extract_partial_translations(
-                    exc.raw_content,
-                    expected_sources,
-                    collect_term_candidates=collect_term_candidates,
-                )
-                if partial is not None and 0 < len(partial.translations) < len(
-                    segment_list
-                ):
-                    remaining = [
-                        segment
-                        for segment in segment_list
-                        if segment.id not in partial.translations
-                    ]
-                    rest = await self._translate_batch(
-                        remaining,
-                        source_language=source_language,
-                        target_language=target_language,
-                        model=model,
-                        glossary_terms=glossary_terms,
-                        content_type=content_type,
-                        collect_term_candidates=collect_term_candidates,
-                        preceding_context=preceding_context,
-                        simplified_retry=False,
-                        budget=budget,
-                    )
-                    merged = {**partial.translations, **rest.translations}
-                    return TranslationResult(
-                        translations={
-                            segment.id: merged[segment.id] for segment in segment_list
-                        },
-                        term_candidates=partial.term_candidates + rest.term_candidates,
-                    )
-            if len(segment_list) > 1:
-                middle = (len(segment_list) + 1) // 2
-                halves: list[TranslationResult] = []
-                for half in (segment_list[:middle], segment_list[middle:]):
-                    halves.append(
-                        await self._translate_batch(
-                            half,
-                            source_language=source_language,
-                            target_language=target_language,
-                            model=model,
-                            glossary_terms=glossary_terms,
-                            content_type=content_type,
-                            collect_term_candidates=collect_term_candidates,
-                            preceding_context=preceding_context,
-                            simplified_retry=False,
-                            budget=budget,
-                        )
-                    )
-                translations: dict[str, str] = {}
-                term_candidates: tuple[GlossaryCandidate, ...] = ()
-                for part in halves:
-                    translations.update(part.translations)
-                    term_candidates += part.term_candidates
-                return TranslationResult(
-                    translations=translations,
-                    term_candidates=term_candidates,
-                )
-            if len(segment_list) == 1 and not simplified_retry:
-                return await self._translate_batch(
-                    segment_list,
-                    source_language=source_language,
-                    target_language=target_language,
-                    model=model,
-                    glossary_terms=glossary_terms,
-                    content_type=content_type,
-                    collect_term_candidates=False,
-                    preceding_context=preceding_context,
-                    simplified_retry=True,
-                    budget=budget,
-                )
-            raise
+
+        return await PartialBatchTranslator(
+            translate_once, _SPLIT_POLICY, budget
+        ).translate(list(segments), collect_term_candidates=collect_term_candidates)
 
     async def _translate_once(
         self,

@@ -10,13 +10,11 @@ import httpx
 
 from .config import Settings
 from .credentials import ProviderCredentialStore
-from .glossary import GlossaryCandidate, GlossaryTerm
+from .glossary import GlossaryTerm
 from .lm_studio import (
     LMStudioError,
-    SegmentFailure,
     SourceSegment,
     TranslationResult,
-    extract_partial_translations,
     parse_translation_result,
 )
 from .models import (
@@ -24,6 +22,7 @@ from .models import (
     TranslationContentType,
     TranslationProvider,
 )
+from .partial_batch import PartialBatchTranslator, SplitPolicy
 from .prompts import (
     build_translation_system_prompt,
     build_translation_user_payload,
@@ -136,15 +135,6 @@ class CloudCallBudget(CallBudget):
             ),
         )
         self.response_format_unsupported = False
-        # A credential, quota or outage error would fail every later call of the
-        # batch too, so remaining segments fail with it instead of being billed.
-        self.abort_error: CloudProviderError | None = None
-
-    def consume(self) -> None:
-        if self.abort_error is not None:
-            error = self.abort_error
-            raise CloudProviderError(error.status_code, error.code, error.message)
-        super().consume()
 
 
 _OPENAI_REASONING_MODEL_PREFIXES = re.compile(r"^o[134](?:$|[._:-])")
@@ -171,6 +161,13 @@ class CloudProviderError(Exception):
         self.raw_content = raw_content
         self.upstream_status_code = upstream_status_code
         self.upstream_body = upstream_body
+
+
+_CLOUD_SPLIT_POLICY = SplitPolicy(
+    error_type=CloudProviderError,
+    splittable_codes=_SPLITTABLE_CLOUD_ERROR_CODES,
+    aborting_codes=_BATCH_ABORTING_CLOUD_ERROR_CODES,
+)
 
 
 def _is_reasoning_model(model: str) -> bool:
@@ -353,169 +350,28 @@ class CloudProviderClient:
                 "provider_credential_missing",
                 "No API credential has been stored for the selected cloud provider",
             )
-        result = await self._translate_batch(
-            provider,
-            segment_list,
-            api_key=api_key,
-            source_language=source_language,
-            target_language=target_language,
-            model=model,
-            glossary_terms=glossary,
-            content_type=content_type,
-            collect_term_candidates=collect_term_candidates,
-            preceding_context=context_items,
-            simplified_retry=False,
-            budget=budget if budget is not None else CloudCallBudget(),
-        )
-        if result.failures and not result.translations:
-            first = next(iter(result.failures.values()))
-            raise CloudProviderError(first.status_code, first.code, first.message)
-        return result
+        call_budget = budget if budget is not None else CloudCallBudget()
 
-    async def _translate_part(
-        self,
-        provider: TranslationProvider,
-        segment_list: list[SourceSegment],
-        *,
-        budget: CloudCallBudget,
-        **options: Any,
-    ) -> TranslationResult:
-        """Translate a sub-batch, turning its error into per-segment failures."""
-        try:
-            return await self._translate_batch(
-                provider, segment_list, budget=budget, **options
-            )
-        except CloudProviderError as exc:
-            if exc.code in _BATCH_ABORTING_CLOUD_ERROR_CODES and budget.abort_error is None:
-                budget.abort_error = exc
-            failure = SegmentFailure(exc.status_code, exc.code, exc.message)
-            return TranslationResult(
-                translations={},
-                failures={segment.id: failure for segment in segment_list},
-            )
-
-    async def _translate_batch(
-        self,
-        provider: TranslationProvider,
-        segment_list: list[SourceSegment],
-        *,
-        api_key: str,
-        source_language: str,
-        target_language: str,
-        model: str,
-        glossary_terms: tuple[GlossaryTerm, ...],
-        content_type: TranslationContentType,
-        collect_term_candidates: bool,
-        preceding_context: tuple[PrecedingContextItem, ...],
-        simplified_retry: bool,
-        budget: CloudCallBudget,
-    ) -> TranslationResult:
-        expected_sources = {segment.id: segment.text for segment in segment_list}
-        try:
+        async def translate_once(
+            part: list[SourceSegment], collect_candidates: bool
+        ) -> TranslationResult:
             return await self._translate_once(
                 provider,
-                segment_list,
+                part,
                 api_key=api_key,
                 source_language=source_language,
                 target_language=target_language,
                 model=model,
-                glossary_terms=glossary_terms,
+                glossary_terms=glossary,
                 content_type=content_type,
-                collect_term_candidates=collect_term_candidates,
-                preceding_context=preceding_context,
-                budget=budget,
+                collect_term_candidates=collect_candidates,
+                preceding_context=context_items,
+                budget=call_budget,
             )
-        except CloudProviderError as exc:
-            if exc.code not in _SPLITTABLE_CLOUD_ERROR_CODES:
-                raise
-            if len(segment_list) > 1 and exc.raw_content:
-                partial = extract_partial_translations(
-                    exc.raw_content,
-                    expected_sources,
-                    collect_term_candidates=collect_term_candidates,
-                )
-                if partial is not None and 0 < len(partial.translations) < len(
-                    segment_list
-                ):
-                    remaining = [
-                        segment
-                        for segment in segment_list
-                        if segment.id not in partial.translations
-                    ]
-                    rest = await self._translate_part(
-                        provider,
-                        remaining,
-                        api_key=api_key,
-                        source_language=source_language,
-                        target_language=target_language,
-                        model=model,
-                        glossary_terms=glossary_terms,
-                        content_type=content_type,
-                        collect_term_candidates=collect_term_candidates,
-                        preceding_context=preceding_context,
-                        simplified_retry=False,
-                        budget=budget,
-                    )
-                    merged = {**partial.translations, **rest.translations}
-                    return TranslationResult(
-                        translations={
-                            segment.id: merged[segment.id]
-                            for segment in segment_list
-                            if segment.id in merged
-                        },
-                        term_candidates=partial.term_candidates + rest.term_candidates,
-                        failures=rest.failures,
-                    )
-            if budget.remaining <= 0:
-                raise
-            if len(segment_list) > 1:
-                middle = (len(segment_list) + 1) // 2
-                halves: list[TranslationResult] = []
-                for half in (segment_list[:middle], segment_list[middle:]):
-                    halves.append(
-                        await self._translate_part(
-                            provider,
-                            half,
-                            api_key=api_key,
-                            source_language=source_language,
-                            target_language=target_language,
-                            model=model,
-                            glossary_terms=glossary_terms,
-                            content_type=content_type,
-                            collect_term_candidates=collect_term_candidates,
-                            preceding_context=preceding_context,
-                            simplified_retry=False,
-                            budget=budget,
-                        )
-                    )
-                translations: dict[str, str] = {}
-                failures: dict[str, SegmentFailure] = {}
-                term_candidates: tuple[GlossaryCandidate, ...] = ()
-                for part in halves:
-                    translations.update(part.translations)
-                    failures.update(part.failures)
-                    term_candidates += part.term_candidates
-                return TranslationResult(
-                    translations=translations,
-                    term_candidates=term_candidates,
-                    failures=failures,
-                )
-            if len(segment_list) == 1 and not simplified_retry:
-                return await self._translate_batch(
-                    provider,
-                    segment_list,
-                    api_key=api_key,
-                    source_language=source_language,
-                    target_language=target_language,
-                    model=model,
-                    glossary_terms=glossary_terms,
-                    content_type=content_type,
-                    collect_term_candidates=False,
-                    preceding_context=preceding_context,
-                    simplified_retry=True,
-                    budget=budget,
-                )
-            raise
+
+        return await PartialBatchTranslator(
+            translate_once, _CLOUD_SPLIT_POLICY, call_budget
+        ).translate(segment_list, collect_term_candidates=collect_term_candidates)
 
     async def _translate_once(
         self,
