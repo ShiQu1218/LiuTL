@@ -42,12 +42,17 @@ private const val MODEL_LIST_TIMEOUT_SECONDS = 20L
 private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
 private val SPLITTABLE_ERROR_CODES = setOf("invalid_model_response", "incomplete_model_response")
 
-// Auth (403 maps to 401), wrong endpoint, rate limit. Timeouts also abort: unlike the server's
-// cloud path there is no request deadline here, so each further call could wait minutes.
-private val BATCH_WIDE_HTTP_STATUS_CODES = setOf(401, 404, 408, 429, 504)
+// Auth (403 maps to 401), no balance, wrong endpoint, rate limit.
+private val BATCH_WIDE_HTTP_STATUS_CODES = setOf(401, 402, 404, 429)
 
-private fun TranslationApiException.isBatchWide(): Boolean =
+/**
+ * Errors that would fail every later call of the batch too. The phone's own read timeout also
+ * counts: unlike the server's cloud path there is no request deadline here, so each further
+ * call could wait minutes. A gateway 504/524 can be one long part, so it does not.
+ */
+internal fun TranslationApiException.isBatchWide(): Boolean =
     isConnectionFailure ||
+        cause is InterruptedIOException ||
         httpStatusCode in BATCH_WIDE_HTTP_STATUS_CODES ||
         apiErrorCode == "retry_budget_exhausted"
 
