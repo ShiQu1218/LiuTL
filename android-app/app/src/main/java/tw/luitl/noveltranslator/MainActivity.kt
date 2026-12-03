@@ -146,6 +146,9 @@ import tw.luitl.noveltranslator.browser.BrowsingMode
 import tw.luitl.noveltranslator.browser.BrowserDownload
 import tw.luitl.noveltranslator.browser.BrowserDownloadManager
 import tw.luitl.noveltranslator.browser.BrowserDownloadStatus
+import tw.luitl.noveltranslator.ui.AppUpdatePromptDialog
+import tw.luitl.noveltranslator.ui.AppUpdateSettingsSection
+import tw.luitl.noveltranslator.ui.AppUpdateViewModel
 import tw.luitl.noveltranslator.ui.BookmarkUi
 import tw.luitl.noveltranslator.ui.BrowserChromeScrollTracker
 import tw.luitl.noveltranslator.ui.BrowserMenu
@@ -193,6 +196,9 @@ class MainActivity : ComponentActivity() {
     private val localModelViewModel by viewModels<LocalModelViewModel> {
         LocalModelViewModel.factory(application as NovelTranslatorApplication)
     }
+    private val appUpdateViewModel by viewModels<AppUpdateViewModel> {
+        AppUpdateViewModel.factory(application as NovelTranslatorApplication)
+    }
     private var activeBrowserBinding: BrowserBinding? = null
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -201,6 +207,7 @@ class MainActivity : ComponentActivity() {
                 BrowserScreen(
                     viewModel = viewModel,
                     localModelViewModel = localModelViewModel,
+                    appUpdateViewModel = appUpdateViewModel,
                     onActiveBrowserChanged = { binding -> activeBrowserBinding = binding },
                 )
             }
@@ -249,13 +256,28 @@ private const val MAX_TAB_THUMBNAILS_IN_MEMORY = 24
 private fun BrowserScreen(
     viewModel: NovelViewModel,
     localModelViewModel: LocalModelViewModel,
+    appUpdateViewModel: AppUpdateViewModel,
     onActiveBrowserChanged: (BrowserBinding?) -> Unit,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val updateState by appUpdateViewModel.uiState.collectAsStateWithLifecycle()
     val localStats by LlamaSession.instance.stats.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val focusManager = LocalFocusManager.current
     val coroutineScope = rememberCoroutineScope()
+    val unknownSourcesLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult(),
+    ) {
+        appUpdateViewModel.onInstallPermissionResult()
+    }
+    LaunchedEffect(appUpdateViewModel) {
+        appUpdateViewModel.checkOnStartupIfEligible()
+    }
+    LaunchedEffect(updateState.pendingPermissionIntent) {
+        val intent = updateState.pendingPermissionIntent ?: return@LaunchedEffect
+        appUpdateViewModel.consumePendingPermissionIntent()
+        unknownSourcesLauncher.launch(intent)
+    }
     val downloadManager = remember(context) { BrowserDownloadManager(context) }
     val webClipboard = remember(context) { WebContentClipboard(context) }
     var browserBinding by remember { mutableStateOf<BrowserBinding?>(null) }
@@ -627,6 +649,7 @@ private fun BrowserScreen(
         TranslationSettingsSheet(
             state = state,
             localModelViewModel = localModelViewModel,
+            appUpdateViewModel = appUpdateViewModel,
             onDismiss = ::dismissTranslationSettings,
             onProviderChanged = viewModel::onTranslationProviderChanged,
             onModelChanged = viewModel::onModelNameChanged,
@@ -646,6 +669,15 @@ private fun BrowserScreen(
             onRequestClearCache = viewModel::requestClearCache,
         )
     }
+
+    AppUpdatePromptDialog(
+        state = updateState,
+        onDownloadAndInstall = appUpdateViewModel::downloadAndInstall,
+        onRequestInstallPermission = appUpdateViewModel::requestInstallPermissionSettings,
+        onRetryInstall = appUpdateViewModel::retryInstall,
+        onDismiss = appUpdateViewModel::dismissUpdateDialog,
+        onSkipVersion = appUpdateViewModel::skipVersion,
+    )
 
     if (showCookieManager && activeBrowser != null) {
         CookieManagerSheet(
@@ -2522,6 +2554,7 @@ private fun CookiePreferenceRow(
 private fun TranslationSettingsSheet(
     state: NovelUiState,
     localModelViewModel: LocalModelViewModel,
+    appUpdateViewModel: AppUpdateViewModel,
     onDismiss: () -> Unit,
     onProviderChanged: (TranslationProvider) -> Unit,
     onModelChanged: (String) -> Unit,
@@ -2781,6 +2814,8 @@ private fun TranslationSettingsSheet(
                     }
                 }
             }
+            item { HorizontalDivider() }
+            item { AppUpdateSettingsSection(appUpdateViewModel) }
         }
     }
 }

@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import androidx.datastore.core.DataStore
@@ -64,6 +65,14 @@ data class AppSettings(
     val directApiKey: String = "",
 )
 
+/** Settings for in-app GitHub Releases update checking and optional private-repo auth. */
+data class AppUpdateSettings(
+    val githubUpdateToken: String = "",
+    val autoCheckUpdates: Boolean = true,
+    val lastUpdateCheckEpochMs: Long = 0L,
+    val skippedUpdateVersion: String = "",
+)
+
 /** The base URL that requests for the selected provider go to. */
 val AppSettings.requestBaseUrl: String
     get() = if (translationProvider.isDirectApi) directApiBaseUrl else serverBaseUrl
@@ -111,6 +120,8 @@ internal interface SettingsStore {
     suspend fun write(settings: AppSettings)
     val localModels: Flow<LocalModelSettings>
     suspend fun updateLocalModels(transform: (LocalModelSettings) -> LocalModelSettings)
+    val updateSettings: Flow<AppUpdateSettings>
+    suspend fun updateAppUpdateSettings(transform: (AppUpdateSettings) -> AppUpdateSettings)
 }
 
 internal class DataStoreSettingsStore(
@@ -139,6 +150,13 @@ internal class DataStoreSettingsStore(
         val novelTerminologyMemoryEnabled = booleanPreferencesKey("novel_terminology_memory_enabled")
         val savedModelNames = stringPreferencesKey("saved_model_names")
         val localModels = stringPreferencesKey("local_models")
+        val githubUpdateToken = SecretKeys(
+            encrypted = stringPreferencesKey("github_update_token_encrypted"),
+            legacyPlaintext = null,
+        )
+        val autoCheckUpdates = booleanPreferencesKey("auto_check_updates")
+        val lastUpdateCheckEpochMs = longPreferencesKey("last_update_check_epoch_ms")
+        val skippedUpdateVersion = stringPreferencesKey("skipped_update_version")
         // Version 0.2.4 stored cloud API keys in the app. Remove these legacy keys as
         // soon as settings are opened; cloud credentials now live only on the server.
         val legacyGeminiApiKey = stringPreferencesKey("gemini_api_key")
@@ -157,6 +175,38 @@ internal class DataStoreSettingsStore(
         }
     }
 
+    override val updateSettings: Flow<AppUpdateSettings> = dataStore.data
+        .catch { error ->
+            if (error is IOException) emit(emptyPreferences()) else throw error
+        }
+        .map(::readUpdateSettings)
+
+    override suspend fun updateAppUpdateSettings(
+        transform: (AppUpdateSettings) -> AppUpdateSettings,
+    ) {
+        dataStore.edit { preferences ->
+            val updated = transform(readUpdateSettings(preferences))
+            writeSecret(preferences, Keys.githubUpdateToken, updated.githubUpdateToken.trim())
+            preferences[Keys.autoCheckUpdates] = updated.autoCheckUpdates
+            preferences[Keys.lastUpdateCheckEpochMs] = updated.lastUpdateCheckEpochMs.coerceAtLeast(0L)
+            val skipped = updated.skippedUpdateVersion.trim()
+            if (skipped.isEmpty()) {
+                preferences.remove(Keys.skippedUpdateVersion)
+            } else {
+                preferences[Keys.skippedUpdateVersion] = skipped
+            }
+        }
+    }
+
+    private fun readUpdateSettings(preferences: Preferences): AppUpdateSettings = AppUpdateSettings(
+        githubUpdateToken = readSecret(preferences, Keys.githubUpdateToken).trim(),
+        autoCheckUpdates = runCatching { preferences[Keys.autoCheckUpdates] }.getOrNull() ?: true,
+        lastUpdateCheckEpochMs = runCatching { preferences[Keys.lastUpdateCheckEpochMs] }
+            .getOrNull()?.coerceAtLeast(0L) ?: 0L,
+        skippedUpdateVersion = runCatching { preferences[Keys.skippedUpdateVersion] }
+            .getOrNull()?.trim().orEmpty(),
+    )
+
     override val settings: Flow<AppSettings> = dataStore.data
         .catch { error ->
             if (error is IOException) emit(emptyPreferences()) else throw error
@@ -173,7 +223,8 @@ internal class DataStoreSettingsStore(
                     runCatching { preferences[Keys.translationProvider] }.getOrNull(),
                 ) == TranslationProvider.OPENAI_COMPATIBLE
             val hasLegacyPlaintextSecret = listOf(Keys.apiToken, Keys.directApiKey).any {
-                runCatching { preferences[it.legacyPlaintext] }.getOrNull() != null
+                val legacyKey = it.legacyPlaintext ?: return@any false
+                runCatching { preferences[legacyKey] }.getOrNull() != null
             }
             if (
                 preferences[Keys.legacyGeminiApiKey] != null ||
@@ -248,9 +299,10 @@ internal class DataStoreSettingsStore(
         }
 
     private fun hasDirectCredentials(preferences: Preferences): Boolean = runCatching {
+        val legacyKey = Keys.directApiKey.legacyPlaintext
         preferences[Keys.directApiBaseUrl] != null ||
             preferences[Keys.directApiKey.encrypted] != null ||
-            preferences[Keys.directApiKey.legacyPlaintext] != null
+            (legacyKey != null && preferences[legacyKey] != null)
     }.getOrDefault(false)
 
     override suspend fun write(settings: AppSettings) {
@@ -292,7 +344,8 @@ internal class DataStoreSettingsStore(
             return runCatching { secretCipher.decrypt(encrypted) }.getOrDefault("")
         }
         // Only visible until the migration edit in [settings] completes.
-        return runCatching { preferences[keys.legacyPlaintext] }.getOrNull().orEmpty()
+        val legacyKey = keys.legacyPlaintext ?: return ""
+        return runCatching { preferences[legacyKey] }.getOrNull().orEmpty()
     }
 
     /**
@@ -301,7 +354,8 @@ internal class DataStoreSettingsStore(
      * still readable) and migration is retried on the next read instead of failing settings.
      */
     private fun migrateLegacySecret(preferences: MutablePreferences, keys: SecretKeys) {
-        val legacy = preferences[keys.legacyPlaintext] ?: return
+        val legacyKey = keys.legacyPlaintext ?: return
+        val legacy = preferences[legacyKey] ?: return
         runCatching { writeSecret(preferences, keys, legacy) }
     }
 
@@ -314,21 +368,25 @@ internal class DataStoreSettingsStore(
             stored != null && runCatching { secretCipher.decrypt(stored) }.isFailure -> Unit
             else -> preferences.remove(keys.encrypted)
         }
-        preferences.remove(keys.legacyPlaintext)
+        keys.legacyPlaintext?.let { preferences.remove(it) }
     }
 
     private fun moveSecret(preferences: MutablePreferences, from: SecretKeys, to: SecretKeys) {
         preferences[from.encrypted]?.let { preferences[to.encrypted] = it }
-        preferences[from.legacyPlaintext]?.let { preferences[to.legacyPlaintext] = it }
+        val fromLegacy = from.legacyPlaintext
+        val toLegacy = to.legacyPlaintext
+        if (fromLegacy != null && toLegacy != null) {
+            preferences[fromLegacy]?.let { preferences[toLegacy] = it }
+        }
         preferences.remove(from.encrypted)
-        preferences.remove(from.legacyPlaintext)
+        fromLegacy?.let { preferences.remove(it) }
     }
 }
 
-/** Where one credential lives: its encrypted value, and the plaintext key of releases <= 0.2.5. */
+/** Where one credential lives: its encrypted value, and optional plaintext key of releases <= 0.2.5. */
 private class SecretKeys(
     val encrypted: Preferences.Key<String>,
-    val legacyPlaintext: Preferences.Key<String>,
+    val legacyPlaintext: Preferences.Key<String>? = null,
 )
 
 /**
@@ -386,6 +444,12 @@ class SettingsRepository private constructor(
 
     suspend fun updateLocalModels(transform: (LocalModelSettings) -> LocalModelSettings) {
         store.updateLocalModels(transform)
+    }
+
+    val updateSettings: Flow<AppUpdateSettings> = store.updateSettings.distinctUntilChanged()
+
+    suspend fun updateAppUpdateSettings(transform: (AppUpdateSettings) -> AppUpdateSettings) {
+        store.updateAppUpdateSettings(transform)
     }
 
     /**

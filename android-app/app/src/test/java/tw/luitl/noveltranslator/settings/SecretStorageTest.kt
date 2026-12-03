@@ -14,6 +14,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -130,6 +131,47 @@ class SecretStorageTest {
         assertEquals("sk-legacy-direct", settings.directApiKey)
         assertEquals("", settings.apiToken)
         assertFalse(rawValues().any { it.toString().contains("sk-legacy-direct") })
+    }
+
+    @Test
+    fun `github update token is encrypted at rest and preserved on unrelated saves`() = runBlocking {
+        val repository = SettingsRepository(DataStoreSettingsStore(dataStore, ReversingCipher))
+
+        repository.updateAppUpdateSettings {
+            it.copy(
+                githubUpdateToken = "github_pat_secret_readonly",
+                autoCheckUpdates = false,
+                lastUpdateCheckEpochMs = 123456L,
+                skippedUpdateVersion = "v0.2.6",
+            )
+        }
+
+        assertFalse(rawValues().any { it.toString().contains("github_pat_secret_readonly") })
+        assertTrue(
+            dataStore.data.first()[stringPreferencesKey("github_update_token_encrypted")] != null,
+        )
+        assertEquals("github_pat_secret_readonly", repository.updateSettings.first().githubUpdateToken)
+        assertEquals(false, repository.updateSettings.first().autoCheckUpdates)
+        assertEquals(123456L, repository.updateSettings.first().lastUpdateCheckEpochMs)
+        assertEquals("v0.2.6", repository.updateSettings.first().skippedUpdateVersion)
+
+        // Unrelated AppSettings save must preserve encrypted GitHub token and update settings.
+        repository.save(AppSettings(targetLanguage = "ja"))
+        val afterUnrelated = repository.updateSettings.first()
+        assertEquals("github_pat_secret_readonly", afterUnrelated.githubUpdateToken)
+        assertEquals(false, afterUnrelated.autoCheckUpdates)
+        assertEquals(123456L, afterUnrelated.lastUpdateCheckEpochMs)
+        assertEquals("v0.2.6", afterUnrelated.skippedUpdateVersion)
+
+        // Undecryptable GitHub token reads as empty and is preserved on unrelated update save.
+        val unavailable = SettingsRepository(DataStoreSettingsStore(dataStore, BrokenCipher))
+        assertEquals("", unavailable.updateSettings.first().githubUpdateToken)
+        unavailable.updateAppUpdateSettings { it.copy(autoCheckUpdates = true) }
+
+        val recovered = SettingsRepository(DataStoreSettingsStore(dataStore, ReversingCipher))
+            .updateSettings.first()
+        assertEquals("github_pat_secret_readonly", recovered.githubUpdateToken)
+        assertEquals(true, recovered.autoCheckUpdates)
     }
 }
 

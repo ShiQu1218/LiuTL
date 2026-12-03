@@ -613,9 +613,15 @@ private class MemorySettingsStore(initial: AppSettings = AppSettings()) : Settin
     override val settings: Flow<AppSettings> = state
     private val models = MutableStateFlow(LocalModelSettings())
     override val localModels: Flow<LocalModelSettings> = models
+    private val updates = MutableStateFlow(AppUpdateSettings())
+    override val updateSettings: Flow<AppUpdateSettings> = updates
 
     override suspend fun updateLocalModels(transform: (LocalModelSettings) -> LocalModelSettings) {
         models.value = transform(models.value)
+    }
+
+    override suspend fun updateAppUpdateSettings(transform: (AppUpdateSettings) -> AppUpdateSettings) {
+        updates.value = transform(updates.value)
     }
 
     override suspend fun write(settings: AppSettings) {
