@@ -127,6 +127,10 @@ jobs:
             -o requirements.lock --quiet \
             --custom-compile-command "uv pip compile pyproject.toml --universal --generate-hashes --python-version 3.11 -o requirements.lock"
           git diff --exit-code requirements.lock
+      - name: Docker image builds from the lock
+        run: |
+          docker build -t novel-translator-server:ci .
+          docker run --rm novel-translator-server:ci python -c "import app.main"
       # Audits read the live advisory database on purpose: a new CVE in a dependency should block merges.
       - name: Audit locked runtime dependencies
         run: pip-audit --require-hashes --disable-pip -r requirements.lock
@@ -135,7 +139,3 @@ jobs:
           python -m venv /tmp/audit-env
           /tmp/audit-env/bin/pip install -q ".[chatgpt-web,test]"
           pip-audit --path "$(/tmp/audit-env/bin/python -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')"
-      - name: Docker image builds from the lock
-        run: |
-          docker build -t novel-translator-server:ci .
-          docker run --rm novel-translator-server:ci python -c "import app.main"
