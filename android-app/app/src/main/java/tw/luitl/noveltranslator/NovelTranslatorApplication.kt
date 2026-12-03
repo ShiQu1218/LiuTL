@@ -20,6 +20,11 @@ import tw.luitl.noveltranslator.local.LlamaLocalTranslator
 import tw.luitl.noveltranslator.local.ModelRepository
 import tw.luitl.noveltranslator.settings.SettingsRepository
 import tw.luitl.noveltranslator.translation.TranslationEngine
+import tw.luitl.noveltranslator.update.AndroidApkInstallLauncher
+import tw.luitl.noveltranslator.update.AndroidApkPackageVerifier
+import tw.luitl.noveltranslator.update.ApkInstallLauncher
+import tw.luitl.noveltranslator.update.AppUpdateClient
+import tw.luitl.noveltranslator.update.GitHubReleaseUpdateClient
 import tw.luitl.noveltranslator.web.PrivateBrowsingProfile
 import java.io.File
 import java.util.concurrent.TimeUnit
@@ -50,6 +55,13 @@ class NovelTranslatorApplication : Application() {
     val webViewStateStore by lazy { PersistentWebViewStateStore(this) }
     val tabThumbnailStore by lazy { TabThumbnailStore(File(cacheDir, "tab-thumbnails")) }
     val modelRepository by lazy { ModelRepository(this, settingsRepository, httpClient) }
+    val appUpdateClient: AppUpdateClient by lazy {
+        GitHubReleaseUpdateClient(
+            httpClient = httpClient,
+            apkPackageVerifier = AndroidApkPackageVerifier(this),
+        )
+    }
+    val apkInstallLauncher: ApkInstallLauncher by lazy { AndroidApkInstallLauncher(this) }
 
     private val httpClient by lazy {
         OkHttpClient.Builder()

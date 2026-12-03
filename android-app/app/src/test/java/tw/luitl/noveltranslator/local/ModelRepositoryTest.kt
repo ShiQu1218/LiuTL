@@ -24,6 +24,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import tw.luitl.noveltranslator.settings.AppSettings
+import tw.luitl.noveltranslator.settings.AppUpdateSettings
 import tw.luitl.noveltranslator.settings.SettingsRepository
 import tw.luitl.noveltranslator.settings.SettingsStore
 
@@ -306,9 +307,13 @@ class ModelRepositoryTest {
     private class MemoryModelStore : SettingsStore {
         override val settings = MutableStateFlow(AppSettings())
         override val localModels = MutableStateFlow(LocalModelSettings())
+        override val updateSettings = MutableStateFlow(AppUpdateSettings())
         override suspend fun write(settings: AppSettings) { this.settings.value = settings }
         override suspend fun updateLocalModels(transform: (LocalModelSettings) -> LocalModelSettings) {
             localModels.value = transform(localModels.value)
+        }
+        override suspend fun updateAppUpdateSettings(transform: (AppUpdateSettings) -> AppUpdateSettings) {
+            updateSettings.value = transform(updateSettings.value)
         }
     }
 

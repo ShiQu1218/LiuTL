@@ -32,6 +32,7 @@ import tw.luitl.noveltranslator.local.ModelRepository
 import tw.luitl.noveltranslator.local.PendingModelDownload
 import tw.luitl.noveltranslator.local.RemoteModelFile
 import tw.luitl.noveltranslator.settings.AppSettings
+import tw.luitl.noveltranslator.settings.AppUpdateSettings
 import tw.luitl.noveltranslator.settings.SettingsRepository
 import tw.luitl.noveltranslator.settings.SettingsStore
 
@@ -144,9 +145,13 @@ class LocalModelViewModelTest {
     private class MemoryStore : SettingsStore {
         override val settings = MutableStateFlow(AppSettings())
         override val localModels = MutableStateFlow(LocalModelSettings())
+        override val updateSettings = MutableStateFlow(AppUpdateSettings())
         override suspend fun write(settings: AppSettings) { this.settings.value = settings }
         override suspend fun updateLocalModels(transform: (LocalModelSettings) -> LocalModelSettings) {
             localModels.value = transform(localModels.value)
+        }
+        override suspend fun updateAppUpdateSettings(transform: (AppUpdateSettings) -> AppUpdateSettings) {
+            updateSettings.value = transform(updateSettings.value)
         }
     }
 }
