@@ -9,6 +9,9 @@ class CallBudget:
     def __init__(self, limit: int, on_exhausted: Callable[[], Exception]) -> None:
         self.remaining = limit
         self._on_exhausted = on_exhausted
+        # Set by an outage, credential or quota error that would fail every later
+        # call too; the rest of the batch then fails with it without being sent.
+        self.abort_error: Exception | None = None
 
     def consume(self) -> None:
         if self.remaining <= 0:

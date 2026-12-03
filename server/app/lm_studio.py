@@ -64,6 +64,8 @@ class TranslationResult(Mapping[str, str]):
 _SPLITTABLE_ERROR_CODES = frozenset(
     {"invalid_lm_studio_response", "incomplete_lm_studio_response"}
 )
+# Errors that would fail every remaining call of the batch, not just one segment.
+_BATCH_ABORTING_ERROR_CODES = frozenset({"lm_studio_unavailable", "lm_studio_timeout"})
 
 
 class LMStudioError(Exception):
@@ -171,12 +173,18 @@ class LMStudioClient:
         preceding_context: Iterable[PrecedingContextItem] = (),
     ) -> TranslationResult:
         """Translate a batch, splitting it in half when the model output is
-        incomplete or malformed so smaller requests can still succeed."""
+        incomplete or malformed so smaller requests can still succeed. Segments
+        that still fail are returned as failures next to the translated ones."""
 
-        segment_list = list(segments)
+        # Imported here because partial_batch builds on this module's types.
+        from .partial_batch import PartialBatchTranslator, SplitPolicy
+
         glossary = tuple(glossary_terms)
         context_items = tuple(preceding_context)
-        try:
+
+        async def translate_once(
+            segment_list: list[SourceSegment], collect_candidates: bool
+        ) -> TranslationResult:
             return await self._translate_once(
                 segment_list,
                 source_language=source_language,
@@ -184,35 +192,19 @@ class LMStudioClient:
                 model=model,
                 glossary_terms=glossary,
                 content_type=content_type,
-                collect_term_candidates=collect_term_candidates,
+                collect_term_candidates=collect_candidates,
                 preceding_context=context_items,
             )
-        except LMStudioError as exc:
-            if len(segment_list) <= 1 or exc.code not in _SPLITTABLE_ERROR_CODES:
-                raise
 
-        middle = (len(segment_list) + 1) // 2
-        halves: list[TranslationResult] = []
-        for half in (segment_list[:middle], segment_list[middle:]):
-            halves.append(
-                await self.translate(
-                    half,
-                    source_language=source_language,
-                    target_language=target_language,
-                    model=model,
-                    glossary_terms=glossary,
-                    content_type=content_type,
-                    collect_term_candidates=collect_term_candidates,
-                    preceding_context=context_items,
-                )
-            )
-        translations: dict[str, str] = {}
-        term_candidates: tuple[GlossaryCandidate, ...] = ()
-        for part in halves:
-            translations.update(part.translations)
-            term_candidates += part.term_candidates
-        return TranslationResult(
-            translations=translations, term_candidates=term_candidates
+        policy = SplitPolicy(
+            error_type=LMStudioError,
+            splittable_codes=_SPLITTABLE_ERROR_CODES,
+            aborting_codes=_BATCH_ABORTING_ERROR_CODES,
+            simplified_retry=False,
+        )
+        # No call budget: local inference is free and halving bounds the calls.
+        return await PartialBatchTranslator(translate_once, policy, None).translate(
+            list(segments), collect_term_candidates=collect_term_candidates
         )
 
     async def _translate_once(

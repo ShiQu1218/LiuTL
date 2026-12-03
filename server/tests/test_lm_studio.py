@@ -269,20 +269,64 @@ def test_translate_single_segment_failure_is_reported() -> None:
     assert calls == [["a"]]
 
 
-def test_translate_failure_inside_split_is_reported() -> None:
+def test_translate_keeps_translated_segments_when_one_split_part_fails() -> None:
     def respond(ids: list[str]) -> httpx.Response:
         if ids == ["a"]:
             return complete(ids)
         return chat_reply([])
 
     client, calls = make_split_client(respond)
+    result = run_translate(client, segments("a", "b"))
+
+    assert dict(result.translations) == {"a": "T-a"}
+    assert list(result.failures) == ["b"]
+    assert result.failures["b"].status_code == 502
+    assert result.failures["b"].code == "invalid_lm_studio_response"
+    assert calls == [["a", "b"], ["a"], ["b"]]
+
+
+def test_translate_raises_when_every_split_part_fails() -> None:
+    client, calls = make_split_client(lambda ids: chat_reply([]))
 
     with pytest.raises(LMStudioError) as error:
         run_translate(client, segments("a", "b"))
 
-    assert error.value.status_code == 502
     assert error.value.code == "invalid_lm_studio_response"
     assert calls == [["a", "b"], ["a"], ["b"]]
+
+
+def test_translate_outage_inside_split_fails_the_rest_without_calling() -> None:
+    calls: list[list[str]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        payload = json.loads(request.content)
+        ids = [
+            item["id"]
+            for item in json.loads(payload["messages"][1]["content"])["items"]
+        ]
+        calls.append(ids)
+        if len(ids) > 2:
+            return chat_reply([])
+        if ids == ["a", "b"]:
+            return complete(ids)
+        raise httpx.ReadTimeout("slow", request=request)
+
+    client = LMStudioClient(
+        Settings(_env_file=None), transport=httpx.MockTransport(handler)
+    )
+    result = run_translate(client, segments("a", "b", "c", "d", "e", "f", "g", "h"))
+
+    assert dict(result.translations) == {"a": "T-a", "b": "T-b"}
+    assert {k: f.code for k, f in result.failures.items()} == {
+        k: "lm_studio_timeout" for k in ("c", "d", "e", "f", "g", "h")
+    }
+    # The timeout on ["c", "d"] stops the batch: ["e", ...] is never sent.
+    assert calls == [
+        ["a", "b", "c", "d", "e", "f", "g", "h"],
+        ["a", "b", "c", "d"],
+        ["a", "b"],
+        ["c", "d"],
+    ]
 
 
 def test_translate_does_not_split_on_unavailable() -> None:

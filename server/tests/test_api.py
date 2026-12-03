@@ -800,9 +800,9 @@ def test_truncated_lm_output_is_never_cached(tmp_path: Path) -> None:
     assert first.status_code == 502
     assert second.status_code == 502
     assert first.json()["error"]["code"] == "incomplete_lm_studio_response"
-    # Each request tries the pair, then the first segment alone.
-    assert calls == 4
-    assert requested_models == ["alternate-model"] * 4
+    # Each request tries the pair, then each segment alone.
+    assert calls == 6
+    assert requested_models == ["alternate-model"] * 6
 
 
 def test_ready_rejects_unavailable_model(tmp_path: Path) -> None:
@@ -1036,3 +1036,58 @@ def test_token_protected_wildcard_bind_accepts_any_host(tmp_path: Path) -> None:
         response = client.get("/health", headers={"Host": "100.64.0.10:8787"})
 
     assert response.status_code == 200
+
+
+def test_translate_returns_per_item_failures_for_local_server(tmp_path: Path) -> None:
+    calls: list[list[str]] = []
+    refuse = {"text": "第二段"}
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        items = json.loads(body["messages"][-1]["content"])["items"]
+        calls.append([item["text"] for item in items])
+        if any(item["text"] == refuse["text"] for item in items):
+            translated: list[dict[str, str]] = []
+        else:
+            translated = [{"id": i["id"], "text": f"繁中：{i['text']}"} for i in items]
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "finish_reason": "stop",
+                        "message": {
+                            "content": json.dumps(
+                                {"translations": translated}, ensure_ascii=False
+                            )
+                        },
+                    }
+                ]
+            },
+        )
+
+    settings = make_settings(tmp_path)
+    with TestClient(
+        create_app(settings, lm_transport=httpx.MockTransport(handler)),
+        base_url="http://127.0.0.1",
+    ) as client:
+        first = client.post("/v1/translate", json=request_body())
+        refuse["text"] = "never"
+        calls.clear()
+        second = client.post("/v1/translate", json=request_body())
+
+    assert first.status_code == 200
+    items = {item["id"]: item for item in first.json()["translations"]}
+    assert items["p-1"] == {
+        "id": "p-1",
+        "text": "繁中：第一段",
+        "cached": False,
+        "error": None,
+    }
+    assert items["p-2"]["text"] is None
+    assert items["p-2"]["error"]["code"] == "invalid_lm_studio_response"
+
+    assert second.status_code == 200
+    # The translated segment was cached; only the failed one is sent again.
+    assert calls == [["第二段"]]
+    assert second.json()["translations"][1]["text"] == "繁中：第二段"
