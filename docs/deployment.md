@@ -229,6 +229,58 @@ cd android-app
 adb install -r app\build\outputs\apk\debug\app-debug.apk
 ```
 
+Debug APK 只用於開發：它是 `debuggable`，且由每台開發機各自產生的 debug key 簽章，
+換電腦後建出的 APK 無法覆蓋安裝。日常使用請安裝下方的 release APK。
+
+### Release APK 與 GitHub Release
+
+`.github/workflows/release.yml` 在推送 `vMAJOR.MINOR.PATCH` tag 時執行。tag 必須等於
+`android-app/app/build.gradle.kts` 的 `appVersionName`（`versionCode` 由它推導為
+`MMmmpp`），否則 workflow 失敗。
+
+1. 修改 `appVersionName`，合併到 `main`。
+2. `git tag v0.2.6 && git push origin v0.2.6`。
+3. 有簽章 secrets 時，workflow 建置、以 `apksigner` 驗證、確認不是 debuggable，然後建立
+   GitHub Release（附 APK 與 `.sha256`，release notes 由合併的 PR 自動產生）。
+   缺少任何一個 secret 時，workflow 會顯示「Release signing skipped」警告，只上傳未簽章
+   APK 作為 workflow artifact，不建立 GitHub Release。
+
+Repository secrets（Settings → Secrets and variables → Actions），由 owner 自行建立；
+**不要提交 keystore 或密碼**：
+
+| Secret | 內容 |
+| --- | --- |
+| `ANDROID_RELEASE_KEYSTORE_BASE64` | release keystore 檔案的 base64 |
+| `ANDROID_RELEASE_KEYSTORE_PASSWORD` | keystore 密碼 |
+| `ANDROID_RELEASE_KEY_ALIAS` | key alias |
+| `ANDROID_RELEASE_KEY_PASSWORD` | key 密碼 |
+
+建立 keystore（只做一次，檔案與密碼放在密碼管理器並離線備份；遺失後所有已安裝的 App
+都無法再升級）：
+
+```powershell
+keytool -genkeypair -v -keystore liutl-release.jks -alias liutl -keyalg RSA -keysize 4096 -validity 10000
+[Convert]::ToBase64String([IO.File]::ReadAllBytes("liutl-release.jks")) | Set-Clipboard
+# 或 macOS/Linux：base64 -i liutl-release.jks | pbcopy
+gh secret set ANDROID_RELEASE_KEYSTORE_BASE64   # 貼上 base64
+gh secret set ANDROID_RELEASE_KEYSTORE_PASSWORD
+gh secret set ANDROID_RELEASE_KEY_ALIAS         # 例如 liutl
+gh secret set ANDROID_RELEASE_KEY_PASSWORD
+```
+
+從 debug APK 換到 release APK 時簽章不同，必須先解除安裝一次（會清除 App 內的快取、
+書籤與已下載模型）。若要避免這一次，可改用目前手機上那個 debug APK 所用的
+`~/.android/debug.keystore` 當作 release keystore（密碼與 key 密碼都是 `android`，alias
+`androiddebugkey`），但它是公開已知的預設密碼，安全性較低。
+
+本機建置已簽章 APK：設定 `LIUTL_RELEASE_KEYSTORE_FILE`、`LIUTL_RELEASE_KEYSTORE_PASSWORD`、
+`LIUTL_RELEASE_KEY_ALIAS`、`LIUTL_RELEASE_KEY_PASSWORD` 環境變數後執行
+`.\gradlew.bat assembleRelease`；未設定時輸出 `app-release-unsigned.apk`。
+
+伺服器 Token 與直連 API 金鑰都以 Android Keystore 的 AES-GCM 金鑰加密後才寫入 DataStore；
+舊版的明文 `api_token`／`direct_api_key` 會在第一次讀取設定時自動加密並刪除。若 App 資料被
+還原到另一台裝置，金鑰不在，這兩個值會讀成空白，需要重新輸入。
+
 App 沒有預設伺服器 URL。首次使用：
 
 1. 開啟手機 Tailscale 並確認翻譯主機在線。

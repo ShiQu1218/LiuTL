@@ -1,0 +1,134 @@
+name: Release
+
+# Push a tag that matches the app version (vMAJOR.MINOR.PATCH, see android-app/app/build.gradle.kts)
+# to build a release APK. With the four ANDROID_RELEASE_* secrets the APK is signed with the
+# project's long-lived release key and published as a GitHub Release. Without them the APK is
+# built unsigned, uploaded as a workflow artifact only, and no GitHub Release is created.
+on:
+  push:
+    tags: ["v*.*.*"]
+
+permissions:
+  contents: read
+
+jobs:
+  android-release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: write
+    env:
+      NDK_VERSION: "29.0.14206865"
+      CMAKE_VERSION: "3.31.6"
+      BUILD_TOOLS: "35.0.0"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 0
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Check tag matches app version
+        id: version
+        run: |
+          version=$(sed -n 's/^val appVersionName = "\(.*\)"$/\1/p' android-app/app/build.gradle.kts)
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match appVersionName $version in android-app/app/build.gradle.kts"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      # Signing secrets are only exposed to reviewed code: the tagged commit must be on main.
+      - name: Check tag is on main
+        run: |
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::Tag $GITHUB_REF_NAME points at a commit that is not on main"
+            exit 1
+          fi
+
+      - name: Install NDK, CMake and build tools
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+            "ndk;$NDK_VERSION" "cmake;$CMAKE_VERSION" "build-tools;$BUILD_TOOLS" > /dev/null
+
+      - name: Prepare release keystore
+        id: signing
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_RELEASE_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_RELEASE_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_RELEASE_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_RELEASE_KEY_PASSWORD }}
+        run: |
+          missing=""
+          [ -n "$KEYSTORE_BASE64" ] || missing="$missing ANDROID_RELEASE_KEYSTORE_BASE64"
+          [ -n "$KEYSTORE_PASSWORD" ] || missing="$missing ANDROID_RELEASE_KEYSTORE_PASSWORD"
+          [ -n "$KEY_ALIAS" ] || missing="$missing ANDROID_RELEASE_KEY_ALIAS"
+          [ -n "$KEY_PASSWORD" ] || missing="$missing ANDROID_RELEASE_KEY_PASSWORD"
+          if [ -n "$missing" ]; then
+            message="Release signing skipped: missing repository secrets:$missing. The APK is built unsigned and no GitHub Release is published. See docs/deployment.md section 7."
+            echo "::warning title=Release signing skipped::$message"
+            echo "### $message" >> "$GITHUB_STEP_SUMMARY"
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/release.jks"
+          echo "LIUTL_RELEASE_KEYSTORE_FILE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
+          echo "signed=true" >> "$GITHUB_OUTPUT"
+
+      - name: Build release APK
+        working-directory: android-app
+        env:
+          LIUTL_RELEASE_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_RELEASE_KEYSTORE_PASSWORD }}
+          LIUTL_RELEASE_KEY_ALIAS: ${{ secrets.ANDROID_RELEASE_KEY_ALIAS }}
+          LIUTL_RELEASE_KEY_PASSWORD: ${{ secrets.ANDROID_RELEASE_KEY_PASSWORD }}
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon :app:assembleRelease
+
+      - name: Verify APK
+        id: apk
+        run: |
+          tools="$ANDROID_HOME/build-tools/$BUILD_TOOLS"
+          out=android-app/app/build/outputs/apk/release
+          if [ "${{ steps.signing.outputs.signed }}" = "true" ]; then
+            apk="$out/app-release.apk"
+            "$tools/apksigner" verify --print-certs "$apk"
+          else
+            apk="$out/app-release-unsigned.apk"
+          fi
+          manifest=$("$tools/aapt" dump xmltree "$apk" AndroidManifest.xml)
+          if grep -q debuggable <<< "$manifest"; then
+            echo "::error::Release APK is debuggable"
+            exit 1
+          fi
+          name="LiuTL-${GITHUB_REF_NAME}.apk"
+          [ "${{ steps.signing.outputs.signed }}" = "true" ] || name="LiuTL-${GITHUB_REF_NAME}-unsigned.apk"
+          cp "$apk" "$RUNNER_TEMP/$name"
+          (cd "$RUNNER_TEMP" && sha256sum "$name" > "$name.sha256")
+          echo "path=$RUNNER_TEMP/$name" >> "$GITHUB_OUTPUT"
+
+      - name: Upload unsigned APK
+        if: steps.signing.outputs.signed != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-release-apk
+          path: |
+            ${{ steps.apk.outputs.path }}
+            ${{ steps.apk.outputs.path }}.sha256
+
+      - name: Publish GitHub Release
+        if: steps.signing.outputs.signed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" \
+            "${{ steps.apk.outputs.path }}" "${{ steps.apk.outputs.path }}.sha256" \
+            --verify-tag --generate-notes --title "LiuTL $GITHUB_REF_NAME"
+
+      - name: Remove keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/release.jks"

@@ -6,6 +6,28 @@ plugins {
     alias(libs.plugins.ksp)
 }
 
+// Single source of the app version. The release workflow refuses a tag that differs from it.
+val appVersionName = "0.2.5"
+
+// MAJOR.MINOR.PATCH -> MMmmpp, so every release tag gets a strictly larger versionCode.
+fun versionCodeOf(versionName: String): Int {
+    val parts = versionName.split('.').map { it.toIntOrNull() }
+    require(parts.size == 3 && parts.all { it != null && it in 0..99 }) {
+        "versionName must be MAJOR.MINOR.PATCH with each part in 0..99, got $versionName"
+    }
+    val (major, minor, patch) = parts.map { requireNotNull(it) }
+    return major * 10_000 + minor * 100 + patch
+}
+
+// Release signing comes only from the environment (CI secrets or a local shell), never from
+// the repository. Without all four values the release APK is built unsigned.
+val releaseSigning = listOf(
+    "LIUTL_RELEASE_KEYSTORE_FILE",
+    "LIUTL_RELEASE_KEYSTORE_PASSWORD",
+    "LIUTL_RELEASE_KEY_ALIAS",
+    "LIUTL_RELEASE_KEY_PASSWORD",
+).associateWith { providers.environmentVariable(it).orNull?.takeIf(String::isNotBlank) }
+
 android {
     namespace = "tw.luitl.noveltranslator"
     compileSdk = 35
@@ -15,12 +37,31 @@ android {
         applicationId = "tw.luitl.noveltranslator"
         minSdk = 26
         targetSdk = 35
-        versionCode = 7
-        versionName = "0.2.5"
+        versionCode = versionCodeOf(appVersionName)
+        versionName = appVersionName
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk {
             abiFilters += "arm64-v8a"
+        }
+    }
+
+    signingConfigs {
+        if (releaseSigning.values.all { it != null }) {
+            create("release") {
+                storeFile = file(requireNotNull(releaseSigning.getValue("LIUTL_RELEASE_KEYSTORE_FILE")))
+                storePassword = releaseSigning.getValue("LIUTL_RELEASE_KEYSTORE_PASSWORD")
+                keyAlias = releaseSigning.getValue("LIUTL_RELEASE_KEY_ALIAS")
+                keyPassword = releaseSigning.getValue("LIUTL_RELEASE_KEY_PASSWORD")
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            // shortcut: R8 stays off until JNI/serialization keep rules are verified on a device.
+            isMinifyEnabled = false
+            signingConfig = signingConfigs.findByName("release")
         }
     }
 

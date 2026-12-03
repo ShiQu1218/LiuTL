@@ -37,7 +37,7 @@ class SettingsRepositoryTest {
         )
         val firstJob = Job()
         val firstStore = PreferenceDataStoreFactory.create(scope = CoroutineScope(Dispatchers.IO + firstJob)) { file }
-        val first = SettingsRepository(DataStoreSettingsStore(firstStore))
+        val first = SettingsRepository(DataStoreSettingsStore(firstStore, PlainTextCipher))
         assertEquals(LocalModelSettings(), first.localModels.first())
         first.updateLocalModels { records }
         first.save(AppSettings())
@@ -47,7 +47,7 @@ class SettingsRepositoryTest {
         val secondJob = Job()
         try {
             val secondStore = PreferenceDataStoreFactory.create(scope = CoroutineScope(Dispatchers.IO + secondJob)) { file }
-            val second = SettingsRepository(DataStoreSettingsStore(secondStore))
+            val second = SettingsRepository(DataStoreSettingsStore(secondStore, PlainTextCipher))
             assertEquals(records, second.localModels.first())
             second.reset()
             assertEquals(records, second.localModels.first())
@@ -515,7 +515,7 @@ class SettingsRepositoryTest {
     @Test
     fun `server and direct credentials persist in separate slots`() = runBlocking {
         withDataStore { dataStore ->
-            val repository = SettingsRepository(DataStoreSettingsStore(dataStore))
+            val repository = SettingsRepository(DataStoreSettingsStore(dataStore, PlainTextCipher))
             repository.save(
                 AppSettings(
                     serverBaseUrl = "https://translate.example.com",
@@ -545,15 +545,20 @@ class SettingsRepositoryTest {
                 it[stringPreferencesKey("translation_provider")] = "OPENAI_COMPATIBLE"
                 it[stringPreferencesKey("translation_model")] = "default"
             }
-            val settings = SettingsRepository(DataStoreSettingsStore(dataStore)).settings.first()
+            val settings = SettingsRepository(DataStoreSettingsStore(dataStore, PlainTextCipher)).settings.first()
 
             assertEquals("https://api.vendor.example/v1/", settings.directApiBaseUrl)
             assertEquals("vendor-key", settings.directApiKey)
             assertEquals("", settings.serverBaseUrl)
             assertEquals("", settings.apiToken)
-            val persisted = dataStore.data.first { it[stringPreferencesKey("direct_api_key")] != null }
-            assertEquals("vendor-key", persisted[stringPreferencesKey("direct_api_key")])
-            assertEquals("", persisted[stringPreferencesKey("api_token")])
+            val persisted = dataStore.data.first {
+                it[stringPreferencesKey("direct_api_key_encrypted")] != null
+            }
+            // PlainTextCipher is the identity, so the encrypted slot holds the moved key.
+            assertEquals("vendor-key", persisted[stringPreferencesKey("direct_api_key_encrypted")])
+            assertEquals(null, persisted[stringPreferencesKey("direct_api_key")])
+            assertEquals(null, persisted[stringPreferencesKey("api_token")])
+            assertEquals(null, persisted[stringPreferencesKey("api_token_encrypted")])
         }
     }
 
@@ -566,7 +571,7 @@ class SettingsRepositoryTest {
                 it[stringPreferencesKey("translation_provider")] = "CHATGPT_WEB"
                 it[stringPreferencesKey("translation_model")] = "chatgpt-web"
             }
-            val settings = SettingsRepository(DataStoreSettingsStore(dataStore)).settings.first()
+            val settings = SettingsRepository(DataStoreSettingsStore(dataStore, PlainTextCipher)).settings.first()
 
             assertEquals("https://translate.example.com/", settings.serverBaseUrl)
             assertEquals("server-token", settings.apiToken)
@@ -602,4 +607,9 @@ private class MemorySettingsStore(initial: AppSettings = AppSettings()) : Settin
     override suspend fun write(settings: AppSettings) {
         state.value = settings
     }
+}
+
+private object PlainTextCipher : SecretCipher {
+    override fun encrypt(plaintext: String): String = plaintext
+    override fun decrypt(ciphertext: String): String = ciphertext
 }
