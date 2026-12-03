@@ -12,11 +12,12 @@ WORKDIR /app
 COPY pyproject.toml README.md requirements.lock ./
 COPY app ./app
 
-# requirements.lock pins every runtime dependency with hashes (regenerate with
-# `uv pip compile pyproject.toml --python-version 3.12 --universal --generate-hashes -o requirements.lock`).
-# The app itself installs without resolving; pip check fails the build if the lock misses a dependency.
+# requirements.lock pins every runtime dependency and the setuptools build backend with hashes
+# (regenerate with `echo 'setuptools>=69' | uv pip compile pyproject.toml - --python-version 3.12
+# --universal --generate-hashes -o requirements.lock`). The app then builds with that locked
+# setuptools and resolves nothing; pip check fails the build if the lock misses a dependency.
 RUN pip install --no-cache-dir --require-hashes -r requirements.lock \
-    && pip install --no-cache-dir --no-deps . \
+    && pip install --no-cache-dir --no-deps --no-build-isolation . \
     && pip check \
     && addgroup --system app \
     && adduser --system --ingroup app app \

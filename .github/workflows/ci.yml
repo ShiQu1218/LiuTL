@@ -112,9 +112,12 @@ jobs:
       - name: Audit the locked runtime dependencies
         run: pip-audit --strict --require-hashes --disable-pip -r requirements.lock
       - name: Audit the test and ChatGPT Web dependencies
+        # A separate venv keeps the runner's own packages and the audit tools out of the audit.
         run: |
-          pip install -e ".[test,chatgpt-web]"
-          pip-audit --strict --skip-editable
+          python -m venv "$RUNNER_TEMP/audit-env"
+          "$RUNNER_TEMP/audit-env/bin/pip" install -e ".[test,chatgpt-web]"
+          "$RUNNER_TEMP/audit-env/bin/pip" freeze --exclude-editable > "$RUNNER_TEMP/test-env.txt"
+          pip-audit --strict --disable-pip --no-deps -r "$RUNNER_TEMP/test-env.txt"
 
   server-docker:
     runs-on: ubuntu-latest
