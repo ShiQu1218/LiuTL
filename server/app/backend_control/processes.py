@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import logging
 import os
 import signal
 import subprocess
@@ -20,8 +19,6 @@ from .tailscale import (
     TailscaleConfigurationError,
     TailscaleServeConfiguration,
 )
-
-logger = logging.getLogger(__name__)
 
 
 class ServiceKey(StrEnum):
@@ -163,6 +160,9 @@ class ManagedProcess:
         self._terminate_tree(process, timeout_seconds)
         self._logs.put("已停止")
         return True
+
+    def log(self, message: str) -> None:
+        self._logs.put(message)
 
     def drain_logs(self) -> list[str]:
         lines: list[str] = []
@@ -396,14 +396,16 @@ class BackendProcessManager:
     def _ensure_bridge_secret(self, key: ServiceKey) -> bool:
         try:
             return ensure_bridge_secret(self.server_dir)
-        except OSError as error:
+        except (OSError, ValueError) as error:  # ValueError: .env is not UTF-8
             if key is ServiceKey.BRIDGE:
                 raise RuntimeError(
-                    f"無法在 server/.env 寫入 CHATGPT_WEB_BRIDGE_SECRET：{error}"
+                    f"Cannot write CHATGPT_WEB_BRIDGE_SECRET to server/.env: {error}"
                 ) from error
             # The API serves every other provider without it; only ChatGPT Web
             # stays unavailable, and starting the bridge reports why.
-            logger.warning("Could not write CHATGPT_WEB_BRIDGE_SECRET: %s", error)
+            self.processes[key].log(
+                f"CHATGPT_WEB_BRIDGE_SECRET not written ({error}); ChatGPT Web is unavailable"
+            )
             return False
 
     def stop(self, key: ServiceKey) -> bool:
@@ -423,10 +425,18 @@ class BackendProcessManager:
                 self.restart(key)
 
     def start_all(self) -> None:
-        self.start(ServiceKey.API)
-        self.start(ServiceKey.BRIDGE)
-        if ServiceKey.SERVE in self.processes:
-            self.start(ServiceKey.SERVE)
+        # One service failing to start (e.g. the bridge without a secret) must
+        # not keep the others, notably Tailscale Serve for the API, down.
+        first_error: Exception | None = None
+        for key in (ServiceKey.API, ServiceKey.BRIDGE, ServiceKey.SERVE):
+            if key in self.processes:
+                try:
+                    self.start(key)
+                except Exception as error:  # noqa: BLE001 - start remaining services
+                    if first_error is None:
+                        first_error = error
+        if first_error is not None:
+            raise first_error
 
     def stop_all(self) -> None:
         first_error: Exception | None = None

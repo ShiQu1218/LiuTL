@@ -576,6 +576,9 @@ class _FakeService:
         self.calls.append("stop")
         return True
 
+    def log(self, message: str) -> None:
+        self.calls.append(f"log:{message}")
+
 
 def test_manager_tracks_desired_services(
     tmp_path: Path,
@@ -784,8 +787,31 @@ def test_api_starts_when_the_bridge_secret_cannot_be_written(
 
     # The API does not need the bridge secret to serve other providers.
     assert manager.start(ServiceKey.API) is True
-    assert manager.processes[ServiceKey.API].calls == ["start"]
+    api_calls = manager.processes[ServiceKey.API].calls
+    assert api_calls[-1] == "start"
+    # The reason reaches the API's log pane, not only stderr.
+    assert any("CHATGPT_WEB_BRIDGE_SECRET" in call for call in api_calls)
     # The bridge cannot run without it, so its start fails with a clear reason.
     with pytest.raises(RuntimeError, match="CHATGPT_WEB_BRIDGE_SECRET"):
         manager.start(ServiceKey.BRIDGE)
     assert manager.processes[ServiceKey.BRIDGE].calls == []
+
+
+def test_start_all_starts_every_service_when_the_bridge_cannot_start(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.backend_control import bridge_secret
+
+    manager = _fake_manager(tmp_path, monkeypatch)
+    monkeypatch.setitem(manager.processes, ServiceKey.SERVE, _FakeService())
+
+    def read_only(*_args: object, **_kwargs: object) -> None:
+        raise PermissionError("read-only .env")
+
+    monkeypatch.setattr(bridge_secret, "set_key", read_only)
+
+    with pytest.raises(RuntimeError, match="CHATGPT_WEB_BRIDGE_SECRET"):
+        manager.start_all()
+    # Tailscale Serve still starts so the API stays reachable from the phone.
+    assert manager.processes[ServiceKey.SERVE].calls == ["start"]
+    assert manager.processes[ServiceKey.API].calls[-1] == "start"
