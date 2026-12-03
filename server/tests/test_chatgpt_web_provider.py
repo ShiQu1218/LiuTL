@@ -61,8 +61,8 @@ def test_chatgpt_web_translation_stream_is_proxied_and_cached(tmp_path: Path) ->
         assert '"id":"segment-0"' in body["prompt"]
         assert "source" in body["prompt"]
         stream = (
-            sse("delta", {"text": final_text[:20]})
-            + sse("delta", {"text": final_text})
+            sse("delta", {"append": final_text[:20]})
+            + sse("delta", {"append": final_text[20:]})
             + sse("complete", {"text": final_text})
         )
         return httpx.Response(
@@ -218,7 +218,10 @@ def test_chatgpt_web_salvages_partial_stream_and_splits_on_malformed(
             return httpx.Response(
                 200,
                 headers={"content-type": "text/event-stream"},
-                content=sse("delta", {"text": truncated}).encode(),
+                content=(
+                    sse("delta", {"append": truncated[:15]})
+                    + sse("delta", {"append": truncated[15:]})
+                ).encode(),
             )
         if ids == ["b", "c"]:
             # Malformed empty JSON triggers split into ["b"] and ["c"].

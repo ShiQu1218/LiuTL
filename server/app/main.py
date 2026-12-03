@@ -6,7 +6,9 @@ import json
 import logging
 import re
 import sqlite3
+import time
 import unicodedata
+from collections import Counter
 from collections.abc import AsyncIterator, Awaitable
 from contextlib import asynccontextmanager
 from typing import TypeVar
@@ -643,6 +645,25 @@ def create_app(
         request: Request,
         credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
     ) -> TranslateResponse:
+        started = time.monotonic()
+        cloud_budget = CloudCallBudget() if payload.provider.is_cloud else None
+        try:
+            response = await translate_batch(payload, request, credentials, cloud_budget)
+        except asyncio.CancelledError:
+            _log_translation_cancelled(payload, cloud_budget, started)
+            raise
+        except Exception as error:
+            _log_translation_failure(payload, cloud_budget, started, error)
+            raise
+        _log_translation_success(payload, response, cloud_budget, started)
+        return response
+
+    async def translate_batch(
+        payload: TranslateRequest,
+        request: Request,
+        credentials: HTTPAuthorizationCredentials | None,
+        cloud_budget: CloudCallBudget | None,
+    ) -> TranslateResponse:
         _validate_runtime_limits(payload, runtime_settings)
         provider = payload.provider
         if provider.uses_gateway:
@@ -759,7 +780,6 @@ def create_app(
             ]
             # One call budget and wall-clock deadline cover the primary translation
             # and its link repair, so retries cannot outlive the app's call timeout.
-            cloud_budget = CloudCallBudget() if provider.is_cloud else None
             cloud_deadline = (
                 asyncio.get_running_loop().time()
                 + runtime_settings.cloud_request_deadline_seconds
@@ -976,6 +996,69 @@ def create_app(
 
 
 _T = TypeVar("_T")
+
+
+# One line per /v1/translate call. Only counts, codes and identifiers: never
+# source text, translations, prompts or credentials.
+def _log_translation_success(
+    payload: TranslateRequest,
+    response: TranslateResponse,
+    budget: CloudCallBudget | None,
+    started: float,
+) -> None:
+    failed_codes = Counter(
+        item.error.code for item in response.translations if item.error is not None
+    )
+    logger.info(
+        "translate provider=%s model=%r outcome=ok items=%d cached=%d failed=%d "
+        "failed_codes=%s calls=%s elapsed_ms=%d",
+        payload.provider.value,
+        response.model,
+        len(response.translations),
+        sum(item.cached for item in response.translations),
+        sum(failed_codes.values()),
+        ",".join(f"{code}:{count}" for code, count in sorted(failed_codes.items()))
+        or "-",
+        budget.used if budget is not None else "-",
+        _elapsed_ms(started),
+    )
+
+
+def _log_translation_failure(
+    payload: TranslateRequest,
+    budget: CloudCallBudget | None,
+    started: float,
+    error: Exception,
+) -> None:
+    logger.warning(
+        "translate provider=%s model=%r outcome=error items=%d status=%s code=%s "
+        "calls=%s elapsed_ms=%d",
+        payload.provider.value,
+        payload.model,
+        len(payload.items),
+        getattr(error, "status_code", 500),
+        getattr(error, "code", type(error).__name__),
+        budget.used if budget is not None else "-",
+        _elapsed_ms(started),
+    )
+
+
+def _log_translation_cancelled(
+    payload: TranslateRequest, budget: CloudCallBudget | None, started: float
+) -> None:
+    logger.info(
+        "translate provider=%s model=%r outcome=cancelled items=%d calls=%s "
+        "elapsed_ms=%d",
+        payload.provider.value,
+        payload.model,
+        len(payload.items),
+        budget.used if budget is not None else "-",
+        _elapsed_ms(started),
+    )
+
+
+def _elapsed_ms(started: float) -> int:
+    return round((time.monotonic() - started) * 1000)
 
 
 def _log_post_translation_failure(step: str, error: Exception) -> None:

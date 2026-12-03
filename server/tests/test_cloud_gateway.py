@@ -1232,3 +1232,50 @@ def test_client_disconnect_cancels_the_in_flight_cloud_call(tmp_path: Path) -> N
 
     assert cancelled.is_set()
     assert calls == 1
+
+
+def test_cloud_translation_log_reports_calls_without_text_or_secrets(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    async def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "output_text": json.dumps(
+                    {"translations": [{"id": "segment-0", "text": "雲端譯文"}]},
+                    ensure_ascii=False,
+                )
+            },
+        )
+
+    caplog.set_level("INFO", logger="app.main")
+    app = create_app(
+        make_settings(tmp_path), cloud_transport=httpx.MockTransport(handler)
+    )
+    payload = {
+        "chapterKey": "cloud-chapter",
+        "provider": "openai",
+        "model": "gpt-5.6-luna",
+        "items": [{"id": "p-1", "text": "unique-source-sentence"}],
+    }
+    headers = {"Authorization": "Bearer gateway-token"}
+    with TestClient(app, base_url="http://127.0.0.1") as client:
+        client.put(
+            "/v1/providers/openai/credential",
+            json={"apiKey": "openai-secret"},
+            headers=headers,
+        )
+        client.post("/v1/translate", json=payload, headers=headers)
+        client.post("/v1/translate", json=payload, headers=headers)
+
+    lines = [
+        record.getMessage()
+        for record in caplog.records
+        if record.getMessage().startswith("translate ")
+    ]
+    assert len(lines) == 2
+    assert "provider=openai" in lines[0]
+    assert "calls=1" in lines[0]
+    assert "calls=0" in lines[1]
+    for leaked in ("雲端譯文", "unique-source-sentence", "openai-secret", "gateway-token"):
+        assert leaked not in caplog.text

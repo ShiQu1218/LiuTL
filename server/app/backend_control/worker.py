@@ -8,6 +8,7 @@ import uvicorn
 
 from ..chatgpt_web_bridge import BridgeSettings, create_bridge_app
 from ..config import Settings
+from ..log_config import api_log_config
 from ..startup_diagnostics import require_bind_host_available, startup_diagnostics
 
 
@@ -46,6 +47,7 @@ def _create_api_server() -> uvicorn.Server:
             host=settings.app_host,
             port=settings.app_port,
             log_level=settings.log_level,
+            log_config=api_log_config(settings.log_level),
         )
     )
 

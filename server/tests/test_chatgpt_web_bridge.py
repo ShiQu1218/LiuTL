@@ -11,6 +11,9 @@ from app.chatgpt_web_bridge import BridgeSettings, create_bridge_app
 from app.chatgpt_web_bridge.settings import default_profile_dir
 from app.chatgpt_web_bridge.worker import BridgeWorkerError, ChatGPTWebBridgeWorker
 
+SECRET = "bridge-secret"
+AUTH = {"X-Bridge-Secret": SECRET}
+
 
 class FakeBridgeWorker:
     def __init__(self, *, authenticated: bool = True) -> None:
@@ -45,12 +48,12 @@ class FakeBridgeWorker:
         return True
 
 
-def test_bridge_streams_cumulative_text_and_exposes_cancel(tmp_path: Path) -> None:
+def test_bridge_streams_text_and_exposes_cancel(tmp_path: Path) -> None:
     worker = FakeBridgeWorker()
-    settings = BridgeSettings(profile_dir=tmp_path / "profile")
+    settings = BridgeSettings(profile_dir=tmp_path / "profile", secret=SECRET)
     app = create_bridge_app(settings, worker=worker)
 
-    with TestClient(app, base_url="http://127.0.0.1") as client:
+    with TestClient(app, base_url="http://127.0.0.1", headers=AUTH) as client:
         models = client.get("/v1/models")
         response = client.post(
             "/v1/translate",
@@ -64,7 +67,7 @@ def test_bridge_streams_cumulative_text_and_exposes_cancel(tmp_path: Path) -> No
         cancelled = client.delete("/v1/requests/request-1")
 
     assert models.json() == {"models": [{"id": "chatgpt-web"}]}
-    assert 'event: delta\ndata: {"text":"partial"}' in response.text
+    assert 'event: delta\ndata: {"append":"partial"}' in response.text
     assert 'event: complete\ndata: {"text":"complete"}' in response.text
     assert cancelled.json() == {"cancelled": True}
     assert worker.cancelled == ["request-1"]
@@ -126,6 +129,7 @@ def test_bridge_rejects_a_non_loopback_listener(tmp_path: Path) -> None:
     settings = BridgeSettings(
         host="0.0.0.0",
         profile_dir=tmp_path / "profile",
+        secret=SECRET,
     )
 
     with pytest.raises(ValueError, match="127.0.0.1"):
@@ -145,11 +149,11 @@ def test_bridge_rejects_a_profile_inside_the_repository(tmp_path: Path) -> None:
 
 def test_bridge_model_catalog_requires_a_persisted_login(tmp_path: Path) -> None:
     app = create_bridge_app(
-        BridgeSettings(profile_dir=tmp_path / "profile"),
+        BridgeSettings(profile_dir=tmp_path / "profile", secret=SECRET),
         worker=FakeBridgeWorker(authenticated=False),
     )
 
-    with TestClient(app, base_url="http://127.0.0.1") as client:
+    with TestClient(app, base_url="http://127.0.0.1", headers=AUTH) as client:
         response = client.get("/v1/models")
 
     assert response.status_code == 401
@@ -485,10 +489,11 @@ def translate_body() -> dict[str, object]:
 @pytest.mark.parametrize("host", ["evil.example", "evil.example:8765", "0.0.0.0"])
 def test_bridge_rejects_a_rebinding_host_header(tmp_path: Path, host: str) -> None:
     app = create_bridge_app(
-        BridgeSettings(profile_dir=tmp_path / "profile"), worker=FakeBridgeWorker()
+        BridgeSettings(profile_dir=tmp_path / "profile", secret=SECRET),
+        worker=FakeBridgeWorker(),
     )
 
-    with TestClient(app, base_url="http://127.0.0.1") as client:
+    with TestClient(app, base_url="http://127.0.0.1", headers=AUTH) as client:
         rejected = client.post(
             "/v1/translate", json=translate_body(), headers={"Host": host}
         )
@@ -498,12 +503,12 @@ def test_bridge_rejects_a_rebinding_host_header(tmp_path: Path, host: str) -> No
     assert allowed.status_code == 200
 
 
-def test_bridge_secret_is_required_on_api_routes_when_configured(
+def test_bridge_secret_is_required_on_api_routes(
     tmp_path: Path,
 ) -> None:
     worker = FakeBridgeWorker()
     app = create_bridge_app(
-        BridgeSettings(profile_dir=tmp_path / "profile", secret="bridge-secret"),
+        BridgeSettings(profile_dir=tmp_path / "profile", secret=SECRET),
         worker=worker,
     )
 
@@ -547,3 +552,42 @@ def test_bridge_loads_secret_from_environment(tmp_path: Path) -> None:
     assert settings.secret == "bridge-secret"
     assert "bridge-secret" not in repr(settings)
     assert blank.secret is None
+
+
+class GrowingTextWorker(FakeBridgeWorker):
+    async def stream(
+        self,
+        request_id: str,
+        prompt: str,
+        timeout_seconds: float,
+    ) -> AsyncIterator[str]:
+        yield "par"
+        yield "partial"
+        yield "Partial!"  # a re-render that is not a prefix extension
+
+
+def test_bridge_deltas_carry_only_new_text(tmp_path: Path) -> None:
+    app = create_bridge_app(
+        BridgeSettings(profile_dir=tmp_path / "profile", secret=SECRET),
+        worker=GrowingTextWorker(),
+    )
+
+    with TestClient(app, base_url="http://127.0.0.1", headers=AUTH) as client:
+        response = client.post(
+            "/v1/translate",
+            json={"requestId": "request-1", "model": "chatgpt-web", "prompt": "p"},
+        )
+
+    assert response.text.split("\n\n")[:4] == [
+        'event: delta\ndata: {"append":"par"}',
+        'event: delta\ndata: {"append":"tial"}',
+        'event: delta\ndata: {"text":"Partial!"}',
+        'event: complete\ndata: {"text":"Partial!"}',
+    ]
+
+
+def test_bridge_refuses_to_start_without_a_secret(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="CHATGPT_WEB_BRIDGE_SECRET"):
+        create_bridge_app(
+            BridgeSettings(profile_dir=tmp_path / "profile"), worker=FakeBridgeWorker()
+        )

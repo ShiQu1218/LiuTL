@@ -77,7 +77,7 @@ $profile = "$env:LOCALAPPDATA\NovelTranslator\chatgpt-web-profile"
 
 macOS／Linux 將虛擬環境執行檔路徑換成 `.venv/bin/python`。預設 profile 位於 Windows 的 `%LOCALAPPDATA%\NovelTranslator\chatgpt-web-profile`，其他平台位於 `$XDG_DATA_HOME/NovelTranslator/chatgpt-web-profile` 或 `~/.local/share/NovelTranslator/chatgpt-web-profile`。可用 `CHATGPT_WEB_PROFILE_DIR` 指定其他 repository 外路徑。使用者只在開啟的瀏覽器登入；bridge 不接收或另存密碼。若主機改用 Edge，可在啟動時加入 `--browser-channel msedge`；`--browser-channel chromium` 則使用 Playwright Chromium。完成登入後可於 `.env` 設定 `CHATGPT_WEB_HEADLESS=true`，重啟 Bridge 後 Chrome 不會顯示視窗，但 Bridge 與其背景 browser process 仍需保持執行才能接收翻譯請求。若回傳 `chatgpt_web_browser_verification_required`，請將此設定改回 `false`、重啟 Bridge，並在可見的瀏覽器完成互動式驗證。
 
-此 provider 使用 direct-host 後端；Docker 部署仍可使用既有本機 LLM 與 API Provider。ChatGPT UI 改版時，只需維護 `app/chatgpt_web_bridge/selectors.py` 與封裝的 browser automation。
+此 provider 只能搭配 direct-host 後端（直接執行或後端控制台）。Docker 部署可使用本機 LLM 與 API Provider，但不支援 ChatGPT Web：Bridge 必須在主機桌面上操作已登入的瀏覽器，且刻意只監聽主機的 `127.0.0.1`，容器內的 `127.0.0.1` 指向容器本身，連不到它（請求會回 503 `chatgpt_web_bridge_unavailable`）。要用 ChatGPT Web 時，請改用直接執行或後端控制台啟動伺服器。ChatGPT UI 改版時，只需維護 `app/chatgpt_web_bridge/selectors.py` 與封裝的 browser automation。
 
 ## API
 
@@ -203,7 +203,7 @@ Authorization: Bearer <token>
 | `CLOUD_REQUEST_DEADLINE_SECONDS` | `540` | 單一翻譯請求所有雲端呼叫（含重試與連結修復）的總時限；須低於 App 的 720 秒，逾時回傳 504 `cloud_request_deadline_exceeded` |
 | `CLOUD_MODELS_TIMEOUT_SECONDS` | `15` | 雲端模型清單請求逾時秒數 |
 | `CHATGPT_WEB_BRIDGE_URL` | `http://127.0.0.1:8765` | ChatGPT Web bridge；只接受明確 IPv4 loopback URL |
-| `CHATGPT_WEB_BRIDGE_SECRET` | 空 | 選填；backend 與 bridge 共用的 `X-Bridge-Secret`，設定後 bridge 拒絕沒帶正確值的 `/v1/*` 呼叫 |
+| `CHATGPT_WEB_BRIDGE_SECRET` | 空（後端控制台自動產生） | backend 與 bridge 共用的 `X-Bridge-Secret`；bridge 未設定時拒絕啟動，並拒絕沒帶正確值的 `/v1/*` 呼叫 |
 | `CHATGPT_WEB_TIMEOUT_SECONDS` | `180` | Browser translation 與 bridge stream 逾時秒數 |
 | `CHATGPT_WEB_MODELS_TIMEOUT_SECONDS` | `15` | Bridge 登入／模型狀態檢查逾時秒數 |
 | `MAX_BATCH_ITEMS` | `50` | 單次最多段落數 |
@@ -220,6 +220,8 @@ python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().d
 將輸出填入 `CREDENTIAL_ENCRYPTION_KEY`；不要把此值、`API_BEARER_TOKEN` 或服務商 API 金鑰提交到 Git。
 
 ## Docker
+
+> Docker 模式不支援 ChatGPT Web：Bridge 必須在主機桌面上操作已登入的瀏覽器，且刻意只監聽主機的 `127.0.0.1`，容器內的 `127.0.0.1` 指向容器本身，連不到它（請求會回 503 `chatgpt_web_bridge_unavailable`）。要用 ChatGPT Web 時，請改用直接執行或後端控制台啟動伺服器。
 
 容器要連到宿主機 LM Studio 前，先開啟 **Serve on Local Network** 與 **Require Authentication**，並用主機防火牆將 `1234/TCP` 限制為 Docker Desktop 實際來源。以下三個 `<...TOKEN>`／key 應使用不同的長隨機值：
 

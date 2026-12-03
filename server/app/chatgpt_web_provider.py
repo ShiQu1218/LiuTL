@@ -281,7 +281,16 @@ class ChatGPTWebProvider:
                     await response.aread()
                     raise _bridge_http_error(response)
                 async for event, data in _iter_sse(response):
-                    if event in {"delta", "complete"}:
+                    if event == "delta" and "append" in data:
+                        appended = data["append"]
+                        if not isinstance(appended, str):
+                            raise ChatGPTWebProviderError(
+                                502,
+                                "invalid_chatgpt_web_bridge_response",
+                                "The ChatGPT Web bridge emitted an invalid text event",
+                            )
+                        latest_text += appended
+                    elif event in {"delta", "complete"}:
                         text = data.get("text")
                         if not isinstance(text, str):
                             raise ChatGPTWebProviderError(
