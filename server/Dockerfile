@@ -9,12 +9,13 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
-COPY pyproject.toml README.md requirements.lock ./
+COPY requirements.lock ./
 COPY app ./app
 
-# Dependencies come only from the hash-locked file; the app itself adds none, and pip check
-# fails the build if the lock no longer satisfies pyproject.toml.
-RUN pip install --no-cache-dir --require-hashes -r requirements.lock     && pip install --no-cache-dir --no-deps .     && pip check \
+# Runtime dependencies come only from the hash-locked file (CI checks it matches pyproject.toml).
+# The app runs from source via `python -m app`, so nothing is built or fetched unhashed.
+RUN pip install --no-cache-dir --require-hashes -r requirements.lock \
+    && pip check \
     && addgroup --system app \
     && adduser --system --ingroup app app \
     && mkdir -p /data \
