@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Self
 from urllib.parse import urlsplit
 
-from pydantic import Field, field_validator, model_validator
+from pydantic import AliasChoices, Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from .models import MODEL_ID_MAX_LENGTH
@@ -49,9 +49,18 @@ class Settings(BaseSettings):
     # timeout so the client receives a structured 504 instead of disconnecting.
     cloud_api_timeout_seconds: float = Field(default=600.0, gt=0, le=600)
     cloud_models_timeout_seconds: float = Field(default=15.0, gt=0, le=60)
-    # Wall-clock limit for every cloud call of one /v1/translate request, retries
-    # and link repair included; below the app's 720 s call timeout so it gets a 504.
-    cloud_request_deadline_seconds: float = Field(default=540.0, gt=0, le=700)
+    # Wall-clock limit for every provider call of one /v1/translate request,
+    # retries, split parts and link repair included. Below the app's 720 s call
+    # timeout so finished segments are returned before the app disconnects.
+    # CLOUD_REQUEST_DEADLINE_SECONDS, the former cloud-only name, is still accepted.
+    request_deadline_seconds: float = Field(
+        default=540.0,
+        gt=0,
+        le=700,
+        validation_alias=AliasChoices(
+            "request_deadline_seconds", "cloud_request_deadline_seconds"
+        ),
+    )
     chatgpt_web_bridge_url: str = "http://127.0.0.1:8765"
     # Optional shared secret sent as X-Bridge-Secret; must match the bridge's value.
     chatgpt_web_bridge_secret: str | None = None

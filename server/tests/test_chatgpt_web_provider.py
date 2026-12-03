@@ -443,3 +443,50 @@ def test_bridge_secret_header_is_sent_only_when_configured(
     asyncio.run(run())
 
     assert seen == [secret]
+
+
+def test_chatgpt_web_request_deadline_keeps_the_finished_segment(
+    tmp_path: Path,
+) -> None:
+    async def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "DELETE" or request.url.path.endswith("/cancel"):
+            return httpx.Response(204)
+        prompt = json.loads(request.content)["prompt"]
+        if '"segment-0"' in prompt and '"segment-1"' in prompt:
+            stream = sse("complete", {"text": "not json"})
+        elif '"segment-0"' in prompt:
+            text = json.dumps(
+                {"translations": [{"id": "segment-0", "text": "譯一"}]},
+                ensure_ascii=False,
+            )
+            stream = sse("complete", {"text": text})
+        else:
+            await asyncio.sleep(5)
+            stream = sse("complete", {"text": "late"})
+        return httpx.Response(
+            200,
+            headers={"content-type": "text/event-stream"},
+            content=stream.encode(),
+        )
+
+    app = create_app(
+        make_settings(tmp_path, request_deadline_seconds=0.5),
+        chatgpt_web_transport=httpx.MockTransport(handler),
+    )
+    payload = {
+        "chapterKey": "chatgpt-web-deadline",
+        "provider": "chatgpt_web",
+        "model": "chatgpt-web",
+        "items": [{"id": "p-1", "text": "first"}, {"id": "p-2", "text": "second"}],
+    }
+    with TestClient(app, base_url="http://127.0.0.1") as client:
+        response = client.post(
+            "/v1/translate",
+            json=payload,
+            headers={"Authorization": "Bearer gateway-token"},
+        )
+
+    assert response.status_code == 200
+    first, second = response.json()["translations"]
+    assert first["text"] == "譯一"
+    assert second["error"]["code"] == "request_deadline_exceeded"

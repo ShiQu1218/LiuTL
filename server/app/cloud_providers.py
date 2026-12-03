@@ -332,6 +332,7 @@ class CloudProviderClient:
         collect_term_candidates: bool = False,
         preceding_context: Iterable[PrecedingContextItem] = (),
         budget: CloudCallBudget | None = None,
+        deadline: float | None = None,
     ) -> TranslationResult:
         self._require_cloud_provider(provider)
         if not accepts_cloud_model(provider, model):
@@ -370,7 +371,7 @@ class CloudProviderClient:
             )
 
         return await PartialBatchTranslator(
-            translate_once, _CLOUD_SPLIT_POLICY, call_budget
+            translate_once, _CLOUD_SPLIT_POLICY, call_budget, deadline=deadline
         ).translate(segment_list, collect_term_candidates=collect_term_candidates)
 
     async def _translate_once(

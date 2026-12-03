@@ -1242,3 +1242,41 @@ def test_translate_logs_a_cancelled_request(
 
     (line,) = _translation_log_lines(caplog)
     assert "outcome=cancelled" in line
+
+
+def test_lm_studio_request_deadline_keeps_the_finished_segment(tmp_path: Path) -> None:
+    import asyncio
+
+    calls: list[list[str]] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        items = json.loads(body["messages"][-1]["content"])["items"]
+        calls.append([item["text"] for item in items])
+        if len(items) > 1:
+            content = "not json"
+        elif items[0]["text"] == "第一段":
+            content = json.dumps(
+                {"translations": [{"id": items[0]["id"], "text": "譯一"}]},
+                ensure_ascii=False,
+            )
+        else:
+            await asyncio.sleep(5)
+            content = "late"
+        return httpx.Response(
+            200,
+            json={"choices": [{"finish_reason": "stop", "message": {"content": content}}]},
+        )
+
+    app = create_app(
+        make_settings(tmp_path, request_deadline_seconds=0.5),
+        lm_transport=httpx.MockTransport(handler),
+    )
+    with TestClient(app, base_url="http://127.0.0.1") as client:
+        response = client.post("/v1/translate", json=request_body())
+
+    assert response.status_code == 200
+    first, second = response.json()["translations"]
+    assert first["text"] == "譯一"
+    assert second["text"] is None
+    assert second["error"]["code"] == "request_deadline_exceeded"
