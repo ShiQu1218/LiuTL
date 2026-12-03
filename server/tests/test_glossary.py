@@ -277,7 +277,7 @@ def test_unrelated_glossary_change_keeps_existing_chapter_cache(
             text="The rain kept falling.",
         )
         first = client.post("/v1/translate", json=payload)
-        plain_first = client.post("/v1/translate", json=plain_payload)
+        client.post("/v1/translate", json=plain_payload)
         unrelated = client.put(
             f"/v1/contexts/{scope_id}/glossary/terms",
             json={

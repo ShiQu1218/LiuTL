@@ -23,6 +23,7 @@ chatgpt-web = [
 ]
 test = [
     "pytest>=8.3,<10",
+    "pytest-cov>=6",
 ]
 
 [project.scripts]
@@ -36,5 +37,21 @@ testpaths = ["tests"]
 [tool.setuptools.dynamic]
 version = { attr = "app.__version__" }
 
+[tool.coverage.run]
+source = ["app"]
+branch = true
+
+[tool.coverage.report]
+# Measured on CI (ubuntu, Python 3.12, Playwright installed). Raise it when coverage improves;
+# never lower it.
+fail_under = 77
+
 [tool.setuptools.packages.find]
 include = ["app*"]
+
+[tool.ruff]
+target-version = "py311"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F"]
