@@ -4,6 +4,7 @@ plugins {
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.kotlin.serialization)
     alias(libs.plugins.ksp)
+    jacoco
 }
 
 // Single source of the app version. The release workflow refuses a tag that differs from it.
@@ -58,6 +59,9 @@ android {
     }
 
     buildTypes {
+        debug {
+            enableUnitTestCoverage = true
+        }
         release {
             // shortcut: R8 stays off until JNI/serialization keep rules are verified on a device.
             isMinifyEnabled = false
@@ -122,4 +126,38 @@ dependencies {
 
 ksp {
     arg("room.schemaLocation", "$projectDir/schemas")
+}
+
+// Unit-test coverage floor, set at the coverage measured when it was added. CI fails if coverage
+// drops below it. Raise the numbers as tests grow; never lower them.
+val unitTestCoverageFloor = mapOf("LINE" to "0.37", "BRANCH" to "0.25")
+
+tasks.register<JacocoCoverageVerification>("verifyDebugUnitTestCoverage") {
+    group = "verification"
+    description = "Fails when debug unit-test coverage falls below the recorded floor."
+    dependsOn("testDebugUnitTest")
+    executionData.setFrom(
+        layout.buildDirectory.file(
+            "outputs/unit_test_code_coverage/debugUnitTest/testDebugUnitTest.exec",
+        ),
+    )
+    val generated = listOf("**/R.class", "**/R$*.class", "**/BuildConfig.*", "**/Manifest*.*")
+    classDirectories.setFrom(
+        fileTree(layout.buildDirectory.dir("tmp/kotlin-classes/debug")) { exclude(generated) },
+        fileTree(layout.buildDirectory.dir("intermediates/javac/debug/compileDebugJavaWithJavac/classes")) {
+            exclude(generated)
+        },
+    )
+    sourceDirectories.setFrom("src/main/java")
+    violationRules {
+        rule {
+            unitTestCoverageFloor.forEach { (counterName, floor) ->
+                limit {
+                    counter = counterName
+                    value = "COVEREDRATIO"
+                    minimum = floor.toBigDecimal()
+                }
+            }
+        }
+    }
 }
