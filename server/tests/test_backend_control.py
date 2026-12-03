@@ -642,3 +642,84 @@ def test_serve_refresh_logs_conflict_once(tmp_path: Path) -> None:
     assert service.drain_logs() == []
     assert service.exited_unexpectedly is False
     assert service.uptime_seconds is None
+
+
+BRIDGE_SECRET_KEY = "CHATGPT_WEB_BRIDGE_SECRET"
+
+
+def _env_secret(server_dir: Path) -> str | None:
+    from dotenv import dotenv_values
+
+    return dotenv_values(server_dir / ".env").get(BRIDGE_SECRET_KEY)
+
+
+def _fake_manager(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> BackendProcessManager:
+    monkeypatch.delenv(BRIDGE_SECRET_KEY, raising=False)
+    manager = BackendProcessManager(tmp_path)
+    for key in (ServiceKey.API, ServiceKey.BRIDGE):
+        monkeypatch.setitem(manager.processes, key, _FakeService())
+    return manager
+
+
+@pytest.mark.parametrize("key", [ServiceKey.API, ServiceKey.BRIDGE])
+def test_starting_a_service_generates_a_missing_bridge_secret(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, key: ServiceKey
+) -> None:
+    (tmp_path / ".env").write_text(
+        "APP_PORT=8787\nCHATGPT_WEB_BRIDGE_SECRET=\nLOG_LEVEL=info\n", encoding="utf-8"
+    )
+    manager = _fake_manager(tmp_path, monkeypatch)
+
+    manager.start(key)
+
+    secret = _env_secret(tmp_path)
+    assert secret is not None and len(secret) >= 32
+    content = (tmp_path / ".env").read_text(encoding="utf-8")
+    assert content.count(BRIDGE_SECRET_KEY) == 1
+    assert "APP_PORT=8787" in content and "LOG_LEVEL=info" in content
+
+
+def test_existing_bridge_secret_is_kept(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / ".env").write_text("CHATGPT_WEB_BRIDGE_SECRET=mine\n", encoding="utf-8")
+    manager = _fake_manager(tmp_path, monkeypatch)
+
+    manager.start(ServiceKey.API)
+    manager.start(ServiceKey.BRIDGE)
+
+    assert _env_secret(tmp_path) == "mine"
+
+
+def test_bridge_secret_is_created_without_an_env_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    manager = _fake_manager(tmp_path, monkeypatch)
+
+    manager.start(ServiceKey.BRIDGE)
+
+    assert _env_secret(tmp_path)
+
+
+def test_bridge_secret_from_process_environment_is_not_written(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    manager = _fake_manager(tmp_path, monkeypatch)
+    monkeypatch.setenv(BRIDGE_SECRET_KEY, "from-environment")
+
+    manager.start(ServiceKey.API)
+
+    assert not (tmp_path / ".env").exists()
+
+
+def test_generating_the_secret_restarts_a_running_api(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    manager = _fake_manager(tmp_path, monkeypatch)
+    api = manager.processes[ServiceKey.API]
+    monkeypatch.setattr(manager, "is_running", lambda key: key is ServiceKey.API)
+
+    manager.start(ServiceKey.BRIDGE)
+
+    # The API read .env before the secret existed and must pick it up.
+    assert api.calls == ["stop", "start"]

@@ -154,6 +154,8 @@ curl.exe http://127.0.0.1:8787/health
 Compose 只把容器 `8000/TCP` 發布到 host `127.0.0.1:8787`；host 上的 Tailscale
 Serve 再將私有 HTTPS 入口轉到這個 loopback port。
 
+Docker 模式不支援 ChatGPT Web：Bridge 必須在主機桌面上操作已登入的瀏覽器，且刻意只監聽主機的 `127.0.0.1`，容器內的 `127.0.0.1` 指向容器本身，連不到它（請求會回 503 `chatgpt_web_bridge_unavailable`）。要用 ChatGPT Web 時，請改用直接執行或後端控制台啟動伺服器。
+
 ## 4. macOS 啟動與搬機
 
 1. 在新主機安裝並登入同一個 tailnet。
@@ -184,15 +186,17 @@ cd server
 登入 profile 位於 repository 外，`CHATGPT_WEB_BRIDGE_URL` 維持
 `http://127.0.0.1:8765`。控制台啟動 Bridge 後，翻譯 API 透過 loopback SSE 使用它。
 
-建議在 `server/.env` 設定共用 secret（backend 與 Bridge 都從同一個檔案讀取）：
+Bridge 必須設定共用 secret 才會啟動（backend 與 Bridge 都從 `server/.env` 讀取）。
+後端控制台啟動翻譯 API 或 Bridge 時，若 `server/.env` 與環境變數都沒有設定，會自動產生一組
+隨機值寫入 `server/.env`，並在必要時重新啟動已執行的翻譯 API。手動執行 Bridge 時請自行設定：
 
 ```dotenv
 CHATGPT_WEB_BRIDGE_SECRET=<python -c "import secrets; print(secrets.token_urlsafe(32))">
 ```
 
 設定後 backend 會以 `X-Bridge-Secret` header 呼叫 Bridge，Bridge 用常數時間比對，
-缺少或錯誤時 `/v1/*` 回 401（`/health` 不受影響，控制台健康檢查照常）。沒有設定時
-Bridge 啟動會記錄警告並維持舊行為，既有部署不需修改。修改後按「全部重新啟動」。
+缺少或錯誤時 `/v1/*` 回 401（`/health` 不受影響，控制台健康檢查照常）。Host 檢查只擋得住
+瀏覽器的 DNS rebinding，擋不住同一台主機上的其他程序，所以 secret 不再是選填。修改後按「全部重新啟動」。
 
 ## 6. Host header 檢查（防 DNS rebinding）
 

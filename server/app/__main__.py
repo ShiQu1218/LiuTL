@@ -1,6 +1,7 @@
 import uvicorn
 
 from .config import Settings
+from .log_config import api_log_config
 from .startup_diagnostics import require_bind_host_available, startup_diagnostics
 
 
@@ -22,6 +23,7 @@ def main() -> None:
         host=settings.app_host,
         port=settings.app_port,
         log_level=settings.log_level,
+        log_config=api_log_config(settings.log_level),
     )
 
 

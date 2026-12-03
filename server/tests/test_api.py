@@ -1091,3 +1091,82 @@ def test_translate_returns_per_item_failures_for_local_server(tmp_path: Path) ->
     # The translated segment was cached; only the failed one is sent again.
     assert calls == [["第二段"]]
     assert second.json()["translations"][1]["text"] == "繁中：第二段"
+
+
+def _translation_log_lines(caplog: pytest.LogCaptureFixture) -> list[str]:
+    return [
+        record.getMessage()
+        for record in caplog.records
+        if record.name == "app.main" and record.getMessage().startswith("translate ")
+    ]
+
+
+def test_translate_logs_one_summary_line_without_text(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    refuse = {"text": "第二段"}
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        items = json.loads(body["messages"][-1]["content"])["items"]
+        translated = [
+            {"id": i["id"], "text": f"譯文{i['text']}"}
+            for i in items
+            if i["text"] != refuse["text"]
+        ]
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "finish_reason": "stop",
+                        "message": {
+                            "content": json.dumps(
+                                {"translations": translated}, ensure_ascii=False
+                            )
+                        },
+                    }
+                ]
+            },
+        )
+
+    caplog.set_level("INFO", logger="app.main")
+    with TestClient(
+        create_app(make_settings(tmp_path), lm_transport=httpx.MockTransport(handler)),
+        base_url="http://127.0.0.1",
+    ) as client:
+        client.post("/v1/translate", json=request_body())
+        refuse["text"] = "never"
+        client.post("/v1/translate", json=request_body())
+
+    first, second = _translation_log_lines(caplog)
+    assert "provider=local_server" in first
+    assert "model='qwen3.5-9b'" in first
+    assert "outcome=ok" in first
+    assert "items=2 cached=0 failed=1" in first
+    assert "failed_codes=invalid_lm_studio_response:1" in first
+    assert "elapsed_ms=" in first
+    assert "items=2 cached=1 failed=0 failed_codes=-" in second
+    for text in ("第一段", "第二段", "譯文"):
+        assert text not in caplog.text
+
+
+def test_translate_logs_failed_request_with_error_code(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    async def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("refused", request=request)
+
+    caplog.set_level("INFO", logger="app.main")
+    with TestClient(
+        create_app(make_settings(tmp_path), lm_transport=httpx.MockTransport(handler)),
+        base_url="http://127.0.0.1",
+    ) as client:
+        response = client.post("/v1/translate", json=request_body())
+
+    (line,) = _translation_log_lines(caplog)
+    code = response.json()["error"]["code"]
+    assert "outcome=error" in line
+    assert f"status={response.status_code}" in line
+    assert f"code={code}" in line
+    assert "第一段" not in caplog.text

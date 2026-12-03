@@ -14,6 +14,8 @@ services:
       # private HTTPS; set API_EXPOSURE_HOST to its full MagicDNS hostname.
       API_EXPOSURE_HOST: ${API_EXPOSURE_HOST:-127.0.0.1}
       LM_STUDIO_BASE_URL: http://host.docker.internal:1234/v1
+      # ChatGPT Web is not available here: its bridge listens only on the host's
+      # loopback, which the container cannot reach. Run the server directly for it.
       SQLITE_PATH: /data/translations.db
     ports:
       - "127.0.0.1:${API_PUBLISH_PORT:-8787}:8000"

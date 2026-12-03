@@ -81,16 +81,16 @@ def create_bridge_app(
         finally:
             await runtime_worker.close()
 
-    if runtime_settings.secret is None:
-        logger.warning(
-            "CHATGPT_WEB_BRIDGE_SECRET is not set; the bridge relies on the "
-            "loopback Host check only"
+    # The Host check stops browsers, not other local processes; without a secret
+    # any local user could drive the owner's logged-in ChatGPT account.
+    expected = runtime_settings.secret
+    if expected is None:
+        raise ValueError(
+            "CHATGPT_WEB_BRIDGE_SECRET must be set before serving the bridge; "
+            "the backend control panel generates one in server/.env"
         )
 
     async def require_secret(request: Request) -> None:
-        expected = runtime_settings.secret
-        if expected is None:
-            return
         provided = request.headers.get("X-Bridge-Secret", "")
         if not hmac.compare_digest(provided.encode(), expected.encode()):
             raise BridgeWorkerError(
@@ -150,8 +150,12 @@ def create_bridge_app(
                     payload.prompt,
                     payload.timeout_seconds,
                 ):
+                    # Send only the new suffix so a long reply costs O(n), not O(n^2).
+                    if text.startswith(latest):
+                        yield _sse("delta", {"append": text[len(latest) :]})
+                    else:
+                        yield _sse("delta", {"text": text})
                     latest = text
-                    yield _sse("delta", {"text": text})
                 yield _sse("complete", {"text": latest})
             except asyncio.CancelledError:
                 await runtime_worker.cancel(payload.request_id)

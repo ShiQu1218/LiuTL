@@ -12,6 +12,7 @@ from enum import StrEnum
 from pathlib import Path
 from queue import Empty, Queue
 
+from .bridge_secret import ensure_bridge_secret
 from .tailscale import (
     CommandRunner,
     ServeConfigurationState,
@@ -381,6 +382,12 @@ class BackendProcessManager:
             raise ProcessConflictError("ChatGPT 登入視窗仍在執行，請先完成登入")
         if key is ServiceKey.LOGIN and self.is_running(ServiceKey.BRIDGE):
             raise ProcessConflictError("請先停止 ChatGPT Web Bridge 再開啟登入視窗")
+        if key in (ServiceKey.API, ServiceKey.BRIDGE) and ensure_bridge_secret(
+            self.server_dir
+        ):
+            # A running API read .env before the secret existed.
+            if key is ServiceKey.BRIDGE and self.is_running(ServiceKey.API):
+                self.restart(ServiceKey.API)
         started = self.processes[key].start()
         self._desired.add(key)
         return started
