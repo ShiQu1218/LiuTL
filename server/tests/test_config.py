@@ -156,3 +156,12 @@ def test_request_deadline_accepts_the_former_cloud_only_env_name(
 
     monkeypatch.setenv("REQUEST_DEADLINE_SECONDS", "200")
     assert Settings(_env_file=None).request_deadline_seconds == 200
+
+
+def test_request_deadline_must_end_before_the_app_read_timeout() -> None:
+    # The app's OkHttp readTimeout is 11 minutes (660 s) with no bytes received;
+    # a longer deadline would let the app disconnect first and lose every
+    # finished segment.
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, request_deadline_seconds=650)
+    assert Settings(_env_file=None, request_deadline_seconds=600).request_deadline_seconds == 600

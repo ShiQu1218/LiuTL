@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import os
 import signal
 import subprocess
@@ -19,6 +20,8 @@ from .tailscale import (
     TailscaleConfigurationError,
     TailscaleServeConfiguration,
 )
+
+logger = logging.getLogger(__name__)
 
 
 class ServiceKey(StrEnum):
@@ -382,15 +385,26 @@ class BackendProcessManager:
             raise ProcessConflictError("ChatGPT 登入視窗仍在執行，請先完成登入")
         if key is ServiceKey.LOGIN and self.is_running(ServiceKey.BRIDGE):
             raise ProcessConflictError("請先停止 ChatGPT Web Bridge 再開啟登入視窗")
-        if key in (ServiceKey.API, ServiceKey.BRIDGE) and ensure_bridge_secret(
-            self.server_dir
-        ):
+        if key in (ServiceKey.API, ServiceKey.BRIDGE) and self._ensure_bridge_secret(key):
             # A running API read .env before the secret existed.
             if key is ServiceKey.BRIDGE and self.is_running(ServiceKey.API):
                 self.restart(ServiceKey.API)
         started = self.processes[key].start()
         self._desired.add(key)
         return started
+
+    def _ensure_bridge_secret(self, key: ServiceKey) -> bool:
+        try:
+            return ensure_bridge_secret(self.server_dir)
+        except OSError as error:
+            if key is ServiceKey.BRIDGE:
+                raise RuntimeError(
+                    f"無法在 server/.env 寫入 CHATGPT_WEB_BRIDGE_SECRET：{error}"
+                ) from error
+            # The API serves every other provider without it; only ChatGPT Web
+            # stays unavailable, and starting the bridge reports why.
+            logger.warning("Could not write CHATGPT_WEB_BRIDGE_SECRET: %s", error)
+            return False
 
     def stop(self, key: ServiceKey) -> bool:
         self._desired.discard(key)

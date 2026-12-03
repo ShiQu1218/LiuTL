@@ -734,3 +734,58 @@ def test_created_env_file_is_private(
     manager.start(ServiceKey.BRIDGE)
 
     assert (tmp_path / ".env").stat().st_mode & 0o077 == 0
+
+
+def test_concurrent_starts_generate_exactly_one_bridge_secret(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import threading
+
+    from app.backend_control import bridge_secret
+
+    monkeypatch.delenv(BRIDGE_SECRET_KEY, raising=False)
+    issued: list[str] = []
+
+    def slow_token(_: int) -> str:
+        # Widen the read-then-write window so unsynchronized callers overlap.
+        time.sleep(0.05)
+        token = f"secret-{len(issued)}-" + "x" * 40
+        issued.append(token)
+        return token
+
+    monkeypatch.setattr(bridge_secret.secrets, "token_urlsafe", slow_token)
+    results: list[bool] = []
+    threads = [
+        threading.Thread(
+            target=lambda: results.append(bridge_secret.ensure_bridge_secret(tmp_path))
+        )
+        for _ in range(6)
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    assert results.count(True) == 1
+    assert _env_secret(tmp_path) == issued[0]
+
+
+def test_api_starts_when_the_bridge_secret_cannot_be_written(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.backend_control import bridge_secret
+
+    manager = _fake_manager(tmp_path, monkeypatch)
+
+    def read_only(*_args: object, **_kwargs: object) -> None:
+        raise PermissionError("read-only .env")
+
+    monkeypatch.setattr(bridge_secret, "set_key", read_only)
+
+    # The API does not need the bridge secret to serve other providers.
+    assert manager.start(ServiceKey.API) is True
+    assert manager.processes[ServiceKey.API].calls == ["start"]
+    # The bridge cannot run without it, so its start fails with a clear reason.
+    with pytest.raises(RuntimeError, match="CHATGPT_WEB_BRIDGE_SECRET"):
+        manager.start(ServiceKey.BRIDGE)
+    assert manager.processes[ServiceKey.BRIDGE].calls == []
