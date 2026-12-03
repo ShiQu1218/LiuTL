@@ -7,6 +7,7 @@ import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.Preferences
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
@@ -112,14 +113,23 @@ internal interface SettingsStore {
     suspend fun updateLocalModels(transform: (LocalModelSettings) -> LocalModelSettings)
 }
 
-internal class DataStoreSettingsStore(private val dataStore: DataStore<Preferences>) : SettingsStore {
-    constructor(context: Context) : this(context.dataStore)
+internal class DataStoreSettingsStore(
+    private val dataStore: DataStore<Preferences>,
+    private val secretCipher: SecretCipher,
+) : SettingsStore {
+    constructor(context: Context) : this(context.dataStore, KeystoreSecretCipher())
     private object Keys {
         val serverBaseUrl = stringPreferencesKey("server_base_url")
         val serverBaseUrlConfigured = booleanPreferencesKey("server_base_url_configured")
-        val apiToken = stringPreferencesKey("api_token")
         val directApiBaseUrl = stringPreferencesKey("direct_api_base_url")
-        val directApiKey = stringPreferencesKey("direct_api_key")
+        val apiToken = SecretKeys(
+            encrypted = stringPreferencesKey("api_token_encrypted"),
+            legacyPlaintext = stringPreferencesKey("api_token"),
+        )
+        val directApiKey = SecretKeys(
+            encrypted = stringPreferencesKey("direct_api_key_encrypted"),
+            legacyPlaintext = stringPreferencesKey("direct_api_key"),
+        )
         val translationModel = stringPreferencesKey("translation_model")
         val sourceLanguage = stringPreferencesKey("source_language")
         val targetLanguage = stringPreferencesKey("target_language")
@@ -162,12 +172,16 @@ internal class DataStoreSettingsStore(private val dataStore: DataStore<Preferenc
                 TranslationProvider.fromStored(
                     runCatching { preferences[Keys.translationProvider] }.getOrNull(),
                 ) == TranslationProvider.OPENAI_COMPATIBLE
+            val hasLegacyPlaintextSecret = listOf(Keys.apiToken, Keys.directApiKey).any {
+                runCatching { preferences[it.legacyPlaintext] }.getOrNull() != null
+            }
             if (
                 preferences[Keys.legacyGeminiApiKey] != null ||
                 preferences[Keys.legacyOpenAiApiKey] != null ||
                 preferences[Keys.legacyGrokApiKey] != null ||
                 migrateServerBaseUrl ||
-                splitDirectCredentials
+                splitDirectCredentials ||
+                hasLegacyPlaintextSecret
             ) {
                 dataStore.edit { mutablePreferences ->
                     mutablePreferences.remove(Keys.legacyGeminiApiKey)
@@ -181,12 +195,14 @@ internal class DataStoreSettingsStore(private val dataStore: DataStore<Preferenc
                     if (splitDirectCredentials && !hasDirectCredentials(mutablePreferences)) {
                         mutablePreferences[Keys.directApiBaseUrl] =
                             mutablePreferences[Keys.serverBaseUrl].orEmpty()
-                        mutablePreferences[Keys.directApiKey] =
-                            mutablePreferences[Keys.apiToken].orEmpty()
+                        // Move the stored value as-is: ciphertext stays ciphertext (same key),
+                        // plaintext is encrypted by the migration below.
+                        moveSecret(mutablePreferences, from = Keys.apiToken, to = Keys.directApiKey)
                         mutablePreferences[Keys.serverBaseUrl] = ""
                         mutablePreferences[Keys.serverBaseUrlConfigured] = false
-                        mutablePreferences[Keys.apiToken] = ""
                     }
+                    migrateLegacySecret(mutablePreferences, Keys.apiToken)
+                    migrateLegacySecret(mutablePreferences, Keys.directApiKey)
                 }
             }
         }
@@ -202,7 +218,7 @@ internal class DataStoreSettingsStore(private val dataStore: DataStore<Preferenc
                         preferences[Keys.serverBaseUrlConfigured]
                     }.getOrNull(),
                 ),
-                apiToken = runCatching { preferences[Keys.apiToken] }.getOrNull().orEmpty(),
+                apiToken = readSecret(preferences, Keys.apiToken),
                 translationModel = runCatching { preferences[Keys.translationModel] }
                     .getOrNull()
                     ?: TranslationProvider.fromStored(
@@ -226,22 +242,24 @@ internal class DataStoreSettingsStore(private val dataStore: DataStore<Preferenc
                 ),
                 directApiBaseUrl = runCatching { preferences[Keys.directApiBaseUrl] }
                     .getOrNull().orEmpty(),
-                directApiKey = runCatching { preferences[Keys.directApiKey] }.getOrNull().orEmpty(),
+                directApiKey = readSecret(preferences, Keys.directApiKey),
             )
             splitLegacyDirectApiCredentials(stored, hasDirectCredentials(preferences))
         }
 
     private fun hasDirectCredentials(preferences: Preferences): Boolean = runCatching {
-        preferences[Keys.directApiBaseUrl] != null || preferences[Keys.directApiKey] != null
+        preferences[Keys.directApiBaseUrl] != null ||
+            preferences[Keys.directApiKey.encrypted] != null ||
+            preferences[Keys.directApiKey.legacyPlaintext] != null
     }.getOrDefault(false)
 
     override suspend fun write(settings: AppSettings) {
         dataStore.edit { preferences ->
             preferences[Keys.serverBaseUrl] = settings.serverBaseUrl
             preferences[Keys.serverBaseUrlConfigured] = settings.serverBaseUrl.isNotBlank()
-            preferences[Keys.apiToken] = settings.apiToken
+            writeSecret(preferences, Keys.apiToken, settings.apiToken)
             preferences[Keys.directApiBaseUrl] = settings.directApiBaseUrl
-            preferences[Keys.directApiKey] = settings.directApiKey
+            writeSecret(preferences, Keys.directApiKey, settings.directApiKey)
             preferences[Keys.translationModel] = settings.translationModel
             preferences[Keys.sourceLanguage] = settings.sourceLanguage
             preferences[Keys.targetLanguage] = settings.targetLanguage
@@ -262,7 +280,56 @@ internal class DataStoreSettingsStore(private val dataStore: DataStore<Preferenc
                 settings.displayMode != TranslationDisplayPreference.TRANSLATION
         }
     }
+
+    /**
+     * A secret whose Keystore key is gone (app data restored onto another device, key
+     * invalidated) cannot be recovered; reading it as empty asks the user to enter it again
+     * instead of making every settings read fail.
+     */
+    private fun readSecret(preferences: Preferences, keys: SecretKeys): String {
+        val encrypted = runCatching { preferences[keys.encrypted] }.getOrNull()
+        if (encrypted != null) {
+            return runCatching { secretCipher.decrypt(encrypted) }.getOrDefault("")
+        }
+        // Only visible until the migration edit in [settings] completes.
+        return runCatching { preferences[keys.legacyPlaintext] }.getOrNull().orEmpty()
+    }
+
+    /**
+     * Reads the legacy value from the edit's own snapshot so a concurrent save is never
+     * overwritten. If the Keystore cannot encrypt right now, the plaintext stays (it is
+     * still readable) and migration is retried on the next read instead of failing settings.
+     */
+    private fun migrateLegacySecret(preferences: MutablePreferences, keys: SecretKeys) {
+        val legacy = preferences[keys.legacyPlaintext] ?: return
+        runCatching { writeSecret(preferences, keys, legacy) }
+    }
+
+    private fun writeSecret(preferences: MutablePreferences, keys: SecretKeys, value: String) {
+        val stored = preferences[keys.encrypted]
+        when {
+            value.isNotEmpty() -> preferences[keys.encrypted] = secretCipher.encrypt(value)
+            // An undecryptable value read back as "" must not be erased by an unrelated save:
+            // the failure may be transient and the ciphertext reveals nothing.
+            stored != null && runCatching { secretCipher.decrypt(stored) }.isFailure -> Unit
+            else -> preferences.remove(keys.encrypted)
+        }
+        preferences.remove(keys.legacyPlaintext)
+    }
+
+    private fun moveSecret(preferences: MutablePreferences, from: SecretKeys, to: SecretKeys) {
+        preferences[from.encrypted]?.let { preferences[to.encrypted] = it }
+        preferences[from.legacyPlaintext]?.let { preferences[to.legacyPlaintext] = it }
+        preferences.remove(from.encrypted)
+        preferences.remove(from.legacyPlaintext)
+    }
 }
+
+/** Where one credential lives: its encrypted value, and the plaintext key of releases <= 0.2.5. */
+private class SecretKeys(
+    val encrypted: Preferences.Key<String>,
+    val legacyPlaintext: Preferences.Key<String>,
+)
 
 /**
  * Earlier releases used PiVPN-era private IP or DuckDNS endpoints. Those known
