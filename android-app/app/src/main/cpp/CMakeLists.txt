@@ -21,9 +21,11 @@ set(GGML_OPENCL_USE_ADRENO_KERNELS ON CACHE BOOL "" FORCE)
 
 include(FetchContent)
 FetchContent_Declare(opencl_headers
-    URL https://github.com/KhronosGroup/OpenCL-Headers/archive/82f60316cc142e7b21dc1d8983b26de18858fbd9.tar.gz)
+    URL https://github.com/KhronosGroup/OpenCL-Headers/archive/82f60316cc142e7b21dc1d8983b26de18858fbd9.tar.gz
+    URL_HASH SHA256=7576bc8ba67af73ef30ae28096b4d19b953e7767960f24fba0e14d97e732f62d)
 FetchContent_Declare(opencl_loader
-    URL https://github.com/KhronosGroup/OpenCL-ICD-Loader/archive/007c8e892f52e9b9f288830cbce30ab2f97760d0.tar.gz)
+    URL https://github.com/KhronosGroup/OpenCL-ICD-Loader/archive/007c8e892f52e9b9f288830cbce30ab2f97760d0.tar.gz
+    URL_HASH SHA256=75ddc4e05057b3e6b6e3f0a074b288c15d03ba8daa0cfa39db4256724358353b)
 set(OPENCL_HEADERS_BUILD_TESTING OFF CACHE BOOL "" FORCE)
 set(OPENCL_HEADERS_BUILD_CXX_TESTS OFF CACHE BOOL "" FORCE)
 set(ENABLE_OPENCL_LAYERS OFF CACHE BOOL "" FORCE)

@@ -292,6 +292,7 @@ def test_unrelated_glossary_change_keeps_existing_chapter_cache(
         plain_second = client.post("/v1/translate", json=plain_payload)
 
     assert unrelated.json()["glossaryVersion"] == 2
+    assert plain_first.json()["translations"][0]["cached"] is False
     assert second.json()["translations"][0]["cached"] is True
     assert plain_second.json()["translations"][0]["cached"] is True
     # The app namespace still moves so the phone refetches, but the server

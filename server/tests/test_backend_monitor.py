@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-import time
+import threading
 
 import pytest
 
@@ -40,12 +40,16 @@ class FakeManager:
 
 
 class FakeSupervisor:
-    def __init__(self, fail: bool = False) -> None:
+    def __init__(self, fail: bool = False, signal_after: int | None = None) -> None:
         self.ticks = 0
         self.fail = fail
+        self.signal_after = signal_after
+        self.reached = threading.Event()
 
     def tick(self) -> None:
         self.ticks += 1
+        if self.signal_after is not None and self.ticks >= self.signal_after:
+            self.reached.set()
         if self.fail:
             raise RuntimeError("boom")
 
@@ -131,15 +135,12 @@ def test_supervisor_failure_does_not_stop_probing() -> None:
 
 def test_start_and_stop_run_in_background(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(monitor_module, "TICK_INTERVAL_SECONDS", 0.01)
-    supervisor = FakeSupervisor()
+    supervisor = FakeSupervisor(signal_after=2)
     monitor = _make(supervisor, [])
     monitor.start()
-    deadline = time.monotonic() + 3
-    while supervisor.ticks < 2 and time.monotonic() < deadline:
-        time.sleep(0.01)
-    assert supervisor.ticks >= 2
+    assert supervisor.reached.wait(timeout=5)
     monitor.stop()
-    count = supervisor.ticks
-    time.sleep(0.1)
-    assert supervisor.ticks == count
+    # stop() joins the loop thread, so no tick can follow it; no sleep needed to observe that.
+    assert monitor._thread is not None
+    assert not monitor._thread.is_alive()
     monitor.stop()
