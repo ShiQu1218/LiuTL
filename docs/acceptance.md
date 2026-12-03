@@ -10,7 +10,7 @@
 - [ ] 若要驗收模型切換，LM Studio 另載入至少一個不同模型，且 `/v1/models` 同時公告兩者。
 - [ ] 翻譯 API 已啟動；主機執行 `GET http://127.0.0.1:8787/health` 成功，回傳的 `model` 等於 `TRANSLATION_MODEL` 且含合法 `cacheNamespace`；`GET /ready` 也確認 SQLite、預設模型與 LM Studio 可用。
 - [ ] `GET http://127.0.0.1:8787/v1/models` 回傳 `defaultModel`，`models` 至少包含 configured default 與 LM Studio 公告模型的去重聯集，且每個模型都有合法 `cacheNamespace`。
-- [ ] App 的 API Base URL 是完整 `https://<MAGICDNS_HOST>/`，目前為 `https://luis.tail640157.ts.net/`；App 與 server 使用相同、至少 32 字元的 token。
+- [ ] App 的 API Base URL 是完整 `https://<MAGICDNS_HOST>/`，目前為 `https://<your-host>.ts.net/`；App 與 server 使用相同、至少 32 字元的 token。
 - [ ] 手機與翻譯主機在同一個 tailnet 且在線；`tailscale serve status --json` 只包含 `http://127.0.0.1:8787` 的本專案路由。
 - [ ] 測試網站可正常存取，並備有登入頁、可前後導覽的頁面、使用者手勢新視窗連結、長章節及可控制的 persistent Cookie。
 

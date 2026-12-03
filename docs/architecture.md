@@ -135,8 +135,8 @@ ChatGPT Web 模式沿用同一個 `/v1/translate`、context、cache namespace �
 
 ## API 位址與設定遷移
 
-- 目前部署 profile 的翻譯主機 MagicDNS 是 `luis.tail640157.ts.net`，App 預設 Base URL 為 `https://luis.tail640157.ts.net/`。
-- 升級時，已知的舊私有 IP、placeholder 與 DuckDNS Base URL 都會遷移並持久重寫為目前 MagicDNS URL；其他使用者明確設定的 HTTPS server 保持原值。
+- 翻譯主機 MagicDNS 例如 `<your-host>.ts.net`，App Base URL 填 `https://<your-host>.ts.net/`；全新安裝不預設任何伺服器。
+- 升級時，原作者部署的舊私有 IP、placeholder 與 DuckDNS Base URL 會遷移並持久重寫為該部署目前的 MagicDNS URL；其他使用者明確設定的 HTTPS server 保持原值。
 - 伺服器 `APP_HOST` 維持 `127.0.0.1`；`API_EXPOSURE_HOST` 是完整 `.ts.net` MagicDNS hostname。啟動驗證要求兩者分工正確並強制長 Bearer Token。
 - 搬到其他主機時，只替換 App Base URL 與 `API_EXPOSURE_HOST`，重新建立 Serve；HTTP API 契約與資料庫保持不變。
 

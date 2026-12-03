@@ -2,7 +2,7 @@
 
 「翻譯劉覽器」是以原生 Kotlin／Jetpack Compose 製作的 Android 小說瀏覽器，翻譯可直接由手機上的 GGUF 模型離線完成，也可使用 Tailscale tailnet 後方的本地 LLM、同一台翻譯伺服器代理的 Gemini／OpenAI GPT／xAI Grok／OpenRouter API，或本機已登入的 ChatGPT Web Browser Bridge 完成。App 採 Safari 風格的內容優先版面，提供底部網址列、上一頁／下一頁、WebView Cookie 登入、分頁、書籤，以及原文／雙語／譯文三種顯示模式。進入章節後點按網址列旁的「文/A」，會先翻譯目前 viewport，再預取下方有限段落；已翻譯內容會在手機快取，伺服器模式另有伺服器快取，之後開啟相同內容可直接重用。主畫面不放常駐顯示模式列。
 
-全新安裝預設使用「手機本地模型」，建議下載 LFM3 1.7B Q4_K_M；本機伺服器模式預設模型仍是 `qwen3.5-9b`。預設來源語言為自動偵測、目標語言為台灣繁體中文；長按「文/A」可選擇手機本地模型、本機伺服器、Gemini API、OpenAI GPT API、xAI Grok API、OpenRouter API 或 ChatGPT Web，並調整模型、語言與原文／雙語／譯文顯示模式。所有雲端 API 都可直接輸入模型名稱，輸入並儲存後會加入可管理的 Provider 專屬清單；OpenRouter 僅使用手動模型 ID，不下載完整模型目錄。API Provider 的金鑰交由翻譯伺服器加密保存；ChatGPT Web 則使用伺服器主機外部的持久化 browser profile。
+全新安裝預設使用「手機本地模型」，建議下載 LFM3 1.7B Q4_K_M；本機伺服器模式預設模型仍是 `qwen3.5-9b`。預設來源語言為自動偵測、目標語言為台灣繁體中文；長按「文/A」可選擇手機本地模型、本機伺服器、Gemini API、OpenAI GPT API、xAI Grok API、OpenRouter API、ChatGPT Web 或「OpenAI 相容 API（直連）」，並調整模型、語言與原文／雙語／譯文顯示模式。所有雲端 API 都可直接輸入模型名稱，輸入並儲存後會加入可管理的 Provider 專屬清單；OpenRouter 僅使用手動模型 ID，不下載完整模型目錄。Gemini／OpenAI／xAI／OpenRouter 的金鑰交由翻譯伺服器加密保存；「OpenAI 相容 API（直連）」則由手機直接呼叫你指定的 API，其 Base URL 與金鑰存在手機 DataStore（未加密），與翻譯伺服器的 URL／Token 分開保存，切換 Provider 時不會互相送出；ChatGPT Web 則使用伺服器主機外部的持久化 browser profile。
 
 ## 第一版功能
 
@@ -37,11 +37,12 @@ git submodule update --init --recursive
 ## 安全邊界先看這裡
 
 - 使用伺服器模式時，手機與翻譯主機都加入同一個 Tailscale tailnet；不使用 exit node 或 subnet router。
-- App 的 API URL 是 Tailscale Serve 的 MagicDNS HTTPS 位址，目前為 `https://luis.tail640157.ts.net/`。
+- App 的 API URL 是你自己翻譯主機的 Tailscale Serve MagicDNS HTTPS 位址，例如 `https://<your-host>.ts.net/`；全新安裝不預設任何伺服器。
 - backend 維持 `127.0.0.1:8787`，Serve 只在 tailnet 內提供 `443/TCP`；路由器不建立任何 inbound port forwarding。
 - LM Studio 的 `1234/TCP` 與 ChatGPT Web Bridge 的 `8765/TCP` 都維持 loopback-only。
 - App 以原生 HTTPS client 呼叫翻譯伺服器；API token 不會注入小說頁面或 DOM。
-- Gemini、OpenAI、xAI 與 OpenRouter 金鑰由 App 一次傳給翻譯伺服器，使用伺服器的 `CREDENTIAL_ENCRYPTION_KEY` 加密後保存；App、WebView、小說頁面與 DOM 都不保存服務商金鑰。
+- Gemini、OpenAI、xAI 與 OpenRouter 金鑰由 App 一次傳給翻譯伺服器，使用伺服器的 `CREDENTIAL_ENCRYPTION_KEY` 加密後保存；App、WebView、小說頁面與 DOM 都不保存這些服務商金鑰。
+- 「OpenAI 相容 API（直連）」是唯一把金鑰留在手機的模式：金鑰以 `Authorization: Bearer` 直接送往你填的 API Base URL，並以明文存在 App 私有 DataStore（不納入系統備份）。它有獨立的 URL／金鑰欄位，翻譯伺服器 Token 永遠不會送往直連 API，直連金鑰也不會送往翻譯伺服器。
 - ChatGPT Web 登入資料只保存在伺服器主機的外部 browser profile；bridge 固定監聽 `127.0.0.1`，repository 不保存密碼、token、cookie 或 profile。
 - App 的遠端翻譯 API 一律使用 HTTPS；HTTP 僅限 loopback 開發用途。HTTP 小說頁仍可由 WebView 顯示。
 
@@ -104,7 +105,7 @@ flowchart LR
 
    macOS 的設定命令改成 `[ -f .env ] || cp .env.example .env` 與 `[ -f server/.env ] || cp server/.env.example server/.env`，`curl.exe` 改成 `curl`。Compose 的 HTTP backend 固定發布在 host loopback；Tailscale Serve 仍執行於 host。Docker 模式不支援 ChatGPT Web Provider（Bridge 只在主機 loopback 執行），需要時改用後端控制台。其他啟動方式見 [Tailscale、Windows、macOS 與容器部署指南](docs/deployment.md)。
 4. 手機與翻譯主機登入同一個 tailnet；翻譯主機執行 `tailscale serve --bg --yes http://127.0.0.1:8787`，或從後端控制台按「全部啟動」。
-5. 手機連上 Tailscale；長按「文/A」選擇伺服器 Provider。App 的伺服器 URL 預設使用 `https://luis.tail640157.ts.net/`，長按「文/A」填入與伺服器相同的 API token。
+5. 手機連上 Tailscale；長按「文/A」選擇伺服器 Provider。App 不預設伺服器 URL：長按「文/A」填入你的 `https://<your-host>.ts.net/` 與伺服器相同的 API token。
 6. 從下方網址列搜尋或輸入小說網址，進入章節後點按「文/A」。畫面內段落優先，翻完會自動接續翻譯下方有限段落（不會整頁翻譯），向下捲動會依新位置預取，完成結果會寫入快取；要切換原文、雙語或譯文時，長按「文/A」進入翻譯設定。
 
 > Docker 不是必要條件。伺服器可直接在 Windows 或 macOS 執行；只要 API 契約與 HTTPS Base URL 不變，App 不依賴伺服器作業系統。

@@ -31,6 +31,8 @@ import tw.luitl.noveltranslator.settings.AppSettings
 import tw.luitl.noveltranslator.settings.DEFAULT_SERVER_BASE_URL
 import tw.luitl.noveltranslator.settings.SettingsRepository
 import tw.luitl.noveltranslator.settings.TranslationDisplayPreference
+import tw.luitl.noveltranslator.settings.requestApiToken
+import tw.luitl.noveltranslator.settings.requestBaseUrl
 import tw.luitl.noveltranslator.settings.savedModelNamesWith
 import tw.luitl.noveltranslator.translation.FailedSegment
 import tw.luitl.noveltranslator.translation.TranslationCacheMode
@@ -118,6 +120,8 @@ data class NovelUiState(
     val pageTitle: String = "新分頁",
     val serverBaseUrl: String = DEFAULT_SERVER_BASE_URL,
     val apiToken: String = "",
+    val directApiBaseUrl: String = "",
+    val directApiKey: String = "",
     val translationProvider: TranslationProvider = AppSettings().translationProvider,
     /** Kept only in memory until the translation server confirms encrypted storage. */
     val providerApiKeyDraft: String = "",
@@ -161,7 +165,31 @@ data class NovelUiState(
     val browserInstance: Int = 0,
     val showClearCacheConfirmation: Boolean = false,
     val isClearingCache: Boolean = false,
-)
+) {
+    /** The URL field shown and edited for the selected provider. */
+    val requestBaseUrl: String
+        get() = if (translationProvider == TranslationProvider.OPENAI_COMPATIBLE) directApiBaseUrl else serverBaseUrl
+
+    /** The credential field shown and edited for the selected provider. */
+    val requestApiToken: String
+        get() = if (translationProvider == TranslationProvider.OPENAI_COMPATIBLE) directApiKey else apiToken
+
+    /** Edits only the selected provider's URL slot, so the other slot can never be reused. */
+    fun withRequestBaseUrl(value: String): NovelUiState =
+        if (translationProvider == TranslationProvider.OPENAI_COMPATIBLE) {
+            copy(directApiBaseUrl = value)
+        } else {
+            copy(serverBaseUrl = value)
+        }
+
+    /** Edits only the selected provider's credential slot. */
+    fun withRequestApiToken(value: String): NovelUiState =
+        if (translationProvider == TranslationProvider.OPENAI_COMPATIBLE) {
+            copy(directApiKey = value)
+        } else {
+            copy(apiToken = value)
+        }
+}
 
 class NovelViewModel(
     private val settingsRepository: SettingsRepository,
@@ -209,6 +237,8 @@ class NovelViewModel(
                     state.copy(
                         serverBaseUrl = settings.serverBaseUrl,
                         apiToken = settings.apiToken,
+                        directApiBaseUrl = settings.directApiBaseUrl,
+                        directApiKey = settings.directApiKey,
                         translationProvider = settings.translationProvider,
                         modelName = settings.translationModel,
                         savedModelNames = settings.savedModelNames,
@@ -265,8 +295,7 @@ class NovelViewModel(
     fun onServerBaseUrlChanged(value: String) {
         credentialStatusJob?.cancel()
         _uiState.update {
-            it.copy(
-                serverBaseUrl = value,
+            it.withRequestBaseUrl(value).copy(
                 configuredCloudProviders = emptySet(),
                 failure = null,
                 translationSettingsError = null,
@@ -277,8 +306,7 @@ class NovelViewModel(
     fun onApiTokenChanged(value: String) {
         credentialStatusJob?.cancel()
         _uiState.update {
-            it.copy(
-                apiToken = value,
+            it.withRequestApiToken(value).copy(
                 configuredCloudProviders = emptySet(),
                 failure = null,
                 translationSettingsError = null,
@@ -439,8 +467,8 @@ class NovelViewModel(
             }
             return
         }
-        val shouldLoad =
-            provider == TranslationProvider.LOCAL_SERVER || snapshot.apiToken.isNotBlank()
+        val shouldLoad = snapshot.requestBaseUrl.isNotBlank() &&
+            (provider == TranslationProvider.LOCAL_SERVER || snapshot.requestApiToken.isNotBlank())
         _uiState.update { state ->
             if (state.translationProvider != provider) {
                 state
@@ -462,8 +490,8 @@ class NovelViewModel(
             runCatching {
                 translationEngine.fetchModelCatalog(
                     provider = provider,
-                    baseUrl = snapshot.serverBaseUrl,
-                    apiToken = snapshot.apiToken,
+                    baseUrl = snapshot.requestBaseUrl,
+                    apiToken = snapshot.requestApiToken,
                 )
             }.onSuccess { catalog ->
                 _uiState.update { state ->
@@ -538,6 +566,8 @@ class NovelViewModel(
             it.copy(
                 serverBaseUrl = settings.serverBaseUrl,
                 apiToken = settings.apiToken,
+                directApiBaseUrl = settings.directApiBaseUrl,
+                directApiKey = settings.directApiKey,
                 translationProvider = settings.translationProvider,
                 providerApiKeyDraft = "",
                 modelName = settings.translationModel,
@@ -586,6 +616,8 @@ class NovelViewModel(
                     AppSettings(
                         serverBaseUrl = draft.serverBaseUrl,
                         apiToken = draft.apiToken,
+                        directApiBaseUrl = draft.directApiBaseUrl,
+                        directApiKey = draft.directApiKey,
                         translationProvider = draft.translationProvider,
                         translationModel = draft.modelName,
                         sourceLanguage = draft.sourceLanguage,
@@ -620,7 +652,7 @@ class NovelViewModel(
             }.onSuccess { saved ->
                 val translationIdentityChanged =
                     previousSettings.translationProvider != saved.translationProvider ||
-                        previousSettings.serverBaseUrl != saved.serverBaseUrl ||
+                        previousSettings.requestBaseUrl != saved.requestBaseUrl ||
                         previousSettings.translationModel != saved.translationModel ||
                         previousSettings.sourceLanguage != saved.sourceLanguage ||
                         previousSettings.targetLanguage != saved.targetLanguage ||
@@ -632,6 +664,8 @@ class NovelViewModel(
                     it.copy(
                         serverBaseUrl = saved.serverBaseUrl,
                         apiToken = saved.apiToken,
+                        directApiBaseUrl = saved.directApiBaseUrl,
+                        directApiKey = saved.directApiKey,
                         translationProvider = saved.translationProvider,
                         providerApiKeyDraft = "",
                         modelName = saved.translationModel,
@@ -1236,8 +1270,8 @@ class NovelViewModel(
                 WorkMode.RESTORE_CACHE -> {
                     val result = translationEngine.restoreCached(
                         snapshot = snapshot,
-                        baseUrl = settings.serverBaseUrl,
-                        apiToken = settings.apiToken,
+                        baseUrl = settings.requestBaseUrl,
+                        apiToken = settings.requestApiToken,
                         options = options,
                     ) { translations ->
                         renderForCurrentPage(request, snapshot, translations)
@@ -1273,8 +1307,8 @@ class NovelViewModel(
                     }
                     val result = translationEngine.translateViewport(
                         snapshot = snapshot,
-                        baseUrl = settings.serverBaseUrl,
-                        apiToken = settings.apiToken,
+                        baseUrl = settings.requestBaseUrl,
+                        apiToken = settings.requestApiToken,
                         options = options,
                         render = { translations ->
                             renderForCurrentPage(request, snapshot, translations)

@@ -39,11 +39,12 @@ Debug APK 位於 `app/build/outputs/apk/debug/app-debug.apk`。
 8. 同一設定頁可選擇翻譯方式、模型、來源語言與目標語言：
    - **本機翻譯伺服器**：輸入 Base URL／Token，模型選單來自 `GET <baseUrl>/v1/models`；
    - **Gemini API**、**OpenAI GPT API**、**xAI Grok API**、**OpenRouter API**：輸入翻譯伺服器 URL／Token 與服務商 API 金鑰。App 會把金鑰送至伺服器的 credential endpoint；伺服器加密保存後，提供內建及帳號可用的文字模型。
+   - **OpenAI 相容 API（直連）**：不經翻譯伺服器，手機直接呼叫任一 OpenAI 相容 endpoint。它使用獨立的「API Base URL／API 金鑰」欄位（DataStore `direct_api_base_url`／`direct_api_key`，明文、不納入備份），與翻譯伺服器 URL／Token 分開保存；切換 Provider 時各自顯示自己的欄位，伺服器 Token 不會送給第三方 API。
    所有雲端 API Provider 都可直接輸入模型名稱；手動輸入後按「儲存」會自動加入該 Provider 的「已儲存模型」清單，可點選重用或刪除。OpenRouter 不下載龐大的遠端模型目錄，僅以手動模型 ID（例如 `anthropic/claude-sonnet-4.6`）與已儲存清單操作。
-   選擇顯示模式時會先套用到目前頁面；按「儲存」後，翻譯服務、伺服器連線、模型與顯示模式會持久保存並在重啟後恢復，關閉設定但未儲存則還原先前值。服務商 API 金鑰只在畫面暫存到伺服器確認，不寫入 App DataStore。
+   選擇顯示模式時會先套用到目前頁面；按「儲存」後，翻譯服務、伺服器連線、模型與顯示模式會持久保存並在重啟後恢復，關閉設定但未儲存則還原先前值。Gemini／OpenAI／xAI／OpenRouter 金鑰只在畫面暫存到伺服器確認，不寫入 App DataStore；直連模式的金鑰則保存在 DataStore。
 9. 再次開啟相同內容時，App 會依原文雜湊套用 Room 本機快取；設定內可清除全部譯文快取。
 
-翻譯 API Base URL 預設為 `https://luis.tail640157.ts.net/`。已知舊私有 IP、placeholder 與 DuckDNS 設定會自動遷移並重寫成這個 Tailscale Serve URL；其他使用者自訂 HTTPS URL 保持原值。只有 localhost 與 loopback 位址可使用 HTTP；所有 LAN、tailnet 與公開主機都必須使用 HTTPS。App 設定、瀏覽工作階段與快取不納入 Android 系統備份。
+翻譯伺服器 URL 沒有預設值；選擇伺服器 Provider 而尚未設定時，設定頁會展開連線欄位並提示先架設伺服器，填入例如 `https://<your-host>.ts.net/`。原作者部署的舊私有 IP、placeholder 與 DuckDNS 設定仍會自動遷移到該部署目前的 Tailscale Serve URL；舊版把直連 API 的 URL／金鑰存在伺服器欄位，升級後首次讀取會搬到直連欄位並清空伺服器欄位；其他使用者自訂 HTTPS URL 保持原值。只有 localhost 與 loopback 位址可使用 HTTP；所有 LAN、tailnet 與公開主機都必須使用 HTTPS。App 設定、瀏覽工作階段與快取不納入 Android 系統備份。
 
 連線失敗時，錯誤訊息會列出 App 實際使用的 API URL，並區分逾時、拒絕連線、DNS 與無路由。逾時依序檢查手機 Tailscale 狀態、MagicDNS URL、翻譯主機在線狀態，以及 Serve 是否正確轉送至 `127.0.0.1:8787`。
 
@@ -53,7 +54,7 @@ Debug APK 位於 `app/build/outputs/apk/debug/app-debug.apk`。
 
 ### 雲端 API Gateway
 
-Gemini、OpenAI、xAI 與 OpenRouter 請求一律先到翻譯伺服器。App 以 bearer token 對伺服器上傳一次服務商金鑰；伺服器使用 `CREDENTIAL_ENCRYPTION_KEY` 加密保存，並代為呼叫 Gemini `generateContent`、OpenAI Responses API、xAI Chat Completions 或 OpenRouter OpenAI-compatible Chat Completions。App 以結構化 JSON schema 要求每個段落 ID 恰好回傳一次，並在寫入 Room 快取前驗證 ID、模型與非空白譯文；API 金鑰不會交給 WebView、小說頁面、DOM 或 DataStore。
+Gemini、OpenAI、xAI 與 OpenRouter 請求一律先到翻譯伺服器。App 以 bearer token 對伺服器上傳一次服務商金鑰；伺服器使用 `CREDENTIAL_ENCRYPTION_KEY` 加密保存，並代為呼叫 Gemini `generateContent`、OpenAI Responses API、xAI Chat Completions 或 OpenRouter OpenAI-compatible Chat Completions。App 以結構化 JSON schema 要求每個段落 ID 恰好回傳一次，並在寫入 Room 快取前驗證 ID、模型與非空白譯文；這些 API 金鑰不會交給 WebView、小說頁面、DOM 或 DataStore（直連模式除外，見上方說明）。
 
 模型清單由伺服器合併內建文字模型與帳號可用模型，並過濾語音、影像、嵌入與其他不適用於文字翻譯的模型。Room 快取以伺服器 Base URL、provider、模型 namespace、章節、原文雜湊及語言組合隔離。
 
@@ -114,7 +115,7 @@ App 對預設模型可由免 Token 的 `GET <baseUrl>/health` 取得明確的 `m
 - `translation/`：畫面優先／後續預取、批次控制、模型 namespace 與語言快取隔離、流程編排。
 - `network/`：OkHttp 翻譯伺服器契約、模型清單、雲端憑證上傳、錯誤及 response ID／model／namespace 驗證。
 - `cache/`：Room 譯文快取，以章節與原文 SHA-256 重用；不依賴易變動的 DOM id。
-- `settings/`：DataStore 持久化翻譯方式、API Base URL、伺服器 Token、模型、各 API Provider 的手動模型名稱、來源語言、目標語言與原文／雙語／譯文精確模式；舊版 App 內的雲端金鑰會刪除，`show_original` 會遷移成對應模式。
+- `settings/`：DataStore 持久化翻譯方式、翻譯伺服器 URL／Token、直連 API 的 Base URL／金鑰（分開保存）、模型、各 API Provider 的手動模型名稱、來源語言、目標語言與原文／雙語／譯文精確模式；舊版 App 內的雲端金鑰會刪除，`show_original` 會遷移成對應模式。
 - `ui/`：Compose 瀏覽器畫面、分頁／書籤面板、含顯示模式的翻譯設定與 actor/debounce 狀態管理；換頁或切換分頁會取消或忽略過期工作。
 
 WebView 只允許 HTTP(S) 主頁導覽，停用檔案／content 存取與混合內容。使用者手勢觸發的新視窗由暫時 WebView 解析，首個 HTTP(S) URL 轉入目前分頁後立即銷毀，不提供額外原生橋接。所有譯文先序列化成 JSON 再 Base64 編碼，不把網站或 LLM 字串拼入 JavaScript 原始碼；每次套用前都比對目前 URL 與頁面 generation。
