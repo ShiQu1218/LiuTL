@@ -243,6 +243,20 @@ class SettingsRepositoryTest {
     }
 
     @Test
+    fun `simplified chinese target language zh-CN survives repository recreation`() = runTest {
+        val store = MemorySettingsStore()
+        SettingsRepository(store).saveTranslationSettings(
+            translationModel = "",
+            sourceLanguage = "auto",
+            targetLanguage = "zh-CN",
+            displayMode = TranslationDisplayPreference.BILINGUAL,
+        )
+
+        val reloaded = SettingsRepository(store).settings.first()
+        assertEquals("zh-CN", reloaded.targetLanguage)
+    }
+
+    @Test
     fun `novel terminology memory setting survives repository recreation`() = runTest {
         val store = MemorySettingsStore()
         SettingsRepository(store).save(

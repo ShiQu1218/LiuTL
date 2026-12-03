@@ -32,13 +32,13 @@ class LocalTranslatorTest {
         val native = FakeNative()
         val llama = LlamaSession(native)
         val translator = LlamaLocalTranslator(activeModel = { model }, session = { llama })
-        assertEquals("on-device:0123456789abcdef:1", translator.cacheNamespace())
+        assertEquals("on-device:0123456789abcdef:$LOCAL_PROMPT_VERSION", translator.cacheNamespace())
         assertTrue(native.loads.isEmpty())
         val response = translator.translate(request.copy(context = TranslationRequestContext(contentType = "novel")))
         assertEquals("test.gguf", response.model)
         assertEquals(translator.cacheNamespace(), response.cacheNamespace)
         assertFalse(response.translations.single().cached)
-        assertEquals(localSystemPrompt("novel"), native.system)
+        assertEquals(localSystemPrompt("novel", targetLanguage = "zh-Hant-TW"), native.system)
         assertEquals(localUserMessage(request), native.user)
         assertEquals(LOCAL_TRANSLATION_GRAMMAR, native.grammar)
         assertEquals(276, native.maxTokens)
@@ -61,7 +61,7 @@ class LocalTranslatorTest {
         translator.translate(request)
         assertEquals(null, translator.takeNotice())
         active = model.copy(path = "/models/other.gguf", sha256 = "b".repeat(64))
-        assertEquals("on-device:${"b".repeat(16)}:1", translator.cacheNamespace())
+        assertEquals("on-device:${"b".repeat(16)}:$LOCAL_PROMPT_VERSION", translator.cacheNamespace())
         translator.translate(request)
         assertEquals(listOf(99, 0, 0), native.loads)
     }
@@ -87,7 +87,7 @@ class LocalTranslatorTest {
                 context = TranslationRequestContext(contentType = "auto", title = "Starlight — Chapter 3"),
             ),
         )
-        assertEquals(localSystemPrompt("novel"), native.system)
+        assertEquals(localSystemPrompt("novel", targetLanguage = "zh-Hant-TW"), native.system)
     }
 
     @Test

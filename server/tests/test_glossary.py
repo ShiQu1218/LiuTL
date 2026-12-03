@@ -235,7 +235,7 @@ def test_confirmed_glossary_is_injected_and_invalidates_scope_cache(
     assert first.status_code == 200
     assert first.json()["cacheNamespace"] == build_cache_namespace(
         "qwen3.5-9b",
-        "1",
+        "2",
         translation_context_key=f"scope:{scope_id}",
         glossary_version=1,
     )

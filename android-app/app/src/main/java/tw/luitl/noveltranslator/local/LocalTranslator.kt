@@ -82,7 +82,11 @@ class LlamaLocalTranslator(
         request: TranslationRequest,
     ): List<TranslationResponseItem> {
         val contentType = resolveLocalContentType(request.context)
-        val systemPrompt = localSystemPrompt(contentType, request.precedingContext)
+        val systemPrompt = localSystemPrompt(
+            contentType,
+            request.precedingContext,
+            targetLanguage = request.targetLanguage,
+        )
         val userMessage = localUserMessage(request)
         val systemTokens = llama.countTokens(systemPrompt)
         val userTokens = llama.countTokens(userMessage)

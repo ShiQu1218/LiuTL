@@ -246,6 +246,7 @@ class LMStudioClient:
                         content_type,
                         glossary,
                         collect_term_candidates=collect_term_candidates,
+                        target_language=target_language,
                     ),
                 },
                 {

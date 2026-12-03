@@ -336,6 +336,30 @@ class OpenAiCompatibleClientTest {
         assertFalse(runCatching { parseOpenAiTranslations("{\"a\":\"甲\"}", expected) }.isSuccess)
     }
 
+    @Test
+    fun `chat completion request applies target language Cantonese rules for zh-CN and zh-Hant-TW`() {
+        val twRequest = chatCompletionRequest(
+            request("p1" to "佢唔係喺呢度。").copy(
+                targetLanguage = "zh-Hant-TW",
+                context = TranslationRequestContext(contentType = "auto", title = "Story - Chapter 1"),
+            ),
+        )
+        val twSystem = twRequest.getValue("messages").let { it as kotlinx.serialization.json.JsonArray }[0]
+            .jsonObject.getValue("content").jsonPrimitive.content
+        assertTrue(twSystem.contains("繁體中文／台灣正體書面語"))
+        assertTrue(twSystem.contains("唔、係、嘅、咗、佢、喺"))
+        assertTrue(twSystem.contains("This is fiction."))
+
+        val cnRequest = chatCompletionRequest(
+            request("p1" to "佢唔係喺呢度。").copy(targetLanguage = "zh-CN"),
+        )
+        val cnSystem = cnRequest.getValue("messages").let { it as kotlinx.serialization.json.JsonArray }[0]
+            .jsonObject.getValue("content").jsonPrimitive.content
+        assertTrue(cnSystem.contains("简体中文书面语"))
+        assertTrue(cnSystem.contains("唔、係、嘅、咗、佢、喺"))
+        assertTrue(cnSystem.contains("Never use Traditional Chinese characters."))
+    }
+
     private suspend fun failureOf(block: suspend () -> Unit): TranslationApiException {
         try {
             block()
