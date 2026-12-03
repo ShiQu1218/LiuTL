@@ -41,7 +41,7 @@ Debug APK 是 debuggable，只用於開發。已簽章的 release APK 由推送 
 8. 同一設定頁可選擇翻譯方式、模型、來源語言與目標語言：
    - **本機翻譯伺服器**：輸入 Base URL／Token，模型選單來自 `GET <baseUrl>/v1/models`；
    - **Gemini API**、**OpenAI GPT API**、**xAI Grok API**、**OpenRouter API**：輸入翻譯伺服器 URL／Token 與服務商 API 金鑰。App 會把金鑰送至伺服器的 credential endpoint；伺服器加密保存後，提供內建及帳號可用的文字模型。
-   - **OpenAI 相容 API（直連）**：不經翻譯伺服器，手機直接呼叫任一 OpenAI 相容 endpoint。它使用獨立的「API Base URL／API 金鑰」欄位（DataStore `direct_api_base_url`／`direct_api_key`，明文、不納入備份），與翻譯伺服器 URL／Token 分開保存；切換 Provider 時各自顯示自己的欄位，伺服器 Token 不會送給第三方 API。
+   - **OpenAI 相容 API（直連）**：不經翻譯伺服器，手機直接呼叫任一 OpenAI 相容 endpoint。它使用獨立的「API Base URL／API 金鑰」欄位（DataStore `direct_api_base_url`／`direct_api_key_encrypted`；金鑰以 Android Keystore 加密，不納入備份），與翻譯伺服器 URL／Token 分開保存；切換 Provider 時各自顯示自己的欄位，伺服器 Token 不會送給第三方 API。
    所有雲端 API Provider 都可直接輸入模型名稱；手動輸入後按「儲存」會自動加入該 Provider 的「已儲存模型」清單，可點選重用或刪除。OpenRouter 不下載龐大的遠端模型目錄，僅以手動模型 ID（例如 `anthropic/claude-sonnet-4.6`）與已儲存清單操作。
    選擇顯示模式時會先套用到目前頁面；按「儲存」後，翻譯服務、伺服器連線、模型與顯示模式會持久保存並在重啟後恢復，關閉設定但未儲存則還原先前值。Gemini／OpenAI／xAI／OpenRouter 金鑰只在畫面暫存到伺服器確認，不寫入 App DataStore；直連模式的金鑰則保存在 DataStore。
 9. 再次開啟相同內容時，App 會依原文雜湊套用 Room 本機快取；設定內可清除全部譯文快取。

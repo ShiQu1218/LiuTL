@@ -200,7 +200,7 @@ Authorization: Bearer <token>
 | `API_BEARER_TOKEN` | 空 | 雲端與非 loopback 部署必填；遠端至少 32 字元 |
 | `CREDENTIAL_ENCRYPTION_KEY` | 空 | 雲端 provider 憑證的 Fernet 加密 key；啟用雲端 API 時必填 |
 | `CLOUD_API_TIMEOUT_SECONDS` | `600` | 雲端翻譯請求逾時秒數；Android App 會保留額外緩衝以接收逾時回應 |
-| `REQUEST_DEADLINE_SECONDS` | `540` | 單一翻譯請求所有 provider 呼叫（LM Studio、雲端、ChatGPT Web，含切分重試、排隊等待與連結修復）的總時限；須低於 App 的 720 秒。逾時前已完成的段落照常回傳並寫入快取，未完成的段落以 `request_deadline_exceeded` 標為失敗；全部未完成時回傳 504。舊名稱 `CLOUD_REQUEST_DEADLINE_SECONDS` 仍可使用 |
+| `REQUEST_DEADLINE_SECONDS` | `540` | 單一翻譯請求所有 provider 呼叫（LM Studio、雲端、ChatGPT Web，含切分重試、排隊等待與連結修復）的總時限；上限 600 秒，須低於 App 的 660 秒讀取逾時（readTimeout）。逾時前已完成的段落照常回傳並寫入快取，未完成的段落以 `request_deadline_exceeded` 標為失敗；全部未完成時回傳 504。舊名稱 `CLOUD_REQUEST_DEADLINE_SECONDS` 仍可使用 |
 | `CLOUD_MODELS_TIMEOUT_SECONDS` | `15` | 雲端模型清單請求逾時秒數 |
 | `CHATGPT_WEB_BRIDGE_URL` | `http://127.0.0.1:8765` | ChatGPT Web bridge；只接受明確 IPv4 loopback URL |
 | `CHATGPT_WEB_BRIDGE_SECRET` | 空（後端控制台自動產生） | backend 與 bridge 共用的 `X-Bridge-Secret`；bridge 未設定時拒絕啟動，並拒絕沒帶正確值的 `/v1/*` 呼叫 |

@@ -50,13 +50,14 @@ class Settings(BaseSettings):
     cloud_api_timeout_seconds: float = Field(default=600.0, gt=0, le=600)
     cloud_models_timeout_seconds: float = Field(default=15.0, gt=0, le=60)
     # Wall-clock limit for every provider call of one /v1/translate request,
-    # retries, split parts and link repair included. Below the app's 720 s call
-    # timeout so finished segments are returned before the app disconnects.
+    # retries, split parts and link repair included. Below the app's 660 s read
+    # timeout (and 720 s call timeout) so finished segments are returned before
+    # the app disconnects; le leaves a minute for caching and the response.
     # CLOUD_REQUEST_DEADLINE_SECONDS, the former cloud-only name, is still accepted.
     request_deadline_seconds: float = Field(
         default=540.0,
         gt=0,
-        le=700,
+        le=600,
         validation_alias=AliasChoices(
             "request_deadline_seconds", "cloud_request_deadline_seconds"
         ),
