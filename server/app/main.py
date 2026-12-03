@@ -637,6 +637,9 @@ def create_app(
         cloud_budget = CloudCallBudget() if payload.provider.is_cloud else None
         try:
             response = await translate_batch(payload, request, credentials, cloud_budget)
+        except asyncio.CancelledError:
+            _log_translation_cancelled(payload, cloud_budget, started)
+            raise
         except Exception as error:
             _log_translation_failure(payload, cloud_budget, started, error)
             raise
@@ -1023,6 +1026,20 @@ def _log_translation_failure(
         len(payload.items),
         getattr(error, "status_code", 500),
         getattr(error, "code", type(error).__name__),
+        budget.used if budget is not None else "-",
+        _elapsed_ms(started),
+    )
+
+
+def _log_translation_cancelled(
+    payload: TranslateRequest, budget: CloudCallBudget | None, started: float
+) -> None:
+    logger.info(
+        "translate provider=%s model=%r outcome=cancelled items=%d calls=%s "
+        "elapsed_ms=%d",
+        payload.provider.value,
+        payload.model,
+        len(payload.items),
         budget.used if budget is not None else "-",
         _elapsed_ms(started),
     )

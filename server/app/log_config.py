@@ -15,7 +15,8 @@ def api_log_config(level: str) -> dict[str, Any]:
     config = copy.deepcopy(LOGGING_CONFIG)
     config["loggers"]["app"] = {
         "handlers": ["default"],
-        "level": level.upper(),
+        # uvicorn's "trace" is not a stdlib level.
+        "level": "DEBUG" if level.lower() == "trace" else level.upper(),
         "propagate": False,
     }
     return config

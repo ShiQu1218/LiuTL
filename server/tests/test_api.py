@@ -1170,3 +1170,24 @@ def test_translate_logs_failed_request_with_error_code(
     assert f"status={response.status_code}" in line
     assert f"code={code}" in line
     assert "第一段" not in caplog.text
+
+
+def test_translate_logs_a_cancelled_request(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import app.main as main_module
+
+    async def cancelled(*_: Any, **__: Any) -> Any:
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(main_module, "_await_or_cancel_on_disconnect", cancelled)
+    caplog.set_level("INFO", logger="app.main")
+    with TestClient(
+        create_app(make_settings(tmp_path), lm_transport=translation_transport([])),
+        base_url="http://127.0.0.1",
+    ) as client:
+        with pytest.raises(BaseException):
+            client.post("/v1/translate", json=request_body())
+
+    (line,) = _translation_log_lines(caplog)
+    assert "outcome=cancelled" in line

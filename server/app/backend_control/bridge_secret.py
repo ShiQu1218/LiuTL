@@ -25,6 +25,6 @@ def ensure_bridge_secret(
     if (dotenv_values(env_path).get(BRIDGE_SECRET_KEY) or "").strip():
         return False
     if not env_path.exists():
-        env_path.touch()
+        env_path.touch(mode=0o600)
     set_key(env_path, BRIDGE_SECRET_KEY, secrets.token_urlsafe(32), quote_mode="never")
     return True

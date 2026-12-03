@@ -38,3 +38,12 @@ def test_entrypoints_install_app_log_config(monkeypatch: pytest.MonkeyPatch) -> 
 
     assert captured["log_config"]["loggers"]["app"]["handlers"] == ["default"]
     assert server.config.log_config["loggers"]["app"]["handlers"] == ["default"]
+
+
+def test_uvicorn_trace_level_is_accepted() -> None:
+    config = api_log_config("trace")
+
+    assert config["loggers"]["app"]["level"] == "DEBUG"
+    logging.config.dictConfig({**config, "loggers": {"app": config["loggers"]["app"]}})
+    logging.getLogger("app").propagate = True  # undo for later caplog-based tests
+    logging.getLogger("app").handlers.clear()

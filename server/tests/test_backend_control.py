@@ -723,3 +723,14 @@ def test_generating_the_secret_restarts_a_running_api(
 
     # The API read .env before the secret existed and must pick it up.
     assert api.calls == ["stop", "start"]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX file modes")
+def test_created_env_file_is_private(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    manager = _fake_manager(tmp_path, monkeypatch)
+
+    manager.start(ServiceKey.BRIDGE)
+
+    assert (tmp_path / ".env").stat().st_mode & 0o077 == 0
