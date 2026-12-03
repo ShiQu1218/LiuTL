@@ -583,6 +583,57 @@ def test_optional_bearer_token(tmp_path: Path) -> None:
     assert accepted.status_code == 200
 
 
+@pytest.mark.parametrize(
+    ("method", "path"),
+    [
+        ("GET", "/v1/providers"),
+        ("GET", "/v1/models?provider=openai"),
+        ("POST", "/v1/translate"),
+    ],
+)
+def test_non_ascii_bearer_token_is_rejected_with_401(
+    tmp_path: Path, method: str, path: str
+) -> None:
+    app = create_app(
+        make_settings(tmp_path, api_bearer_token="test-secret"),
+        lm_transport=translation_transport([]),
+    )
+    with TestClient(app, base_url="http://127.0.0.1") as client:
+        response = client.request(
+            method,
+            path,
+            json=request_body() if method == "POST" else None,
+            headers=[(b"Authorization", "Bearer é".encode("utf-8"))],
+        )
+
+    assert response.status_code == 401
+    assert response.json()["error"]["code"] == "unauthorized"
+
+
+@pytest.mark.parametrize(
+    ("method", "path"),
+    [("GET", "/v1/providers"), ("POST", "/v1/translate")],
+)
+def test_non_ascii_configured_token_matches_its_utf8_header_bytes(
+    tmp_path: Path, method: str, path: str
+) -> None:
+    app = create_app(
+        make_settings(tmp_path, api_bearer_token="sécret-token"),
+        lm_transport=translation_transport([]),
+    )
+    with TestClient(app, base_url="http://127.0.0.1") as client:
+        response = client.request(
+            method,
+            path,
+            json=request_body() if method == "POST" else None,
+            headers=[
+                (b"Authorization", "Bearer sécret-token".encode("utf-8"))
+            ],
+        )
+
+    assert response.status_code == 200
+
+
 def test_bearer_auth_happens_before_large_or_malformed_body(tmp_path: Path) -> None:
     app = create_app(
         make_settings(
