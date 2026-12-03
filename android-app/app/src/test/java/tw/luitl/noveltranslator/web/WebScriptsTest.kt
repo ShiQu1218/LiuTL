@@ -131,4 +131,55 @@ class WebScriptsTest {
         assertTrue(readPassPush < writePassLoop)
         assertTrue(writePassLoop < firstMutation)
     }
+
+    @Test
+    fun `failed paragraphs get a retry mark that extraction and clearing treat as app output`() {
+        val script = WebScripts.markFailedParagraphs("W10=")
+
+        assertTrue(script.contains("atob('W10=')"))
+        assertTrue(script.contains("'nt-translation nt-failed-retry'"))
+        assertTrue(script.contains(FAILED_SEGMENT_RETRY_URL))
+        assertTrue(WebScripts.clearTranslations.contains(".nt-translation[data-nt-for]"))
+    }
+
+    @Test
+    fun `rendering a translation removes that paragraph's failed mark first`() {
+        val script = WebScripts.renderTranslations("W10=")
+
+        assertTrue(script.contains(".nt-failed-retry[data-nt-for]"))
+        assertTrue(
+            script.indexOf(".nt-failed-retry[data-nt-for]") <
+                script.indexOf("source.classList.add('nt-source-translated')"),
+        )
+    }
+
+    @Test
+    fun `failed marks can be cleared without touching translations`() {
+        val script = WebScripts.clearFailedMarks
+
+        assertTrue(script.contains(".nt-failed-retry[data-nt-for]"))
+        assertFalse(script.contains(".nt-translation[data-nt-for]"))
+    }
+
+    @Test
+    fun `only a user tap on the retry url requests a retry`() {
+        assertTrue(isFailedSegmentRetryRequest(FAILED_SEGMENT_RETRY_URL, hasGesture = true))
+        assertFalse(isFailedSegmentRetryRequest(FAILED_SEGMENT_RETRY_URL, hasGesture = false))
+        assertFalse(isFailedSegmentRetryRequest("https://novel.example/", hasGesture = true))
+        assertFalse(isFailedSegmentRetryRequest(null, hasGesture = true))
+    }
+
+    @Test
+    fun `failed mark adds no text to the paragraph source hash`() {
+        val mark = WebScripts.markFailedParagraphs("W10=")
+
+        // The label lives in CSS ::after, which innerText and textContent never include.
+        assertFalse(mark.contains("mark.textContent ="))
+        assertTrue(mark.contains(".nt-failed-retry::after"))
+        assertTrue(
+            WebScripts.extractParagraphs.contains(
+                "node.querySelector('a[href]:not(.nt-failed-retry), .nt-translation:not(.nt-failed-retry)')",
+            ),
+        )
+    }
 }

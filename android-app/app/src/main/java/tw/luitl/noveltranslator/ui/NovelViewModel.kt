@@ -1099,6 +1099,7 @@ class NovelViewModel(
         if (pageFailedSegments.isNotEmpty()) {
             pageFailedSegments = emptyList()
             translationEngine.retryFailedSegments()
+            viewModelScope.launch { pageGateway.clearFailedMarks() }
             if (state.translationEnabled) {
                 // The coordinator coalesces this with an active look-ahead chain.
                 workCoordinator.submit(WorkRequest(pageEpoch, WorkMode.TRANSLATE_VIEWPORT))
@@ -1106,6 +1107,17 @@ class NovelViewModel(
             }
         }
         if (!state.translationEnabled && !state.isTranslating) onTranslateClicked()
+    }
+
+    /** A tap on an in-page failed-paragraph mark; works even after the card was dismissed. */
+    fun onFailedSegmentRetryRequested(tabId: String, instance: Int) {
+        // Without failures on this page a tap (or a page-forged one) must not start translating.
+        if (!isActiveBrowser(tabId, instance) || _uiState.value.isClearingCache ||
+            pageFailedSegments.isEmpty()
+        ) {
+            return
+        }
+        onRetryTranslation()
     }
 
     fun onPageNoticeShown(id: Long) {
@@ -1118,6 +1130,7 @@ class NovelViewModel(
 
         cancelPageWork()
         clearTranslateIntent()
+        viewModelScope.launch { pageGateway.clearFailedMarks() }
         _uiState.update {
             it.copy(
                 translationEnabled = false,
@@ -1285,6 +1298,11 @@ class NovelViewModel(
                         _uiState.update {
                             it.copy(failure = partialTranslationFailure(pageFailedSegments))
                         }
+                        // The marks outlive a dismissed card, so the user can still retry.
+                        pageGateway.markFailedParagraphs(
+                            snapshot,
+                            result.failedSegments.flatMap { it.paragraphIds },
+                        )
                     }
                     val continueAhead = request.pageEpoch == pageEpoch &&
                         result.remainingAheadCount > 0 &&

@@ -62,6 +62,7 @@ data class WebViewCallbacks(
     val onRendererGone: () -> Unit,
     val onDownloadRequested: (WebDownloadRequest) -> Unit,
     val onContextMenuRequested: (WebContextMenuTarget) -> Unit,
+    val onFailedSegmentRetryRequested: () -> Unit = {},
 )
 
 data class WebDownloadRequest(
@@ -237,6 +238,13 @@ class SecureNovelWebView(
                 request: WebResourceRequest,
             ): Boolean {
                 if (!request.isForMainFrame) return false
+                val url = request.url.toString()
+                if (url == FAILED_SEGMENT_RETRY_URL) {
+                    if (isFailedSegmentRetryRequest(url, request.hasGesture())) {
+                        callbacks.onFailedSegmentRetryRequested()
+                    }
+                    return true
+                }
                 val scheme = request.url.scheme?.lowercase()
                 if (scheme == "http" || scheme == "https") return false
                 callbacks.onError("已阻擋非 HTTP(S) 連結：${request.url}")

@@ -1022,6 +1022,7 @@ class TranslationEngineTest {
         requested: MutableList<List<String>>,
         failingIds: Set<String> = emptySet(),
         serverErrorIds: Set<String> = emptySet(),
+        linkPreservingIds: Set<String> = emptySet(),
     ) {
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
@@ -1044,6 +1045,8 @@ class TranslationEngineTest {
                     if (id in failingIds) {
                         """{"id":"$id","text":null,"cached":false,""" +
                             """"error":{"code":"invalid_cloud_provider_response","message":"bad output"}}"""
+                    } else if (id in linkPreservingIds) {
+                        """{"id":"$id","text":"$LINKED_TRANSLATION","cached":false}"""
                     } else {
                         """{"id":"$id","text":"譯文 $id","cached":false}"""
                     }
@@ -1106,6 +1109,73 @@ class TranslationEngineTest {
         assertEquals(1, third.translatedCount)
         assertTrue(third.failedSegments.isEmpty())
     }
+
+    @Test
+    fun `translation with broken link boundaries is reported failed and never cached`() = runTest {
+        val requested = mutableListOf<List<String>>()
+        val linkPreserving = mutableSetOf<String>()
+        answerTranslationsByRequestedIds(requested, linkPreservingIds = linkPreserving)
+        val cache = MemoryTranslationCache()
+        val engine = TranslationEngine(TranslationApiClient(OkHttpClient()), cache)
+        val snapshot = linkedSnapshot()
+
+        val first = engine.translateAhead(snapshot)
+
+        assertEquals(2, first.translatedCount)
+        assertEquals(listOf(listOf("p1")), first.failedSegments.map { it.paragraphIds })
+        assertEquals("link_boundaries_broken", first.failedSegments.single().code)
+        assertEquals(2, cache.entries.size)
+        assertFalse(cache.entries.any { "NT_LINK" in it.translatedText || it.translatedText == "譯文 p1" })
+
+        requested.clear()
+        engine.translateAhead(snapshot)
+        assertEquals(emptyList<List<String>>(), requested)
+
+        linkPreserving += "p1"
+        engine.retryFailedSegments()
+        val retried = engine.translateAhead(snapshot)
+        assertEquals(listOf(listOf("p1")), requested)
+        assertEquals(1, retried.translatedCount)
+        assertTrue(cache.entries.any { it.translatedText == LINKED_TRANSLATION })
+    }
+
+    @Test
+    fun `cached translation with broken link boundaries is ignored and translated again`() = runTest {
+        val requested = mutableListOf<List<String>>()
+        answerTranslationsByRequestedIds(requested, linkPreservingIds = setOf("p1"))
+        val cache = MemoryTranslationCache()
+        val snapshot = linkedSnapshot()
+        TranslationEngine(TranslationApiClient(OkHttpClient()), cache).translateAhead(snapshot)
+        val linkedIndex = cache.entries.indexOfFirst { it.translatedText == LINKED_TRANSLATION }
+        cache.entries[linkedIndex] = cache.entries[linkedIndex].copy(translatedText = "broken")
+        requested.clear()
+        val engine = TranslationEngine(TranslationApiClient(OkHttpClient()), cache)
+
+        val restored = mutableListOf<RenderedTranslation>()
+        engine.restoreCached(
+            snapshot = snapshot,
+            baseUrl = server.url("/").toString(),
+            apiToken = "gateway-token",
+            options = TranslationOptions(provider = TranslationProvider.OPENROUTER, model = cloudModel),
+            render = { restored += it; true },
+        )
+        assertEquals(listOf("p0", "p2"), restored.map(RenderedTranslation::paragraphId))
+
+        val result = engine.translateAhead(snapshot)
+        assertEquals(listOf(listOf("p1")), requested)
+        assertEquals(1, result.translatedCount)
+    }
+
+    private fun linkedSnapshot() = PageSnapshot(
+        generation = 1,
+        pageUrl = "https://novel.example/chapter/linked",
+        title = "Linked",
+        paragraphs = listOf(
+            PageParagraph("p0", "source 0", 0, isVisible = true),
+            PageParagraph("p1", "see [[NT_LINK_0_START]]here[[NT_LINK_0_END]]", 1, isVisible = false),
+            PageParagraph("p2", "source 2", 2, isVisible = false),
+        ),
+    )
 
     @Test
     fun `failed segments stay eligible when a later batch of the run throws`() = runTest {
@@ -1480,6 +1550,8 @@ class TranslationEngineTest {
         assertEquals("Bearer gateway-token", request.getHeader("Authorization"))
     }
 }
+
+private const val LINKED_TRANSLATION = "看[[NT_LINK_0_START]]這裡[[NT_LINK_0_END]]"
 
 private class MemoryTranslationCache(
     private val saveFailure: Throwable? = null,

@@ -33,6 +33,8 @@ class TranslationFailureTest {
         assertEquals(FailureKind.REJECTED, failure.kind)
         assertTrue(failure.detail.contains("invalid_cloud_provider_response"))
         assertTrue(failure.detail.contains("cloud_retry_budget_exhausted"))
+        // The card can be dismissed; the page marks stay as the way back to a retry.
+        assertTrue(failure.hint.contains("頁面上的「翻譯失敗」標記"))
     }
 
     @Test

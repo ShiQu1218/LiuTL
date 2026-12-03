@@ -141,7 +141,7 @@ fun partialTranslationFailure(failedSegments: List<FailedSegment>): TranslationF
     return TranslationFailure(
         kind = FailureKind.REJECTED,
         title = "$paragraphCount 段翻譯失敗",
-        hint = "其他段落已翻譯完成；重試只會重新翻譯失敗的段落。",
+        hint = "其他段落已翻譯完成；按重試或點頁面上的「翻譯失敗」標記，只會重新翻譯失敗的段落。",
         detail = detail,
         action = FailureAction.RETRY,
     )
