@@ -5,7 +5,7 @@ import tw.luitl.noveltranslator.translation.TranslationDisplayMode
 /** Link target of the in-page failed-paragraph mark; [SecureNovelWebView] intercepts it. */
 internal const val FAILED_SEGMENT_RETRY_URL = "noveltranslator-retry:failed"
 
-/** A page script can navigate to the URL too; only a real user tap may trigger a paid retry. */
+/** Blocks script-only navigation; the ViewModel also requires failed segments on the page. */
 internal fun isFailedSegmentRetryRequest(url: String?, hasGesture: Boolean): Boolean =
     hasGesture && url == FAILED_SEGMENT_RETRY_URL
 
@@ -125,7 +125,8 @@ internal object WebScripts {
             .replace(/\n{3,}/g, '\n\n')
             .trim();
           const textForTranslation = (node) => {
-            if (!node.querySelector('a[href], .nt-translation')) {
+            // A failed mark has no text of its own, so it must not force the clone path.
+            if (!node.querySelector('a[href]:not(.nt-failed-retry), .nt-translation:not(.nt-failed-retry)')) {
               return normalizeText(node.innerText || node.textContent || '');
             }
             const clone = node.cloneNode(true);
@@ -463,7 +464,7 @@ internal object WebScripts {
               mark.className = 'nt-translation nt-failed-retry';
               mark.setAttribute('data-nt-for', id);
               mark.setAttribute('href', '$FAILED_SEGMENT_RETRY_URL');
-              mark.textContent = '⚠ 翻譯失敗，點此重試';
+              mark.setAttribute('aria-label', '翻譯失敗，點此重試');
               if (source.matches(containedSourceSelector) ||
                   source.getAttribute('data-nt-contained-source') === 'true') {
                 source.appendChild(mark);
@@ -557,6 +558,9 @@ internal object WebScripts {
           font-size: .9em;
           text-decoration: underline;
           white-space: normal;
+        }
+        .nt-failed-retry::after {
+          content: '⚠ 翻譯失敗，點此重試';
         }
     """.trimIndent()
 }

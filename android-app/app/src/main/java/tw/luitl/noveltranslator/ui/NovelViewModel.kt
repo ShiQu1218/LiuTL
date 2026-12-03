@@ -1111,7 +1111,12 @@ class NovelViewModel(
 
     /** A tap on an in-page failed-paragraph mark; works even after the card was dismissed. */
     fun onFailedSegmentRetryRequested(tabId: String, instance: Int) {
-        if (!isActiveBrowser(tabId, instance) || _uiState.value.isClearingCache) return
+        // Without failures on this page a tap (or a page-forged one) must not start translating.
+        if (!isActiveBrowser(tabId, instance) || _uiState.value.isClearingCache ||
+            pageFailedSegments.isEmpty()
+        ) {
+            return
+        }
         onRetryTranslation()
     }
 
@@ -1125,6 +1130,7 @@ class NovelViewModel(
 
         cancelPageWork()
         clearTranslateIntent()
+        viewModelScope.launch { pageGateway.clearFailedMarks() }
         _uiState.update {
             it.copy(
                 translationEnabled = false,

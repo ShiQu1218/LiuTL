@@ -168,4 +168,18 @@ class WebScriptsTest {
         assertFalse(isFailedSegmentRetryRequest("https://novel.example/", hasGesture = true))
         assertFalse(isFailedSegmentRetryRequest(null, hasGesture = true))
     }
+
+    @Test
+    fun `failed mark adds no text to the paragraph source hash`() {
+        val mark = WebScripts.markFailedParagraphs("W10=")
+
+        // The label lives in CSS ::after, which innerText and textContent never include.
+        assertFalse(mark.contains("mark.textContent ="))
+        assertTrue(mark.contains(".nt-failed-retry::after"))
+        assertTrue(
+            WebScripts.extractParagraphs.contains(
+                "node.querySelector('a[href]:not(.nt-failed-retry), .nt-translation:not(.nt-failed-retry)')",
+            ),
+        )
+    }
 }
