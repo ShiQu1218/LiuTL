@@ -63,7 +63,8 @@ jobs:
           chmod +x gradlew
           ./gradlew --no-daemon :app:assembleDebug
 
-  server-tests:
+  server-tests-matrix:
+    name: server-tests (${{ matrix.python-version }})
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
@@ -86,6 +87,17 @@ jobs:
           python -m playwright install --with-deps chromium
       - name: Run tests with the coverage floor
         run: python -m pytest --cov=app --cov-report=term
+
+  # Branch protection requires a check named "server-tests"; the matrix jobs are named per version,
+  # so this job reports their combined result under the required name.
+  server-tests:
+    if: always()
+    needs: server-tests-matrix
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require every Python version to pass
+        run: test "${{ needs.server-tests-matrix.result }}" = "success"
 
   server-lint-audit:
     runs-on: ubuntu-latest
