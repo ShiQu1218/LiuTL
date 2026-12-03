@@ -130,7 +130,7 @@ jobs:
       - name: Docker image builds from the lock
         run: |
           docker build -t novel-translator-server:ci .
-          docker run --rm novel-translator-server:ci python -c "import app.main"
+          docker run --rm -e API_BEARER_TOKEN=ci-smoke-test novel-translator-server:ci python -c "import app.main"
       # Audits read the live advisory database on purpose: a new CVE in a dependency should block merges.
       - name: Audit locked runtime dependencies
         run: pip-audit --require-hashes --disable-pip -r requirements.lock
