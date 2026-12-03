@@ -75,6 +75,7 @@ from .models import (
     TranslationModel,
     TranslationProvider,
 )
+from .partial_batch import paid_translations
 
 
 logger = logging.getLogger(__name__)
@@ -765,6 +766,7 @@ def create_app(
         succeeded: list[tuple[str, CacheIdentity]] = []
         term_candidates = []
         candidate_analysis_succeeded = False
+        collect_term_candidates = False
         if translatable:
             collect_term_candidates = use_persistent_cache and (
                 await request.app.state.glossary.should_collect_candidate_analysis(
@@ -843,57 +845,79 @@ def create_app(
                     ),
                 )
 
-            translation_result = await translate_segments(
-                source_segments,
-                collect_candidates=collect_term_candidates,
-            )
+            async def translate_and_repair(
+                segments: list[SourceSegment], collect_candidates: bool
+            ) -> tuple[TranslationResult, set[str]]:
+                translation_result = await translate_segments(
+                    segments, collect_candidates=collect_candidates
+                )
+                translated_by_id = dict(translation_result.translations)
+                failures_by_id = dict(translation_result.failures)
+                unpersisted_ids: set[str] = set()
+                repair_plans = {}
+                repair_segments: list[SourceSegment] = []
+                for source_segment in segments:
+                    translated_text = translated_by_id.get(source_segment.id)
+                    if translated_text is None:
+                        continue
+                    if link_boundaries_preserved(source_segment.text, translated_text):
+                        continue
+                    plan = build_link_repair_plan(source_segment.id, source_segment.text)
+                    if plan is None or not plan.segments:
+                        continue
+                    repair_plans[source_segment.id] = plan
+                    repair_segments.extend(plan.segments)
+                if repair_segments:
+                    try:
+                        repair_result = await translate_segments(
+                            repair_segments,
+                            collect_candidates=False,
+                            include_preceding_context=False,
+                        )
+                    except (
+                        LMStudioError,
+                        CloudProviderError,
+                        ChatGPTWebProviderError,
+                    ) as exc:
+                        logger.warning("Link repair failed: %s", type(exc).__name__)
+                        repair_result = TranslationResult(translations={})
+                    for source_id, plan in repair_plans.items():
+                        if any(
+                            segment.id not in repair_result.translations
+                            for segment in plan.segments
+                        ):
+                            # Keep the paid translation despite broken links, but never cache it:
+                            # a later request should get a chance to repair the links.
+                            unpersisted_ids.add(source_id)
+                            continue
+                        translated_by_id[source_id] = plan.render(
+                            repair_result.translations
+                        )
+                    translation_result = TranslationResult(
+                        translations=translated_by_id,
+                        term_candidates=translation_result.term_candidates,
+                        failures=failures_by_id,
+                    )
+                return translation_result, unpersisted_ids
+
+            paid: dict[str, str] = {}
+            paid_token = paid_translations.set(paid)
+            try:
+                translation_result, unpersisted_ids = await translate_and_repair(
+                    source_segments, collect_term_candidates
+                )
+            except BaseException:
+                # Cancelled (client disconnect) or failed mid-way: the segments the
+                # provider already returned are paid for, so cache the valid ones.
+                if use_persistent_cache:
+                    await _persist_paid_segments(
+                        request.app.state.cache, translatable, paid
+                    )
+                raise
+            finally:
+                paid_translations.reset(paid_token)
             translated_by_id = dict(translation_result.translations)
             failures_by_id = dict(translation_result.failures)
-            unpersisted_ids: set[str] = set()
-            repair_plans = {}
-            repair_segments: list[SourceSegment] = []
-            for source_segment in source_segments:
-                translated_text = translated_by_id.get(source_segment.id)
-                if translated_text is None:
-                    continue
-                if link_boundaries_preserved(source_segment.text, translated_text):
-                    continue
-                plan = build_link_repair_plan(source_segment.id, source_segment.text)
-                if plan is None or not plan.segments:
-                    continue
-                repair_plans[source_segment.id] = plan
-                repair_segments.extend(plan.segments)
-            if repair_segments:
-                try:
-                    repair_result = await translate_segments(
-                        repair_segments,
-                        collect_candidates=False,
-                        include_preceding_context=False,
-                    )
-                except (
-                    LMStudioError,
-                    CloudProviderError,
-                    ChatGPTWebProviderError,
-                ) as exc:
-                    logger.warning("Link repair failed: %s", type(exc).__name__)
-                    repair_result = TranslationResult(translations={})
-                for source_id, plan in repair_plans.items():
-                    if any(
-                        segment.id not in repair_result.translations
-                        for segment in plan.segments
-                    ):
-                        # Keep the paid translation despite broken links, but never cache it:
-                        # a later request should get a chance to repair the links.
-                        unpersisted_ids.add(source_id)
-                        continue
-                    translated_by_id[source_id] = plan.render(
-                        repair_result.translations
-                    )
-                translation_result = TranslationResult(
-                    translations=translated_by_id,
-                    term_candidates=translation_result.term_candidates,
-                    failures=failures_by_id,
-                )
             term_candidates = list(translation_result.term_candidates)
             for segment_id, identity in translatable:
                 failure = failures_by_id.get(segment_id)
@@ -911,22 +935,9 @@ def create_app(
                 for segment_id, identity in translatable
                 if segment_id in translated_by_id
             ]
-            # A chapter with failed segments is analysed again when they are retried.
-            if collect_term_candidates and not failed_values:
-                glossary = request.app.state.glossary
-                try:
-                    candidate_analysis_succeeded = (
-                        await glossary.record_successful_candidate_analysis(
-                            resolved_context,
-                            payload.chapter_key,
-                            payload.target_language,
-                            [identity.source_text for _, identity in translatable],
-                        )
-                    )
-                except (sqlite3.Error, OSError, GlossaryStoreError) as exc:
-                    _log_post_translation_failure("candidate analysis", exc)
 
-        # Translations are already paid for; a failed write must not discard them.
+        # Translations are already paid for: cache them before any glossary step,
+        # and a failed write must not discard them.
         if use_persistent_cache:
             try:
                 await request.app.state.cache.put_many(
@@ -934,6 +945,20 @@ def create_app(
                 )
             except (sqlite3.Error, OSError) as exc:
                 _log_post_translation_failure("cache write", exc)
+        # A chapter with failed segments is analysed again when they are retried.
+        if collect_term_candidates and not failed_values:
+            glossary = request.app.state.glossary
+            try:
+                candidate_analysis_succeeded = (
+                    await glossary.record_successful_candidate_analysis(
+                        resolved_context,
+                        payload.chapter_key,
+                        payload.target_language,
+                        [identity.source_text for _, identity in translatable],
+                    )
+                )
+            except (sqlite3.Error, OSError, GlossaryStoreError) as exc:
+                _log_post_translation_failure("candidate analysis", exc)
         if candidate_analysis_succeeded and term_candidates:
             try:
                 await request.app.state.glossary.record_candidates(
@@ -1080,6 +1105,30 @@ async def _await_or_cancel_on_disconnect(
     finally:
         if not task.done():
             task.cancel()
+
+
+async def _persist_paid_segments(
+    cache: TranslationCache,
+    translatable: list[tuple[str, CacheIdentity]],
+    paid: dict[str, str],
+) -> None:
+    """Cache what the provider returned before the request was abandoned.
+
+    Only segments whose links survived are written, like on the normal path.
+    """
+    writes = [
+        CacheWrite(identity=identity, translated_text=paid[segment_id])
+        for segment_id, identity in translatable
+        if segment_id in paid
+        and link_boundaries_preserved(identity.source_text, paid[segment_id])
+    ]
+    if not writes:
+        return
+    try:
+        # Shielded: a second cancellation must not drop the write half-way.
+        await asyncio.shield(cache.put_many(writes))
+    except (sqlite3.Error, OSError) as exc:
+        _log_post_translation_failure("cache write", exc)
 
 
 def _validate_runtime_limits(payload: TranslateRequest, settings: Settings) -> None:

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable
+from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any
 
@@ -20,6 +21,20 @@ from .retry_budget import CallBudget
 TranslateOnce = Callable[[list[SourceSegment], bool], Awaitable[TranslationResult]]
 
 REQUEST_DEADLINE_EXCEEDED = "request_deadline_exceeded"
+
+# Every segment a provider call returned, by segment id, as soon as the call
+# finishes. The caller sets a fresh dict per request so it can still cache paid
+# segments when the request is cancelled or fails before returning; a context
+# variable avoids threading it through every provider signature.
+paid_translations: ContextVar[dict[str, str] | None] = ContextVar(
+    "paid_translations", default=None
+)
+
+
+def _record_paid(translations: dict[str, str]) -> None:
+    sink = paid_translations.get()
+    if sink is not None:
+        sink.update(translations)
 
 
 @dataclass(frozen=True, slots=True)
@@ -150,6 +165,15 @@ class PartialBatchTranslator:
     async def _call_before_deadline(
         self, segments: list[SourceSegment], collect_term_candidates: bool
     ) -> TranslationResult:
+        result = await self._call_once_before_deadline(
+            segments, collect_term_candidates
+        )
+        _record_paid(dict(result.translations))
+        return result
+
+    async def _call_once_before_deadline(
+        self, segments: list[SourceSegment], collect_term_candidates: bool
+    ) -> TranslationResult:
         if self._deadline is None:
             return await self._translate_once(segments, collect_term_candidates)
         if asyncio.get_running_loop().time() >= self._deadline:
@@ -198,6 +222,7 @@ class PartialBatchTranslator:
         )
         if partial is None or not 0 < len(partial.translations) < len(segments):
             return None
+        _record_paid(dict(partial.translations))
         rest = await self._translate_part(
             [segment for segment in segments if segment.id not in partial.translations],
             collect_term_candidates=collect_term_candidates,
