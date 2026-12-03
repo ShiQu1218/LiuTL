@@ -204,7 +204,7 @@ class OpenAiCompatibleClientTest {
         server.enqueue(completion("", finish = "length"))
         server.enqueue(completion("", finish = "length"))
         server.enqueue(completion("""{"translations":[{"id":"a","text":"甲"}]}"""))
-        server.enqueue(MockResponse().setResponseCode(503))
+        server.enqueue(MockResponse().setResponseCode(429))
 
         val response = client.translate(
             server.url("/").toString(),
@@ -214,10 +214,28 @@ class OpenAiCompatibleClientTest {
 
         assertEquals(4, server.requestCount)
         assertEquals(listOf("甲", null, null), response.translations.map { it.text })
-        assertEquals(
-            listOf(null, "openai_compatible_upstream_error", "openai_compatible_upstream_error"),
-            response.translations.map { it.error?.code },
+        assertEquals(listOf(false, true, true), response.translations.map { it.error != null })
+    }
+
+    @Test
+    fun `error specific to one part fails only that part and the rest is still sent`() = runTest {
+        // Like the server's cloud policy: a gateway error (e.g. a long part hitting the node's
+        // request limit) is not batch-wide, so the sibling part is still translated.
+        server.enqueue(completion("", finish = "length"))
+        server.enqueue(completion("", finish = "length"))
+        server.enqueue(completion("""{"translations":[{"id":"a","text":"甲"}]}"""))
+        server.enqueue(MockResponse().setResponseCode(524))
+        server.enqueue(completion("""{"translations":[{"id":"c","text":"丙"}]}"""))
+
+        val response = client.translate(
+            server.url("/").toString(),
+            "k",
+            request("a" to "A", "b" to "B", "c" to "C"),
         )
+
+        assertEquals(5, server.requestCount)
+        assertEquals(listOf("甲", null, "丙"), response.translations.map { it.text })
+        assertEquals("openai_compatible_upstream_error", response.translations[1].error?.code)
     }
 
     @Test

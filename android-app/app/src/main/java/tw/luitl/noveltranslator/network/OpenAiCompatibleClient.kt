@@ -42,6 +42,15 @@ private const val MODEL_LIST_TIMEOUT_SECONDS = 20L
 private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
 private val SPLITTABLE_ERROR_CODES = setOf("invalid_model_response", "incomplete_model_response")
 
+// Auth (403 maps to 401), wrong endpoint, rate limit. Timeouts also abort: unlike the server's
+// cloud path there is no request deadline here, so each further call could wait minutes.
+private val BATCH_WIDE_HTTP_STATUS_CODES = setOf(401, 404, 408, 429, 504)
+
+private fun TranslationApiException.isBatchWide(): Boolean =
+    isConnectionFailure ||
+        httpStatusCode in BATCH_WIDE_HTTP_STATUS_CODES ||
+        apiErrorCode == "retry_budget_exhausted"
+
 /**
  * Calls an OpenAI-compatible endpoint directly from the phone, porting the LiuTL server's
  * LM Studio request, prompt and response parsing (server/app/lm_studio.py).
@@ -120,9 +129,9 @@ internal class OpenAiCompatibleClient(
             translateSplitting(root, apiKey, payload, items.subList(middle, items.size), state, result)
             return
         }
-        // Errors that are not about this part's output (HTTP, auth, connection, budget) would
-        // fail every later call too, so the rest of the batch fails without calling again.
-        if (error.apiErrorCode !in SPLITTABLE_ERROR_CODES) state.abort = error
+        // Like the server's aborting_codes: only errors that would fail every later call too
+        // stop the batch; others (gateway 5xx, 400, 413) fail just this part.
+        if (error.isBatchWide()) state.abort = error
         items.forEach { result.failures[it.id] = error }
     }
 
