@@ -1458,6 +1458,12 @@ private fun BrowserWorkspace(
                             },
                             onDownloadRequested = onDownloadRequested,
                             onContextMenuRequested = onContextMenuRequested,
+                            onFailedSegmentRetryRequested = {
+                                viewModel.onFailedSegmentRetryRequested(
+                                    originatingTabId,
+                                    originatingInstance,
+                                )
+                            },
                         ),
                         ).also { created ->
                             restoreBrowserState(originatingTabId)?.let { saved ->

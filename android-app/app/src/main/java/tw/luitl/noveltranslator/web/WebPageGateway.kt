@@ -109,6 +109,25 @@ class WebPageGateway : PageGateway {
             view.url?.let(::safeCanonicalUrl) == currentUrl
     }
 
+    /** Marks paragraphs whose translation failed with a tap-to-retry link. */
+    suspend fun markFailedParagraphs(snapshot: PageSnapshot, paragraphIds: List<String>): Boolean =
+        withContext(Dispatchers.Main.immediate) {
+            if (paragraphIds.isEmpty()) return@withContext true
+            val view = webView ?: return@withContext false
+            if (snapshot.generation != generation) return@withContext false
+            val currentUrl = view.url?.let(::safeCanonicalUrl) ?: return@withContext false
+            if (safeCanonicalUrl(snapshot.pageUrl) != currentUrl) return@withContext false
+            val payload = JSONArray(paragraphIds).toString().toByteArray(Charsets.UTF_8)
+            val base64 = Base64.encodeToString(payload, Base64.NO_WRAP)
+            javascriptAppliedCount(view.evaluate(WebScripts.markFailedParagraphs(base64))) != null
+        }
+
+    suspend fun clearFailedMarks(): Boolean = withContext(Dispatchers.Main.immediate) {
+        val view = webView ?: return@withContext false
+        view.evaluate(WebScripts.clearFailedMarks)
+        true
+    }
+
     suspend fun applyDisplayMode(mode: TranslationDisplayMode): Boolean =
         withContext(Dispatchers.Main.immediate) {
             val view = webView ?: return@withContext false

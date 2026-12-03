@@ -2,6 +2,13 @@ package tw.luitl.noveltranslator.web
 
 import tw.luitl.noveltranslator.translation.TranslationDisplayMode
 
+/** Link target of the in-page failed-paragraph mark; [SecureNovelWebView] intercepts it. */
+internal const val FAILED_SEGMENT_RETRY_URL = "noveltranslator-retry:failed"
+
+/** A page script can navigate to the URL too; only a real user tap may trigger a paid retry. */
+internal fun isFailedSegmentRetryRequest(url: String?, hasGesture: Boolean): Boolean =
+    hasGesture && url == FAILED_SEGMENT_RETRY_URL
+
 internal object WebScripts {
     /**
      * Static script only: no URL, paragraph text, token, or other untrusted value is interpolated.
@@ -372,6 +379,11 @@ internal object WebScripts {
               entries.push({ item, source, typography });
             }
             // Pass 2 (Write): apply DOM classes, insert translation elements, styles, and text.
+            // A failed mark also carries .nt-translation, so drop it before the lookups below.
+            const renderedIds = new Set(entries.map(entry => entry.item.id));
+            document.querySelectorAll('.nt-failed-retry[data-nt-for]').forEach(mark => {
+              if (renderedIds.has(mark.getAttribute('data-nt-for'))) mark.remove();
+            });
             for (const { item, source, typography } of entries) {
               source.classList.add('nt-source-translated');
               let translated;
@@ -409,6 +421,68 @@ internal object WebScripts {
           } catch (_) {
             return -1;
           }
+        })();
+    """.trimIndent()
+
+    /**
+     * Payload must be a base64-encoded JSON array of paragraph IDs. The mark carries
+     * .nt-translation so extraction, hashing and clearTranslations ignore or remove it.
+     */
+    fun markFailedParagraphs(base64Payload: String): String = """
+        (() => {
+          try {
+            const ids = JSON.parse(atob('$base64Payload'));
+            let style = document.getElementById('nt-translation-style');
+            if (!style) {
+              style = document.createElement('style');
+              style.id = 'nt-translation-style';
+              style.textContent = `$translationStyles`;
+              (document.head || document.documentElement).appendChild(style);
+            }
+            const containedSourceSelector = [
+              'li', 'dt', 'dd', 'figcaption', 'caption', 'th', 'td',
+              '[role="cell"]', '[role="gridcell"]',
+              '[role="columnheader"]', '[role="rowheader"]'
+            ].join(',');
+            const sourcesById = new Map();
+            document.querySelectorAll('[data-nt-paragraph-id]').forEach(source => {
+              const id = source.getAttribute('data-nt-paragraph-id');
+              if (id && !sourcesById.has(id)) sourcesById.set(id, source);
+            });
+            const marked = new Set();
+            document.querySelectorAll('.nt-failed-retry[data-nt-for]').forEach(mark => {
+              marked.add(mark.getAttribute('data-nt-for'));
+            });
+            let applied = 0;
+            for (const id of ids) {
+              const source = sourcesById.get(id);
+              if (!source || source.classList.contains('nt-source-translated')) continue;
+              applied += 1;
+              if (marked.has(id)) continue;
+              const mark = document.createElement('a');
+              mark.className = 'nt-translation nt-failed-retry';
+              mark.setAttribute('data-nt-for', id);
+              mark.setAttribute('href', '$FAILED_SEGMENT_RETRY_URL');
+              mark.textContent = '⚠ 翻譯失敗，點此重試';
+              if (source.matches(containedSourceSelector) ||
+                  source.getAttribute('data-nt-contained-source') === 'true') {
+                source.appendChild(mark);
+              } else {
+                source.insertAdjacentElement('afterend', mark);
+              }
+              marked.add(id);
+            }
+            return applied;
+          } catch (_) {
+            return -1;
+          }
+        })();
+    """.trimIndent()
+
+    val clearFailedMarks = """
+        (() => {
+          document.querySelectorAll('.nt-failed-retry[data-nt-for]').forEach(mark => mark.remove());
+          return true;
         })();
     """.trimIndent()
 
@@ -475,6 +549,14 @@ internal object WebScripts {
         }
         html[data-nt-display-mode="translation"] .nt-translation {
           display: block !important;
+        }
+        .nt-failed-retry {
+          display: block;
+          margin: .3em 0 .8em;
+          color: #b3261e !important;
+          font-size: .9em;
+          text-decoration: underline;
+          white-space: normal;
         }
     """.trimIndent()
 }

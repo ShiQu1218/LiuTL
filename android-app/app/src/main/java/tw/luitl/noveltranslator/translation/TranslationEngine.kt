@@ -5,9 +5,11 @@ import tw.luitl.noveltranslator.cache.CachedTranslationEntity
 import tw.luitl.noveltranslator.cache.TranslationCache
 import tw.luitl.noveltranslator.local.LlamaLocalTranslator
 import tw.luitl.noveltranslator.local.LocalTranslator
+import tw.luitl.noveltranslator.local.linkBoundariesPreserved
 import tw.luitl.noveltranslator.network.PrecedingContextItem
 import tw.luitl.noveltranslator.network.TranslationApiClient
 import tw.luitl.noveltranslator.network.TranslationApiException
+import tw.luitl.noveltranslator.network.TranslationItemError
 import tw.luitl.noveltranslator.network.TranslationModelCatalog
 import tw.luitl.noveltranslator.network.TranslationRequest
 import tw.luitl.noveltranslator.network.TranslationRequestContext
@@ -303,7 +305,9 @@ class TranslationEngine(
                 throw TranslationApiException("翻譯伺服器回傳的段落 ID 與目前批次不一致")
             }
             response.translations.forEach { item ->
-                val error = item.error ?: return@forEach
+                val error = item.error
+                    ?: brokenLinkErrorFor(sourcesById.getValue(item.id).text, item.text)
+                    ?: return@forEach
                 val sourceHash = sourceHashesById.getValue(item.id)
                 newFailedSourceKeys += failedSourceKeyFor(snapshot.chapterKey, sourceHash)
                 failedSegments += FailedSegment(
@@ -313,7 +317,12 @@ class TranslationEngine(
                 )
             }
             val succeeded = response.translations.mapNotNull { item ->
-                item.text?.takeIf { item.error == null }?.let { TranslatedItem(item.id, it) }
+                item.text
+                    ?.takeIf {
+                        item.error == null &&
+                            linkBoundariesPreserved(sourcesById.getValue(item.id).text, it)
+                    }
+                    ?.let { TranslatedItem(item.id, it) }
             }
             val cacheEntries = scope?.let { cacheScope ->
                 val updatedAtEpochMillis = clock()
@@ -455,6 +464,9 @@ class TranslationEngine(
     ): Map<String, CachedTranslationEntity> {
         val namespace = scope.namespace ?: return emptyMap()
         val currentSourceHashSet = currentSourceHashes.toHashSet()
+        val sourceTextsByHash = snapshot.paragraphs.associate { paragraph ->
+            snapshot.sourceHashesByParagraphId.getValue(paragraph.id) to paragraph.text
+        }
         return cache.loadChapter(
             scope.serverBaseKey,
             namespace,
@@ -463,6 +475,11 @@ class TranslationEngine(
         )
             .asSequence()
             .filter { it.sourceHash in currentSourceHashSet }
+            // Rows written before the app validated link markers must not be restored.
+            .filter { entry ->
+                sourceTextsByHash[entry.sourceHash]
+                    ?.let { linkBoundariesPreserved(it, entry.translatedText) } == true
+            }
             .associateBy(CachedTranslationEntity::sourceHash)
     }
 
@@ -732,6 +749,16 @@ class TranslationEngine(
 private class CacheNamespaceChangedException : Exception()
 
 private data class TranslatedItem(val id: String, val text: String)
+
+internal const val LINK_BOUNDARIES_BROKEN_CODE = "link_boundaries_broken"
+
+/** Mirrors the server's check so a translation that lost link markers is never cached. */
+private fun brokenLinkErrorFor(sourceText: String, translatedText: String?): TranslationItemError? =
+    if (translatedText != null && !linkBoundariesPreserved(sourceText, translatedText)) {
+        TranslationItemError(LINK_BOUNDARIES_BROKEN_CODE, "譯文遺失或打亂了原文的連結標記")
+    } else {
+        null
+    }
 
 private fun failedSourceKeyFor(chapterKey: String, sourceHash: String): String =
     "$chapterKey\u0000$sourceHash"
