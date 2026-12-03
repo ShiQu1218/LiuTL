@@ -30,7 +30,7 @@ Windows 可從專案根目錄執行 `backend-launcher.bat`。它與 `python -m a
 ```text
 Translation API bind: http://127.0.0.1:8787
 Tailscale Serve target: http://127.0.0.1:8787
-App API URL: https://luis.tail640157.ts.net/
+App API URL: https://<your-host>.ts.net/
 ```
 
 輸出必須與 listener 及 App 設定一致。App 只填 MagicDNS HTTPS URL，不填 backend bind 位址。
@@ -44,7 +44,7 @@ App API URL: https://luis.tail640157.ts.net/
 ```env
 APP_HOST=127.0.0.1
 APP_PORT=8787
-API_EXPOSURE_HOST=luis.tail640157.ts.net
+API_EXPOSURE_HOST=<your-host>.ts.net
 API_BEARER_TOKEN=<AT_LEAST_32_RANDOM_CHARACTERS>
 TAILSCALE_SERVE_ENABLED=true
 TAILSCALE_EXECUTABLE=

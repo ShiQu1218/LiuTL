@@ -24,8 +24,11 @@ import tw.luitl.noveltranslator.translation.TranslationProvider
 import tw.luitl.noveltranslator.translation.acceptsModelName
 import tw.luitl.noveltranslator.local.LocalModelSettings
 
-// Tailscale Serve provides the private HTTPS endpoint for this deployment.
-const val DEFAULT_SERVER_BASE_URL = "https://luis.tail640157.ts.net/"
+// Fresh installs have no server: each user points the app at their own deployment.
+const val DEFAULT_SERVER_BASE_URL = ""
+// Devices still holding the original author's retired endpoints keep working by moving
+// to that deployment's current Tailscale Serve URL; nobody else is migrated here.
+internal const val LEGACY_DEPLOYMENT_SERVER_BASE_URL = "https://luis.tail640157.ts.net/"
 private val LEGACY_SERVER_BASE_URLS = setOf(
     "https://translation.example.invalid/",
     "https://luistl.duckdns.org/",
@@ -55,7 +58,40 @@ data class AppSettings(
     val novelTerminologyMemoryEnabled: Boolean = true,
     /** Manually entered cloud model identifiers, scoped to their selected provider. */
     val savedModelNames: Map<TranslationProvider, List<String>> = emptyMap(),
+    /** Endpoint and key of the direct OpenAI-compatible provider; never shared with the server. */
+    val directApiBaseUrl: String = "",
+    val directApiKey: String = "",
 )
+
+/** The base URL that requests for the selected provider go to. */
+val AppSettings.requestBaseUrl: String
+    get() = if (translationProvider.isDirectApi) directApiBaseUrl else serverBaseUrl
+
+/** The bearer credential sent with requests for the selected provider. */
+val AppSettings.requestApiToken: String
+    get() = if (translationProvider.isDirectApi) directApiKey else apiToken
+
+private val TranslationProvider.isDirectApi: Boolean
+    get() = this == TranslationProvider.OPENAI_COMPATIBLE
+
+/**
+ * Releases before the direct credential slot stored the direct provider's URL and key in the
+ * server fields. Move them out so a later switch to a server provider cannot reuse them.
+ */
+internal fun splitLegacyDirectApiCredentials(
+    settings: AppSettings,
+    directCredentialsStored: Boolean,
+): AppSettings =
+    if (directCredentialsStored || !settings.translationProvider.isDirectApi) {
+        settings
+    } else {
+        settings.copy(
+            serverBaseUrl = "",
+            apiToken = "",
+            directApiBaseUrl = settings.serverBaseUrl,
+            directApiKey = settings.apiToken,
+        )
+    }
 
 @Serializable
 private data class StoredModelName(
@@ -82,6 +118,8 @@ internal class DataStoreSettingsStore(private val dataStore: DataStore<Preferenc
         val serverBaseUrl = stringPreferencesKey("server_base_url")
         val serverBaseUrlConfigured = booleanPreferencesKey("server_base_url_configured")
         val apiToken = stringPreferencesKey("api_token")
+        val directApiBaseUrl = stringPreferencesKey("direct_api_base_url")
+        val directApiKey = stringPreferencesKey("direct_api_key")
         val translationModel = stringPreferencesKey("translation_model")
         val sourceLanguage = stringPreferencesKey("source_language")
         val targetLanguage = stringPreferencesKey("target_language")
@@ -120,19 +158,34 @@ internal class DataStoreSettingsStore(private val dataStore: DataStore<Preferenc
             val migrateServerBaseUrl = requiresStoredServerBaseUrlMigration(
                 storedServerBaseUrl,
             )
+            val splitDirectCredentials = !hasDirectCredentials(preferences) &&
+                TranslationProvider.fromStored(
+                    runCatching { preferences[Keys.translationProvider] }.getOrNull(),
+                ) == TranslationProvider.OPENAI_COMPATIBLE
             if (
                 preferences[Keys.legacyGeminiApiKey] != null ||
                 preferences[Keys.legacyOpenAiApiKey] != null ||
                 preferences[Keys.legacyGrokApiKey] != null ||
-                migrateServerBaseUrl
+                migrateServerBaseUrl ||
+                splitDirectCredentials
             ) {
                 dataStore.edit { mutablePreferences ->
                     mutablePreferences.remove(Keys.legacyGeminiApiKey)
                     mutablePreferences.remove(Keys.legacyOpenAiApiKey)
                     mutablePreferences.remove(Keys.legacyGrokApiKey)
                     if (migrateServerBaseUrl) {
-                        mutablePreferences[Keys.serverBaseUrl] = DEFAULT_SERVER_BASE_URL
+                        mutablePreferences[Keys.serverBaseUrl] = LEGACY_DEPLOYMENT_SERVER_BASE_URL
                         mutablePreferences[Keys.serverBaseUrlConfigured] = true
+                    }
+                    // Re-check inside the transaction so a concurrent write is never undone.
+                    if (splitDirectCredentials && !hasDirectCredentials(mutablePreferences)) {
+                        mutablePreferences[Keys.directApiBaseUrl] =
+                            mutablePreferences[Keys.serverBaseUrl].orEmpty()
+                        mutablePreferences[Keys.directApiKey] =
+                            mutablePreferences[Keys.apiToken].orEmpty()
+                        mutablePreferences[Keys.serverBaseUrl] = ""
+                        mutablePreferences[Keys.serverBaseUrlConfigured] = false
+                        mutablePreferences[Keys.apiToken] = ""
                     }
                 }
             }
@@ -142,7 +195,7 @@ internal class DataStoreSettingsStore(private val dataStore: DataStore<Preferenc
                 storedValue = runCatching { preferences[Keys.displayMode] }.getOrNull(),
                 legacyShowOriginal = runCatching { preferences[Keys.showOriginal] }.getOrNull(),
             )
-            AppSettings(
+            val stored = AppSettings(
                 serverBaseUrl = migrateStoredServerBaseUrl(
                     storedValue = runCatching { preferences[Keys.serverBaseUrl] }.getOrNull(),
                     explicitlyConfigured = runCatching {
@@ -171,14 +224,24 @@ internal class DataStoreSettingsStore(private val dataStore: DataStore<Preferenc
                 savedModelNames = decodeSavedModelNames(
                     runCatching { preferences[Keys.savedModelNames] }.getOrNull(),
                 ),
+                directApiBaseUrl = runCatching { preferences[Keys.directApiBaseUrl] }
+                    .getOrNull().orEmpty(),
+                directApiKey = runCatching { preferences[Keys.directApiKey] }.getOrNull().orEmpty(),
             )
+            splitLegacyDirectApiCredentials(stored, hasDirectCredentials(preferences))
         }
+
+    private fun hasDirectCredentials(preferences: Preferences): Boolean = runCatching {
+        preferences[Keys.directApiBaseUrl] != null || preferences[Keys.directApiKey] != null
+    }.getOrDefault(false)
 
     override suspend fun write(settings: AppSettings) {
         dataStore.edit { preferences ->
             preferences[Keys.serverBaseUrl] = settings.serverBaseUrl
             preferences[Keys.serverBaseUrlConfigured] = settings.serverBaseUrl.isNotBlank()
             preferences[Keys.apiToken] = settings.apiToken
+            preferences[Keys.directApiBaseUrl] = settings.directApiBaseUrl
+            preferences[Keys.directApiKey] = settings.directApiKey
             preferences[Keys.translationModel] = settings.translationModel
             preferences[Keys.sourceLanguage] = settings.sourceLanguage
             preferences[Keys.targetLanguage] = settings.targetLanguage
@@ -213,7 +276,7 @@ internal fun migrateStoredServerBaseUrl(
     val normalizedStoredValue = storedValue?.trim()
     return when {
         requiresStoredServerBaseUrlMigration(normalizedStoredValue) ->
-            DEFAULT_SERVER_BASE_URL
+            LEGACY_DEPLOYMENT_SERVER_BASE_URL
         explicitlyConfigured == true -> normalizedStoredValue.orEmpty()
         else -> normalizedStoredValue ?: DEFAULT_SERVER_BASE_URL
     }
@@ -322,18 +385,31 @@ private fun validateSettings(settings: AppSettings): AppSettings {
     ) { "所選模型不適用於目前的翻譯服務" }
     require(sourceLanguage.isNotEmpty()) { "請選擇來源語言" }
     require(targetLanguage.isNotEmpty()) { "請選擇目標語言" }
-    val serverBaseUrl = if (settings.translationProvider == TranslationProvider.ON_DEVICE) {
-        settings.serverBaseUrl
-    } else {
+    val provider = settings.translationProvider
+    val usesServer = provider != TranslationProvider.ON_DEVICE && !provider.isDirectApi
+    val serverBaseUrl = if (usesServer) {
         normalizeBaseUrl(settings.serverBaseUrl)
+    } else {
+        settings.serverBaseUrl
+    }
+    val directApiBaseUrl = if (provider.isDirectApi) {
+        normalizeBaseUrl(settings.directApiBaseUrl)
+    } else {
+        settings.directApiBaseUrl
     }
     val apiToken = settings.apiToken.trim()
-    require(!settings.translationProvider.usesGatewayProvider || apiToken.isNotEmpty()) {
+    val directApiKey = settings.directApiKey.trim()
+    require(!provider.isDirectApi || directApiKey.isNotEmpty()) {
+        "使用 OpenAI 相容 API 前，請輸入 API 金鑰"
+    }
+    require(!usesServer || !provider.usesGatewayProvider || apiToken.isNotEmpty()) {
         "使用遠端翻譯 Provider 前，請輸入翻譯伺服器 Token"
     }
     return settings.copy(
         serverBaseUrl = serverBaseUrl,
         apiToken = apiToken,
+        directApiBaseUrl = directApiBaseUrl,
+        directApiKey = directApiKey,
         translationModel = model,
         sourceLanguage = sourceLanguage,
         targetLanguage = targetLanguage,
@@ -355,6 +431,9 @@ internal fun sanitizeStoredSettings(settings: AppSettings): AppSettings {
         serverBaseUrl = runCatching { normalizeBaseUrl(settings.serverBaseUrl) }
             .getOrDefault(DEFAULT_SERVER_BASE_URL),
         apiToken = settings.apiToken.trim(),
+        directApiBaseUrl = runCatching { normalizeBaseUrl(settings.directApiBaseUrl) }
+            .getOrDefault(""),
+        directApiKey = settings.directApiKey.trim(),
         translationModel = model,
         sourceLanguage = settings.sourceLanguage.trim()
             .ifEmpty { DEFAULT_SOURCE_LANGUAGE },
@@ -435,7 +514,7 @@ private fun encodeSavedModelNames(
 fun normalizeBaseUrl(value: String): String {
     val trimmed = value.trim()
     require(trimmed.isNotEmpty()) {
-        "請輸入翻譯伺服器的 Tailscale Serve HTTPS API URL，例如 $DEFAULT_SERVER_BASE_URL"
+        "請輸入翻譯伺服器的 Tailscale Serve HTTPS API URL，例如 https://<your-host>.ts.net/"
     }
     val parsed = trimmed.toHttpUrlOrNull()
         ?: throw IllegalArgumentException("伺服器網址必須是完整的 HTTP 或 HTTPS URL")

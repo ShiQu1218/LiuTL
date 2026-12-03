@@ -19,8 +19,8 @@ Android App
 
 | 名稱 | 值／用途 |
 | --- | --- |
-| `<MAGICDNS_HOST>` | `luis.tail640157.ts.net` |
-| App API URL | `https://luis.tail640157.ts.net/` |
+| `<MAGICDNS_HOST>` | `<your-host>.ts.net` |
+| App API URL | `https://<your-host>.ts.net/` |
 | backend | `127.0.0.1:8787` |
 | Tailscale Serve target | `http://127.0.0.1:8787` |
 | LM Studio | `127.0.0.1:1234` |
@@ -45,7 +45,7 @@ inbound port forwarding。
    ```dotenv
    APP_HOST=127.0.0.1
    APP_PORT=8787
-   API_EXPOSURE_HOST=luis.tail640157.ts.net
+   API_EXPOSURE_HOST=<your-host>.ts.net
    API_BEARER_TOKEN=<AT_LEAST_32_RANDOM_CHARACTERS>
    TAILSCALE_SERVE_ENABLED=true
    TAILSCALE_EXECUTABLE=
@@ -144,7 +144,7 @@ Tailscale 安裝在 host，不放進翻譯 API 容器：
 ```powershell
 if (!(Test-Path .env)) { Copy-Item .env.example .env }
 if (!(Test-Path server\.env)) { Copy-Item server\.env.example server\.env }
-# 根目錄 .env：API_EXPOSURE_HOST=luis.tail640157.ts.net
+# 根目錄 .env：API_EXPOSURE_HOST=<your-host>.ts.net
 # server/.env：TAILSCALE_SERVE_ENABLED=true，並設定長 Bearer Token
 docker compose config --quiet
 docker compose up -d --build
@@ -225,10 +225,10 @@ cd android-app
 adb install -r app\build\outputs\apk\debug\app-debug.apk
 ```
 
-App 預設 URL 已是 `https://luis.tail640157.ts.net/`。首次使用：
+App 沒有預設伺服器 URL。首次使用：
 
 1. 開啟手機 Tailscale 並確認翻譯主機在線。
-2. 長按「文/A」，填入與伺服器相同的 `API_BEARER_TOKEN`。
+2. 長按「文/A」，填入 `https://<your-host>.ts.net/` 與伺服器相同的 `API_BEARER_TOKEN`。
 3. 重新整理模型清單，再執行一段實際翻譯。
 
 雲端 Provider 金鑰仍由 App 一次上傳給翻譯伺服器加密保存；App 不持有
@@ -248,7 +248,7 @@ App 預設 URL 已是 `https://luis.tail640157.ts.net/`。首次使用：
 
 ```powershell
 curl.exe http://127.0.0.1:8787/health
-curl.exe https://luis.tail640157.ts.net/health
+curl.exe https://<your-host>.ts.net/health
 & "$env:ProgramFiles\Tailscale\tailscale.exe" serve status --json
 Get-NetTCPConnection -State Listen | Where-Object LocalPort -in 8787,1234,8765
 ```

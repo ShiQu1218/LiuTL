@@ -13,6 +13,8 @@ import tw.luitl.noveltranslator.local.InstalledModel
 import tw.luitl.noveltranslator.local.PendingModelDownload
 import tw.luitl.noveltranslator.local.RemoteModelFile
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.stringPreferencesKey
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -81,37 +83,38 @@ class SettingsRepositoryTest {
     }
 
     @Test
-    fun `default uses the deployed Tailscale Serve endpoint`() {
-        assertEquals("https://luis.tail640157.ts.net/", DEFAULT_SERVER_BASE_URL)
-        assertEquals(DEFAULT_SERVER_BASE_URL, AppSettings().serverBaseUrl)
+    fun `fresh installs have no preset server so they never contact a private host`() {
+        assertEquals("", DEFAULT_SERVER_BASE_URL)
+        assertEquals("", AppSettings().serverBaseUrl)
+        assertEquals("", migrateStoredServerBaseUrl(null, explicitlyConfigured = null))
     }
 
     @Test
     fun `all known PiVPN era endpoints migrate to Tailscale Serve`() {
         assertEquals(
-            DEFAULT_SERVER_BASE_URL,
+            LEGACY_DEPLOYMENT_SERVER_BASE_URL,
             migrateStoredServerBaseUrl("http://10.6.0.1:8787/", explicitlyConfigured = null),
         )
         assertEquals(
-            DEFAULT_SERVER_BASE_URL,
+            LEGACY_DEPLOYMENT_SERVER_BASE_URL,
             migrateStoredServerBaseUrl("http://10.6.0.1:8787/", explicitlyConfigured = true),
         )
         assertEquals(
-            DEFAULT_SERVER_BASE_URL,
+            LEGACY_DEPLOYMENT_SERVER_BASE_URL,
             migrateStoredServerBaseUrl(
                 "http://10.119.214.6:8787/",
                 explicitlyConfigured = null,
             ),
         )
         assertEquals(
-            DEFAULT_SERVER_BASE_URL,
+            LEGACY_DEPLOYMENT_SERVER_BASE_URL,
             migrateStoredServerBaseUrl(
                 "https://luistl.duckdns.org/",
                 explicitlyConfigured = true,
             ),
         )
         assertEquals(
-            DEFAULT_SERVER_BASE_URL,
+            LEGACY_DEPLOYMENT_SERVER_BASE_URL,
             migrateStoredServerBaseUrl(
                 "HTTPS://LUISTL.DUCKDNS.ORG",
                 explicitlyConfigured = true,
@@ -222,7 +225,7 @@ class SettingsRepositoryTest {
 
     @Test
     fun `translation settings survive repository recreation`() = runTest {
-        val store = MemorySettingsStore(AppSettings(translationProvider = TranslationProvider.LOCAL_SERVER))
+        val store = MemorySettingsStore(AppSettings(serverBaseUrl = "https://translate.example.com/", translationProvider = TranslationProvider.LOCAL_SERVER))
         val firstRepository = SettingsRepository(store)
 
         firstRepository.saveTranslationSettings(
@@ -286,6 +289,7 @@ class SettingsRepositoryTest {
 
         repository.save(
             AppSettings(
+                serverBaseUrl = "https://translate.example.com/",
                 apiToken = "gateway-token",
                 translationProvider = TranslationProvider.OPENROUTER,
                 translationModel = "anthropic/claude-sonnet-4.6",
@@ -323,6 +327,7 @@ class SettingsRepositoryTest {
         val error = runCatching {
             repository.save(
                 AppSettings(
+                    serverBaseUrl = "https://translate.example.com/",
                     translationProvider = TranslationProvider.OPENAI,
                     translationModel = "gpt-5.6-luna",
                 ),
@@ -470,6 +475,117 @@ class SettingsRepositoryTest {
             AppSettings("https://translate.example.com/", "persisted-token"),
             repository.settings.first(),
         )
+    }
+
+    @Test
+    fun `direct API requests use only the direct key never the server token`() {
+        val serverUser = AppSettings(
+            serverBaseUrl = "https://translate.example.com/",
+            apiToken = "server-token",
+            translationProvider = TranslationProvider.LOCAL_SERVER,
+        )
+        val switched = serverUser.copy(translationProvider = TranslationProvider.OPENAI_COMPATIBLE)
+
+        assertEquals("server-token", serverUser.requestApiToken)
+        assertEquals("", switched.requestApiToken)
+        assertEquals("", switched.requestBaseUrl)
+        val error = runCatching {
+            SettingsRepository(MemorySettingsStore()).normalize(
+                switched.copy(directApiBaseUrl = "https://api.vendor.example/v1"),
+            )
+        }.exceptionOrNull()
+        assertTrue(error is IllegalArgumentException)
+    }
+
+    @Test
+    fun `server requests use only the server token never the direct key`() {
+        val directUser = AppSettings(
+            translationProvider = TranslationProvider.OPENAI_COMPATIBLE,
+            directApiBaseUrl = "https://api.vendor.example/v1/",
+            directApiKey = "vendor-key",
+        )
+        val switched = directUser.copy(translationProvider = TranslationProvider.CHATGPT_WEB)
+
+        assertEquals("vendor-key", directUser.requestApiToken)
+        assertEquals("https://api.vendor.example/v1/", directUser.requestBaseUrl)
+        assertEquals("", switched.requestApiToken)
+        assertEquals("", switched.requestBaseUrl)
+    }
+
+    @Test
+    fun `server and direct credentials persist in separate slots`() = runBlocking {
+        withDataStore { dataStore ->
+            val repository = SettingsRepository(DataStoreSettingsStore(dataStore))
+            repository.save(
+                AppSettings(
+                    serverBaseUrl = "https://translate.example.com",
+                    apiToken = " server-token ",
+                    translationProvider = TranslationProvider.OPENAI_COMPATIBLE,
+                    translationModel = "default",
+                    directApiBaseUrl = "https://api.vendor.example/v1",
+                    directApiKey = " vendor-key ",
+                ),
+            )
+
+            val reloaded = repository.settings.first()
+            assertEquals("https://translate.example.com/", reloaded.serverBaseUrl)
+            assertEquals("server-token", reloaded.apiToken)
+            assertEquals("https://api.vendor.example/v1/", reloaded.directApiBaseUrl)
+            assertEquals("vendor-key", reloaded.directApiKey)
+            assertEquals("vendor-key", reloaded.requestApiToken)
+        }
+    }
+
+    @Test
+    fun `legacy direct API settings move out of the server slot on first read`() = runBlocking {
+        withDataStore { dataStore ->
+            dataStore.edit {
+                it[stringPreferencesKey("server_base_url")] = "https://api.vendor.example/v1/"
+                it[stringPreferencesKey("api_token")] = "vendor-key"
+                it[stringPreferencesKey("translation_provider")] = "OPENAI_COMPATIBLE"
+                it[stringPreferencesKey("translation_model")] = "default"
+            }
+            val settings = SettingsRepository(DataStoreSettingsStore(dataStore)).settings.first()
+
+            assertEquals("https://api.vendor.example/v1/", settings.directApiBaseUrl)
+            assertEquals("vendor-key", settings.directApiKey)
+            assertEquals("", settings.serverBaseUrl)
+            assertEquals("", settings.apiToken)
+            val persisted = dataStore.data.first { it[stringPreferencesKey("direct_api_key")] != null }
+            assertEquals("vendor-key", persisted[stringPreferencesKey("direct_api_key")])
+            assertEquals("", persisted[stringPreferencesKey("api_token")])
+        }
+    }
+
+    @Test
+    fun `legacy server settings keep their server credentials`() = runBlocking {
+        withDataStore { dataStore ->
+            dataStore.edit {
+                it[stringPreferencesKey("server_base_url")] = "https://translate.example.com/"
+                it[stringPreferencesKey("api_token")] = "server-token"
+                it[stringPreferencesKey("translation_provider")] = "CHATGPT_WEB"
+                it[stringPreferencesKey("translation_model")] = "chatgpt-web"
+            }
+            val settings = SettingsRepository(DataStoreSettingsStore(dataStore)).settings.first()
+
+            assertEquals("https://translate.example.com/", settings.serverBaseUrl)
+            assertEquals("server-token", settings.apiToken)
+            assertEquals("", settings.directApiBaseUrl)
+            assertEquals("", settings.directApiKey)
+        }
+    }
+
+    private suspend fun withDataStore(
+        block: suspend (androidx.datastore.core.DataStore<androidx.datastore.preferences.core.Preferences>) -> Unit,
+    ) {
+        val job = Job()
+        try {
+            val file = temporary.root.resolve("settings-${System.nanoTime()}.preferences_pb")
+            block(PreferenceDataStoreFactory.create(scope = CoroutineScope(Dispatchers.IO + job)) { file })
+        } finally {
+            job.cancel()
+            job.join()
+        }
     }
 }
 

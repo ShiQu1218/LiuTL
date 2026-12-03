@@ -2539,10 +2539,11 @@ private fun TranslationSettingsSheet(
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val isDirectApi = state.translationProvider == TranslationProvider.OPENAI_COMPATIBLE
+    // A remote provider without an address cannot work, so its setup fields stay visible.
+    val needsConnectionSetup = state.translationProvider != TranslationProvider.ON_DEVICE &&
+        state.requestBaseUrl.isBlank()
     var connectionExpanded by remember {
-        mutableStateOf(
-            state.serverBaseUrl.isBlank() || state.translationProvider.usesGatewayProvider,
-        )
+        mutableStateOf(state.translationProvider.usesGatewayProvider)
     }
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -2690,13 +2691,13 @@ private fun TranslationSettingsSheet(
                 item {
                     TextButton(onClick = { connectionExpanded = !connectionExpanded }) {
                         val label = "伺服器連線與快取"
-                        Text(if (connectionExpanded) "收合$label" else label)
+                        Text(if (connectionExpanded || needsConnectionSetup) "收合$label" else label)
                     }
                 }
-                if (connectionExpanded) {
+                if (connectionExpanded || needsConnectionSetup) {
                     item {
                         OutlinedTextField(
-                            value = state.serverBaseUrl,
+                            value = state.requestBaseUrl,
                             onValueChange = onServerUrlChanged,
                             modifier = Modifier.fillMaxWidth(),
                             label = {
@@ -2704,10 +2705,14 @@ private fun TranslationSettingsSheet(
                                     if (isDirectApi) "API Base URL" else "翻譯伺服器 URL",
                                 )
                             },
-                            placeholder = { Text("https://luis.tail640157.ts.net/") },
+                            placeholder = {
+                                Text(if (isDirectApi) "https://api.example.com/v1" else "https://<your-host>.ts.net/")
+                            },
                             supportingText = {
                                 Text(
                                     when {
+                                        needsConnectionSetup && !isDirectApi ->
+                                            "尚未設定翻譯伺服器：請先依 README 架設伺服器，再輸入它的 Tailscale Serve HTTPS 位址。"
                                         isDirectApi ->
                                             "手機直接呼叫 OpenAI 相容 API，例如 https://example.com/v1（可省略 /v1）。"
                                         state.translationProvider == TranslationProvider.CHATGPT_WEB ->
@@ -2725,13 +2730,13 @@ private fun TranslationSettingsSheet(
                     }
                     item {
                         OutlinedTextField(
-                            value = state.apiToken,
+                            value = state.requestApiToken,
                             onValueChange = onTokenChanged,
                             modifier = Modifier.fillMaxWidth(),
                             label = { Text(if (isDirectApi) "API 金鑰" else "翻譯伺服器 Token") },
                             supportingText = {
                                 if (isDirectApi) {
-                                    Text("以 Authorization: Bearer 傳送給 API；只保存在手機。")
+                                    Text("以 Authorization: Bearer 直接傳給上方 API；只存在手機（未加密），不會傳給翻譯伺服器。")
                                 } else if (state.translationProvider.usesGatewayProvider) {
                                     Text("遠端 Provider 必填；此 Token 與 Provider 登入或 API 金鑰分開。")
                                 }
