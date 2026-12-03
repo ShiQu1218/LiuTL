@@ -5,6 +5,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
@@ -18,6 +19,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Before
 import org.junit.Test
+import java.net.ConnectException
+import java.net.SocketTimeoutException
 import java.util.concurrent.TimeUnit
 import tw.luitl.noveltranslator.translation.FailureKind
 import tw.luitl.noveltranslator.translation.TranslationProvider
@@ -204,7 +207,7 @@ class OpenAiCompatibleClientTest {
         server.enqueue(completion("", finish = "length"))
         server.enqueue(completion("", finish = "length"))
         server.enqueue(completion("""{"translations":[{"id":"a","text":"甲"}]}"""))
-        server.enqueue(MockResponse().setResponseCode(503))
+        server.enqueue(MockResponse().setResponseCode(429))
 
         val response = client.translate(
             server.url("/").toString(),
@@ -215,9 +218,44 @@ class OpenAiCompatibleClientTest {
         assertEquals(4, server.requestCount)
         assertEquals(listOf("甲", null, null), response.translations.map { it.text })
         assertEquals(
-            listOf(null, "openai_compatible_upstream_error", "openai_compatible_upstream_error"),
+            listOf(null, "openai_compatible_error", "openai_compatible_error"),
             response.translations.map { it.error?.code },
         )
+    }
+
+    @Test
+    fun `only errors that fail every later call are batch wide`() {
+        val root = "https://example.com/v1/".toHttpUrl()
+        val batchWide = listOf(401, 403, 402, 404, 429).map { openAiHttpError(it, root) } +
+            describeOpenAiConnectionFailure(root, SocketTimeoutException()) +
+            describeOpenAiConnectionFailure(root, ConnectException()) +
+            TranslationApiException("budget", apiErrorCode = "retry_budget_exhausted")
+        val partOnly = listOf(400, 408, 413, 500, 502, 503, 504, 524).map { openAiHttpError(it, root) } +
+            TranslationApiException("bad", apiErrorCode = "invalid_model_response")
+
+        assertEquals(List(batchWide.size) { true }, batchWide.map { it.isBatchWide() })
+        assertEquals(List(partOnly.size) { false }, partOnly.map { it.isBatchWide() })
+    }
+
+    @Test
+    fun `error specific to one part fails only that part and the rest is still sent`() = runTest {
+        // Like the server's cloud policy: a gateway error (e.g. a long part hitting the node's
+        // request limit) is not batch-wide, so the sibling part is still translated.
+        server.enqueue(completion("", finish = "length"))
+        server.enqueue(completion("", finish = "length"))
+        server.enqueue(completion("""{"translations":[{"id":"a","text":"甲"}]}"""))
+        server.enqueue(MockResponse().setResponseCode(524))
+        server.enqueue(completion("""{"translations":[{"id":"c","text":"丙"}]}"""))
+
+        val response = client.translate(
+            server.url("/").toString(),
+            "k",
+            request("a" to "A", "b" to "B", "c" to "C"),
+        )
+
+        assertEquals(5, server.requestCount)
+        assertEquals(listOf("甲", null, "丙"), response.translations.map { it.text })
+        assertEquals("openai_compatible_upstream_error", response.translations[1].error?.code)
     }
 
     @Test

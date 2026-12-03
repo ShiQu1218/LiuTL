@@ -778,13 +778,13 @@ def create_app(
                 SourceSegment(id=segment_id, text=identity.source_text)
                 for segment_id, identity in translatable
             ]
-            # One call budget and wall-clock deadline cover the primary translation
-            # and its link repair, so retries cannot outlive the app's call timeout.
-            cloud_deadline = (
+            # One wall-clock deadline covers every provider call of this request,
+            # link repair included, and stays below the app's call timeout. Each
+            # provider enforces it per call, so segments finished before it are
+            # kept (and cached) and only unfinished ones fail.
+            request_deadline = (
                 asyncio.get_running_loop().time()
-                + runtime_settings.cloud_request_deadline_seconds
-                if provider.is_cloud
-                else None
+                + runtime_settings.request_deadline_seconds
             )
 
             async def translate_segments(
@@ -808,6 +808,7 @@ def create_app(
                             content_type=resolved_context.content_type,
                             collect_term_candidates=collect_candidates,
                             preceding_context=context_window,
+                            deadline=request_deadline,
                         ),
                     )
                 if provider is TranslationProvider.CHATGPT_WEB:
@@ -822,6 +823,7 @@ def create_app(
                             content_type=resolved_context.content_type,
                             collect_term_candidates=collect_candidates,
                             preceding_context=context_window,
+                            deadline=request_deadline,
                         ),
                     )
                 return await _await_or_cancel_on_disconnect(
@@ -837,23 +839,14 @@ def create_app(
                         collect_term_candidates=collect_candidates,
                         preceding_context=context_window,
                         budget=cloud_budget,
+                        deadline=request_deadline,
                     ),
                 )
 
-            try:
-                async with asyncio.timeout_at(cloud_deadline):
-                    translation_result = await translate_segments(
-                        source_segments,
-                        collect_candidates=collect_term_candidates,
-                    )
-            except TimeoutError as exc:
-                if cloud_deadline is None:
-                    raise
-                raise APIError(
-                    504,
-                    "cloud_request_deadline_exceeded",
-                    "The cloud provider did not finish before the request deadline",
-                ) from exc
+            translation_result = await translate_segments(
+                source_segments,
+                collect_candidates=collect_term_candidates,
+            )
             translated_by_id = dict(translation_result.translations)
             failures_by_id = dict(translation_result.failures)
             unpersisted_ids: set[str] = set()
@@ -872,17 +865,15 @@ def create_app(
                 repair_segments.extend(plan.segments)
             if repair_segments:
                 try:
-                    async with asyncio.timeout_at(cloud_deadline):
-                        repair_result = await translate_segments(
-                            repair_segments,
-                            collect_candidates=False,
-                            include_preceding_context=False,
-                        )
+                    repair_result = await translate_segments(
+                        repair_segments,
+                        collect_candidates=False,
+                        include_preceding_context=False,
+                    )
                 except (
                     LMStudioError,
                     CloudProviderError,
                     ChatGPTWebProviderError,
-                    TimeoutError,
                 ) as exc:
                     logger.warning("Link repair failed: %s", type(exc).__name__)
                     repair_result = TranslationResult(translations={})

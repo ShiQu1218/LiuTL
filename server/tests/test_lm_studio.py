@@ -649,3 +649,24 @@ def test_translate_serializes_concurrent_inference_calls() -> None:
     assert max_in_flight == 1
     assert dict(first_result.translations) == {"a": "T-a"}
     assert dict(second_result.translations) == {"b": "T-b"}
+
+
+def test_queued_inference_gives_up_at_the_request_deadline() -> None:
+    client, calls = make_split_client(complete)
+
+    async def run() -> None:
+        # Another request holds the single local inference slot.
+        async with client._inference_semaphore:
+            deadline = asyncio.get_running_loop().time() + 0.2
+            await client.translate(
+                segments("a"),
+                source_language="en",
+                target_language="zh-TW",
+                deadline=deadline,
+            )
+
+    with pytest.raises(LMStudioError) as error:
+        asyncio.run(run())
+    assert error.value.code == "request_deadline_exceeded"
+    assert error.value.status_code == 504
+    assert calls == []
