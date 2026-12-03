@@ -448,8 +448,11 @@ def test_bridge_secret_header_is_sent_only_when_configured(
 def test_chatgpt_web_request_deadline_keeps_the_finished_segment(
     tmp_path: Path,
 ) -> None:
+    cancelled: list[str] = []
+
     async def handler(request: httpx.Request) -> httpx.Response:
-        if request.method == "DELETE" or request.url.path.endswith("/cancel"):
+        if request.method == "DELETE":
+            cancelled.append(request.url.path)
             return httpx.Response(204)
         prompt = json.loads(request.content)["prompt"]
         if '"segment-0"' in prompt and '"segment-1"' in prompt:
@@ -490,3 +493,6 @@ def test_chatgpt_web_request_deadline_keeps_the_finished_segment(
     first, second = response.json()["translations"]
     assert first["text"] == "譯一"
     assert second["error"]["code"] == "request_deadline_exceeded"
+    # The turn cut off by the deadline is cancelled on the bridge too.
+    assert len(cancelled) == 1
+    assert cancelled[0].startswith("/v1/requests/")

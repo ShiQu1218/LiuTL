@@ -145,3 +145,14 @@ def test_trusted_hosts_ignore_wildcards_and_ports_in_exposure_host() -> None:
 def test_chatgpt_web_bridge_secret_must_be_ascii() -> None:
     with pytest.raises(ValidationError, match="CHATGPT_WEB_BRIDGE_SECRET"):
         Settings(_env_file=None, chatgpt_web_bridge_secret="密碼")
+
+
+def test_request_deadline_accepts_the_former_cloud_only_env_name(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("REQUEST_DEADLINE_SECONDS", raising=False)
+    monkeypatch.setenv("CLOUD_REQUEST_DEADLINE_SECONDS", "300")
+    assert Settings(_env_file=None).request_deadline_seconds == 300
+
+    monkeypatch.setenv("REQUEST_DEADLINE_SECONDS", "200")
+    assert Settings(_env_file=None).request_deadline_seconds == 200
