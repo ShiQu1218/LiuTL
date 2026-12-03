@@ -171,6 +171,7 @@ class LMStudioClient:
         content_type: TranslationContentType = TranslationContentType.GENERIC,
         collect_term_candidates: bool = False,
         preceding_context: Iterable[PrecedingContextItem] = (),
+        deadline: float | None = None,
     ) -> TranslationResult:
         """Translate a batch, splitting it in half when the model output is
         incomplete or malformed so smaller requests can still succeed. Segments
@@ -203,9 +204,10 @@ class LMStudioClient:
             simplified_retry=False,
         )
         # No call budget: local inference is free and halving bounds the calls.
-        return await PartialBatchTranslator(translate_once, policy, None).translate(
-            list(segments), collect_term_candidates=collect_term_candidates
-        )
+        # The deadline also bounds waiting for the shared inference slot.
+        return await PartialBatchTranslator(
+            translate_once, policy, None, deadline=deadline
+        ).translate(list(segments), collect_term_candidates=collect_term_candidates)
 
     async def _translate_once(
         self,

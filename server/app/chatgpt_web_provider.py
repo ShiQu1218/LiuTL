@@ -164,6 +164,7 @@ class ChatGPTWebProvider:
         content_type: TranslationContentType = TranslationContentType.GENERIC,
         collect_term_candidates: bool = False,
         preceding_context: Iterable[PrecedingContextItem] = (),
+        deadline: float | None = None,
     ) -> TranslationResult:
         if not accepts_chatgpt_web_model(model):
             raise ChatGPTWebProviderError(
@@ -199,7 +200,7 @@ class ChatGPTWebProvider:
             )
 
         return await PartialBatchTranslator(
-            translate_once, _SPLIT_POLICY, budget
+            translate_once, _SPLIT_POLICY, budget, deadline=deadline
         ).translate(list(segments), collect_term_candidates=collect_term_candidates)
 
     async def _translate_once(

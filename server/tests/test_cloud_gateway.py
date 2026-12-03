@@ -1164,7 +1164,9 @@ def test_cache_write_failure_still_returns_the_paid_translation(
     assert response.json()["translations"][0]["text"] == "T hello"
 
 
-def test_cloud_request_deadline_returns_a_structured_504(tmp_path: Path) -> None:
+def test_request_deadline_with_nothing_translated_returns_a_structured_504(
+    tmp_path: Path,
+) -> None:
     import asyncio
 
     async def handler(request: httpx.Request) -> httpx.Response:
@@ -1172,13 +1174,50 @@ def test_cloud_request_deadline_returns_a_structured_504(tmp_path: Path) -> None
         return _openai_output(_openai_items(request), lambda _: "late")
 
     app = create_app(
-        make_settings(tmp_path, cloud_request_deadline_seconds=0.2),
+        make_settings(tmp_path, request_deadline_seconds=0.2),
         cloud_transport=httpx.MockTransport(handler),
     )
     [response] = _post_openai(app, [{"id": "p-1", "text": "hello"}])
 
     assert response.status_code == 504
-    assert response.json()["error"]["code"] == "cloud_request_deadline_exceeded"
+    assert response.json()["error"]["code"] == "request_deadline_exceeded"
+
+
+def test_request_deadline_keeps_and_caches_the_paid_half_of_a_batch(
+    tmp_path: Path,
+) -> None:
+    import asyncio
+
+    calls: list[list[str]] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        items = _openai_items(request)
+        calls.append([item["text"] for item in items])
+        if len(items) > 1:
+            return httpx.Response(200, json={"output_text": "{not json"})
+        if items[0]["text"] == "first":
+            return _openai_output(items, lambda i: f"T {i['text']}")
+        await asyncio.sleep(5)
+        return _openai_output(items, lambda _: "late")
+
+    app = create_app(
+        make_settings(tmp_path, request_deadline_seconds=0.5),
+        cloud_transport=httpx.MockTransport(handler),
+    )
+    first, second = _post_openai(
+        app,
+        [{"id": "p-1", "text": "first"}, {"id": "p-2", "text": "second"}],
+        repeat=2,
+    )
+
+    assert first.status_code == 200
+    translations = first.json()["translations"]
+    assert translations[0]["text"] == "T first"
+    assert translations[1]["text"] is None
+    assert translations[1]["error"]["code"] == "request_deadline_exceeded"
+    # The paid half was cached: the retry only sends the failed segment.
+    assert second.status_code == 504
+    assert calls[3:] == [["second"]]
 
 
 def test_client_disconnect_cancels_the_in_flight_cloud_call(tmp_path: Path) -> None:
