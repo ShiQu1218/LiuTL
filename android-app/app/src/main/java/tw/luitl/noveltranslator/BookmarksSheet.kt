@@ -1,6 +1,7 @@
 package tw.luitl.noveltranslator
 
 import android.net.Uri
+import androidx.compose.ui.res.stringResource
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Column
@@ -54,7 +55,7 @@ internal fun BookmarksSheet(
                 .fillMaxWidth()
                 .padding(start = 20.dp, end = 20.dp, bottom = 28.dp),
         ) {
-            Text("書籤", style = MaterialTheme.typography.titleLarge)
+            Text(stringResource(R.string.bookmarks), style = MaterialTheme.typography.titleLarge)
             if (currentUrl.isNotBlank()) {
                 OutlinedButton(
                     onClick = onToggleCurrent,
@@ -71,12 +72,12 @@ internal fun BookmarksSheet(
                         modifier = Modifier.size(20.dp),
                     )
                     Spacer(Modifier.width(8.dp))
-                    Text(if (isCurrentPageBookmarked) "移除目前頁面" else "加入目前頁面")
+                    Text(if (isCurrentPageBookmarked) stringResource(R.string.bookmarks_remove_current) else stringResource(R.string.bookmarks_add_current))
                 }
             }
             if (bookmarks.isEmpty()) {
                 Text(
-                    text = "還沒有書籤",
+                    text = stringResource(R.string.bookmarks_empty),
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(vertical = 48.dp),
@@ -96,7 +97,7 @@ internal fun BookmarksSheet(
                                 .combinedClickable(
                                     role = Role.Button,
                                     onClick = { onSelect(bookmark.id) },
-                                    onLongClickLabel = "刪除書籤",
+                                    onLongClickLabel = stringResource(R.string.bookmarks_delete),
                                     onLongClick = { onDelete(bookmark.id) },
                                 )
                                 .padding(vertical = 6.dp),
@@ -136,7 +137,7 @@ internal fun BookmarksSheet(
                             ) {
                                 Icon(
                                     painter = painterResource(R.drawable.ic_delete_24),
-                                    contentDescription = "刪除 ${bookmark.title.ifBlank { "書籤" }}",
+                                    contentDescription = stringResource(R.string.bookmarks_delete_named, bookmark.title.ifBlank { stringResource(R.string.bookmarks) }),
                                     modifier = Modifier.size(20.dp),
                                 )
                             }

@@ -1,6 +1,9 @@
 package tw.luitl.noveltranslator.ui
 
+import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Arrangement
+import tw.luitl.noveltranslator.R
+import androidx.compose.ui.res.stringResource
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -34,13 +37,14 @@ import tw.luitl.noveltranslator.translation.TranslationFailure
 
 internal const val PAGE_NOTICE_DURATION_MILLIS = 4_000L
 
-internal fun failureActionLabel(action: FailureAction): String = when (action) {
-    FailureAction.RETRY -> "重試"
-    FailureAction.OPEN_SETTINGS -> "開啟翻譯設定"
+@StringRes
+internal fun failureActionLabel(action: FailureAction): Int = when (action) {
+    FailureAction.RETRY -> R.string.failure_retry
+    FailureAction.OPEN_SETTINGS -> R.string.failure_open_settings
 }
 
-internal fun retryNoticeLabel(notice: RetryNotice): String =
-    "${notice.delaySeconds} 秒後重試（第 ${notice.attempt} 次）"
+internal fun retryNoticeLabel(notice: RetryNotice): UiText =
+    UiText(R.string.failure_retry_countdown, notice.delaySeconds, notice.attempt)
 
 @Composable
 internal fun FailureCard(
@@ -71,7 +75,7 @@ internal fun FailureCard(
                 IconButton(onClick = onDismiss, modifier = Modifier.size(40.dp)) {
                     Icon(
                         painter = painterResource(tw.luitl.noveltranslator.R.drawable.ic_close_24),
-                        contentDescription = "關閉錯誤訊息",
+                        contentDescription = stringResource(R.string.failure_dismiss),
                         modifier = Modifier.size(18.dp),
                     )
                 }
@@ -90,7 +94,7 @@ internal fun FailureCard(
                     onClick = { detailExpanded = !detailExpanded },
                     colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onErrorContainer),
                 ) {
-                    Text(if (detailExpanded) "收合" else "詳細資訊")
+                    Text(if (detailExpanded) stringResource(R.string.action_collapse) else stringResource(R.string.failure_details))
                 }
                 Button(
                     onClick = { onAction(failure.action) },
@@ -99,7 +103,7 @@ internal fun FailureCard(
                         contentColor = MaterialTheme.colorScheme.errorContainer,
                     ),
                 ) {
-                    Text(failureActionLabel(failure.action))
+                    Text(stringResource(failureActionLabel(failure.action)))
                 }
             }
             if (detailExpanded) {

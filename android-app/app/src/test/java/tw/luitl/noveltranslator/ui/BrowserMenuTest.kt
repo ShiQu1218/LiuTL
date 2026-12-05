@@ -4,6 +4,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import tw.luitl.noveltranslator.R
 
 class BrowserMenuTest {
     private fun entry(
@@ -32,7 +33,7 @@ class BrowserMenuTest {
 
     @Test
     fun `tab count appears in the label`() {
-        assertEquals("分頁（3）", browserMenuEntries(3, false, false, true)[0].label)
+        assertEquals(UiText(R.string.menu_tabs, 3), browserMenuEntries(3, false, false, true)[0].label)
     }
 
     @Test
@@ -44,10 +45,10 @@ class BrowserMenuTest {
     @Test
     fun `private browsing disables bookmarks with an explanation`() {
         val private = entry(BrowserMenuAction.BOOKMARKS, privateBrowsing = true)
-        assertEquals("隱密瀏覽不保存書籤", private.label)
+        assertEquals(UiText(R.string.menu_bookmarks_private), private.label)
         assertFalse(private.enabled)
         val normal = entry(BrowserMenuAction.BOOKMARKS)
-        assertEquals("書籤", normal.label)
+        assertEquals(UiText(R.string.bookmarks), normal.label)
         assertTrue(normal.enabled)
     }
 

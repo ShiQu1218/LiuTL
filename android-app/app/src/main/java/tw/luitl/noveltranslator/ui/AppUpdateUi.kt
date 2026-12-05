@@ -1,6 +1,8 @@
 package tw.luitl.noveltranslator.ui
 
 import android.text.format.Formatter
+import tw.luitl.noveltranslator.R
+import androidx.compose.ui.res.stringResource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -40,9 +42,9 @@ fun AppUpdateSettingsSection(viewModel: AppUpdateViewModel) {
     val isBusy = state.status is UpdateStatus.Checking || state.status is UpdateStatus.Downloading
 
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text("應用程式更新", style = MaterialTheme.typography.titleMedium)
+        Text(stringResource(R.string.update_title), style = MaterialTheme.typography.titleMedium)
         Text(
-            text = "目前版本：v${state.currentVersionName}",
+            text = stringResource(R.string.update_current_version, state.currentVersionName),
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             style = MaterialTheme.typography.bodySmall,
         )
@@ -52,9 +54,9 @@ fun AppUpdateSettingsSection(viewModel: AppUpdateViewModel) {
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(modifier = Modifier.weight(1f)) {
-                Text("啟動時自動檢查更新", style = MaterialTheme.typography.titleSmall)
+                Text(stringResource(R.string.update_auto_check), style = MaterialTheme.typography.titleSmall)
                 Text(
-                    text = "開啟 App 時於背景定期檢查 GitHub Releases 新版本。",
+                    text = stringResource(R.string.update_auto_check_summary),
                     modifier = Modifier.padding(top = 3.dp),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     style = MaterialTheme.typography.bodySmall,
@@ -70,13 +72,13 @@ fun AppUpdateSettingsSection(viewModel: AppUpdateViewModel) {
             value = state.githubTokenDraft,
             onValueChange = viewModel::onGithubTokenDraftChanged,
             modifier = Modifier.fillMaxWidth(),
-            label = { Text("GitHub 唯讀 Token（選填）") },
+            label = { Text(stringResource(R.string.update_github_token)) },
             supportingText = {
                 Text(
                     if (state.githubTokenConfigured) {
-                        "已以 Android Keystore 加密保存；僅在儲存庫為私人時需要（Fine-grained PAT，權限：Contents: Read-only）。輸入新值可更新。"
+                        stringResource(R.string.update_github_token_stored)
                     } else {
-                        "選填，僅在儲存庫為私人時需要。請使用僅具「Contents: Read-only」權限的 Fine-grained PAT，將以 Android Keystore 加密儲存。"
+                        stringResource(R.string.update_github_token_new)
                     },
                 )
             },
@@ -93,11 +95,11 @@ fun AppUpdateSettingsSection(viewModel: AppUpdateViewModel) {
                 onClick = viewModel::saveGithubToken,
                 enabled = state.githubTokenDraft.isNotBlank(),
             ) {
-                Text("儲存 Token")
+                Text(stringResource(R.string.update_save_token))
             }
             if (state.githubTokenConfigured) {
                 TextButton(onClick = viewModel::clearGithubToken) {
-                    Text("清除 Token")
+                    Text(stringResource(R.string.update_clear_token))
                 }
             }
         }
@@ -113,9 +115,9 @@ fun AppUpdateSettingsSection(viewModel: AppUpdateViewModel) {
                     strokeWidth = 2.dp,
                 )
                 Spacer(Modifier.width(8.dp))
-                Text("正在檢查更新…")
+                Text(stringResource(R.string.update_checking))
             } else {
-                Text("檢查更新")
+                Text(stringResource(R.string.update_check))
             }
         }
 
@@ -123,14 +125,14 @@ fun AppUpdateSettingsSection(viewModel: AppUpdateViewModel) {
             UpdateStatus.Idle, UpdateStatus.Checking -> Unit
             is UpdateStatus.UpToDate -> {
                 Text(
-                    text = "目前已是最新版本（v${status.currentVersion}）。",
+                    text = stringResource(R.string.update_up_to_date, status.currentVersion),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     style = MaterialTheme.typography.bodySmall,
                 )
             }
             is UpdateStatus.Available -> {
                 Text(
-                    text = "發現新版本：${status.release.tagName}",
+                    text = stringResource(R.string.update_found, status.release.tagName),
                     style = MaterialTheme.typography.titleSmall,
                 )
                 if (status.release.releaseNotes.isNotBlank()) {
@@ -145,12 +147,12 @@ fun AppUpdateSettingsSection(viewModel: AppUpdateViewModel) {
                     onClick = { viewModel.downloadAndInstall(status.release) },
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Text("下載並安裝 ${status.release.tagName}")
+                    Text(stringResource(R.string.update_download_and_install_version, status.release.tagName))
                 }
             }
             is UpdateStatus.Downloading -> {
                 Text(
-                    text = "正在下載 ${status.release.tagName}…",
+                    text = stringResource(R.string.update_downloading_version, status.release.tagName),
                     style = MaterialTheme.typography.bodySmall,
                 )
                 if (status.totalBytes > 0L) {
@@ -170,21 +172,21 @@ fun AppUpdateSettingsSection(viewModel: AppUpdateViewModel) {
             is UpdateStatus.ReadyToInstall -> {
                 if (status.needsInstallPermission) {
                     Text(
-                        text = "已下載並通過 SHA-256 驗證。請先允許本應用程式安裝未知來源的應用程式，再繼續安裝。",
+                        text = stringResource(R.string.update_install_permission_needed),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         style = MaterialTheme.typography.bodySmall,
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(onClick = viewModel::requestInstallPermissionSettings) {
-                            Text("前往授權")
+                            Text(stringResource(R.string.update_grant_permission))
                         }
                         OutlinedButton(onClick = viewModel::retryInstall) {
-                            Text("重試安裝")
+                            Text(stringResource(R.string.update_retry_install))
                         }
                     }
                 } else {
                     Text(
-                        text = "已下載並驗證 ${status.release.tagName}。",
+                        text = stringResource(R.string.update_downloaded_verified, status.release.tagName),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         style = MaterialTheme.typography.bodySmall,
                     )
@@ -192,7 +194,7 @@ fun AppUpdateSettingsSection(viewModel: AppUpdateViewModel) {
                         onClick = viewModel::retryInstall,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Text("安裝更新")
+                        Text(stringResource(R.string.update_install))
                     }
                 }
             }
@@ -204,7 +206,7 @@ fun AppUpdateSettingsSection(viewModel: AppUpdateViewModel) {
                 )
                 status.release?.let { release ->
                     TextButton(onClick = { viewModel.downloadAndInstall(release) }) {
-                        Text("重試下載")
+                        Text(stringResource(R.string.update_retry_download))
                     }
                 }
             }
@@ -236,7 +238,7 @@ fun AppUpdatePromptDialog(
 
     AlertDialog(
         onDismissRequest = { if (!isDownloading) onDismiss() },
-        title = { Text("發現新版本 ${release.tagName}") },
+        title = { Text(stringResource(R.string.update_found_short, release.tagName)) },
         text = {
             Column(
                 modifier = Modifier
@@ -246,12 +248,12 @@ fun AppUpdatePromptDialog(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Text(
-                    text = "目前版本：v${state.currentVersionName} → 最新版本：${release.tagName}",
+                    text = stringResource(R.string.update_version_change, state.currentVersionName, release.tagName),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Text(
-                    text = release.releaseNotes.ifBlank { "此版本未提供更新說明。" },
+                    text = release.releaseNotes.ifBlank { stringResource(R.string.update_no_notes) },
                     style = MaterialTheme.typography.bodyMedium,
                 )
                 when (val status = state.status) {
@@ -273,7 +275,7 @@ fun AppUpdatePromptDialog(
                     is UpdateStatus.ReadyToInstall -> {
                         if (status.needsInstallPermission) {
                             Text(
-                                text = "已通過 SHA-256 驗證，請先授權安裝未知來源的應用程式。",
+                                text = stringResource(R.string.update_verified_permission_needed),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -295,11 +297,11 @@ fun AppUpdatePromptDialog(
                 is UpdateStatus.ReadyToInstall -> {
                     if (status.needsInstallPermission) {
                         Button(onClick = onRequestInstallPermission) {
-                            Text("前往授權")
+                            Text(stringResource(R.string.update_grant_permission))
                         }
                     } else {
                         Button(onClick = onRetryInstall) {
-                            Text("安裝更新")
+                            Text(stringResource(R.string.update_install))
                         }
                     }
                 }
@@ -308,7 +310,7 @@ fun AppUpdatePromptDialog(
                         onClick = { onDownloadAndInstall(release) },
                         enabled = !isDownloading,
                     ) {
-                        Text(if (isDownloading) "下載中…" else "下載並安裝")
+                        Text(if (isDownloading) stringResource(R.string.update_downloading) else stringResource(R.string.update_download_and_install))
                     }
                 }
             }
@@ -319,13 +321,13 @@ fun AppUpdatePromptDialog(
                     onClick = { onSkipVersion(release.tagName) },
                     enabled = !isDownloading,
                 ) {
-                    Text("略過此版本")
+                    Text(stringResource(R.string.update_skip_version))
                 }
                 TextButton(
                     onClick = onDismiss,
                     enabled = !isDownloading,
                 ) {
-                    Text("稍後再說")
+                    Text(stringResource(R.string.update_later))
                 }
             }
         },

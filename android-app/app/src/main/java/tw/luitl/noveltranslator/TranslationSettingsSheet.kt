@@ -1,6 +1,8 @@
 package tw.luitl.noveltranslator
 
+import androidx.annotation.StringRes
 import android.net.Uri
+import androidx.compose.ui.res.stringResource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Box
@@ -105,16 +107,16 @@ internal fun TranslationSettingsSheet(
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             item {
-                Text("翻譯設定", style = MaterialTheme.typography.titleLarge)
+                Text(stringResource(R.string.translation_settings_title), style = MaterialTheme.typography.titleLarge)
                 Text(
-                    text = "設定會套用到之後的翻譯與快取。",
+                    text = stringResource(R.string.translation_settings_summary),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     style = MaterialTheme.typography.bodySmall,
                 )
             }
             item {
                 SettingPicker(
-                    label = "翻譯方式",
+                    label = stringResource(R.string.translation_settings_provider),
                     value = state.translationProvider.name,
                     options = TranslationProvider.entries.map(TranslationProvider::name),
                     optionLabel = { value ->
@@ -131,13 +133,13 @@ internal fun TranslationSettingsSheet(
                         value = state.providerApiKeyDraft,
                         onValueChange = onProviderApiKeyChanged,
                         modifier = Modifier.fillMaxWidth(),
-                        label = { Text("${providerLabel(state.translationProvider)} API 金鑰") },
+                        label = { Text(stringResource(R.string.translation_settings_provider_api_key, providerLabel(state.translationProvider))) },
                         supportingText = {
                             Text(
                                 if (state.translationProvider in state.configuredCloudProviders) {
-                                    "伺服器已有加密保存的金鑰；留空可保留原值，輸入可更新。"
+                                    stringResource(R.string.translation_settings_api_key_stored)
                                 } else {
-                                    "輸入後會傳給翻譯伺服器加密保存，不會存進手機或小說網頁。"
+                                    stringResource(R.string.translation_settings_api_key_new)
                                 },
                             )
                         },
@@ -174,7 +176,7 @@ internal fun TranslationSettingsSheet(
             }
             item {
                 SettingPicker(
-                    label = "來源語言",
+                    label = stringResource(R.string.translation_settings_source_language),
                     value = state.sourceLanguage,
                     options = SOURCE_LANGUAGES.map(LanguageOption::code),
                     optionLabel = { code -> languageLabel(code, SOURCE_LANGUAGES) },
@@ -183,7 +185,7 @@ internal fun TranslationSettingsSheet(
             }
             item {
                 SettingPicker(
-                    label = "目標語言",
+                    label = stringResource(R.string.translation_settings_target_language),
                     value = state.targetLanguage,
                     options = TARGET_LANGUAGES.map(LanguageOption::code),
                     optionLabel = { code -> languageLabel(code, TARGET_LANGUAGES) },
@@ -196,12 +198,12 @@ internal fun TranslationSettingsSheet(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("小說名詞記憶", style = MaterialTheme.typography.titleSmall)
+                        Text(stringResource(R.string.translation_settings_terminology_memory), style = MaterialTheme.typography.titleSmall)
                         Text(
                             text = if (state.novelTerminologyMemoryEnabled) {
-                                "跨章節套用並累積小說的人名與專有名詞。"
+                                stringResource(R.string.translation_settings_terminology_memory_on)
                             } else {
-                                "停止跨章節套用與累積小說名詞；既有名詞不會刪除。"
+                                stringResource(R.string.translation_settings_terminology_memory_off)
                             },
                             modifier = Modifier.padding(top = 3.dp),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -217,9 +219,9 @@ internal fun TranslationSettingsSheet(
             }
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                    Text("顯示模式", style = MaterialTheme.typography.titleSmall)
+                    Text(stringResource(R.string.translation_settings_display_mode), style = MaterialTheme.typography.titleSmall)
                     Text(
-                        text = "選擇網頁要顯示原文、雙語對照或僅顯示譯文。",
+                        text = stringResource(R.string.translation_settings_display_mode_summary),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         style = MaterialTheme.typography.bodySmall,
                     )
@@ -234,8 +236,8 @@ internal fun TranslationSettingsSheet(
             if (state.translationProvider != TranslationProvider.ON_DEVICE) {
                 item {
                     TextButton(onClick = { connectionExpanded = !connectionExpanded }) {
-                        val label = "伺服器連線與快取"
-                        Text(if (connectionExpanded) "收合$label" else label)
+                        val label = stringResource(R.string.translation_settings_server_section)
+                        Text(if (connectionExpanded) stringResource(R.string.action_collapse_named, label) else label)
                     }
                 }
                 if (connectionExpanded) {
@@ -246,7 +248,7 @@ internal fun TranslationSettingsSheet(
                             modifier = Modifier.fillMaxWidth(),
                             label = {
                                 Text(
-                                    if (isDirectApi) "API Base URL" else "翻譯伺服器 URL",
+                                    if (isDirectApi) "API Base URL" else stringResource(R.string.translation_settings_server_url),
                                 )
                             },
                             placeholder = {
@@ -256,15 +258,15 @@ internal fun TranslationSettingsSheet(
                                 Text(
                                     when {
                                         needsConnectionSetup && !isDirectApi ->
-                                            "尚未設定翻譯伺服器：請先依 README 架設伺服器，再輸入它的 Tailscale Serve HTTPS 位址。"
+                                            stringResource(R.string.translation_settings_server_url_missing)
                                         isDirectApi ->
-                                            "手機直接呼叫 OpenAI 相容 API，例如 https://example.com/v1（可省略 /v1）。"
+                                            stringResource(R.string.translation_settings_direct_url_hint)
                                         state.translationProvider == TranslationProvider.CHATGPT_WEB ->
-                                            "ChatGPT Web 會由翻譯伺服器連到同機的本機 Browser Bridge。"
+                                            stringResource(R.string.translation_settings_chatgpt_web_note)
                                         state.translationProvider.usesCloudProvider ->
-                                            "雲端 API 會由這台伺服器代理；連線經 Tailscale Serve HTTPS。"
+                                            stringResource(R.string.translation_settings_cloud_note)
                                         else ->
-                                            "手機與翻譯主機需加入同一個 tailnet，並使用 MagicDNS HTTPS 位址。"
+                                            stringResource(R.string.translation_settings_tailnet_note)
                                     },
                                 )
                             },
@@ -277,12 +279,12 @@ internal fun TranslationSettingsSheet(
                             value = state.requestApiToken,
                             onValueChange = onTokenChanged,
                             modifier = Modifier.fillMaxWidth(),
-                            label = { Text(if (isDirectApi) "API 金鑰" else "翻譯伺服器 Token") },
+                            label = { Text(if (isDirectApi) stringResource(R.string.translation_settings_api_key) else stringResource(R.string.translation_settings_server_token)) },
                             supportingText = {
                                 if (isDirectApi) {
-                                    Text("以 Authorization: Bearer 直接傳給上方 API；只存在手機（未加密），不會傳給翻譯伺服器。")
+                                    Text(stringResource(R.string.translation_settings_direct_key_note))
                                 } else if (state.translationProvider.usesGatewayProvider) {
-                                    Text("遠端 Provider 必填；此 Token 與 Provider 登入或 API 金鑰分開。")
+                                    Text(stringResource(R.string.translation_settings_server_token_note))
                                 }
                             },
                             singleLine = true,
@@ -296,7 +298,7 @@ internal fun TranslationSettingsSheet(
                             enabled = !state.isClearingCache,
                             modifier = Modifier.fillMaxWidth(),
                         ) {
-                            Text(if (state.isClearingCache) "正在清除快取…" else "清除翻譯快取")
+                            Text(if (state.isClearingCache) stringResource(R.string.translation_settings_clearing_cache) else stringResource(R.string.translation_settings_clear_cache))
                         }
                     }
                 }
@@ -315,9 +317,9 @@ internal fun TranslationSettingsSheet(
                             strokeWidth = 2.dp,
                         )
                         Spacer(Modifier.width(8.dp))
-                        Text("儲存中…")
+                        Text(stringResource(R.string.translation_settings_saving))
                     } else {
-                        Text("儲存設定")
+                        Text(stringResource(R.string.translation_settings_save))
                     }
                 }
             }
@@ -327,15 +329,16 @@ internal fun TranslationSettingsSheet(
     }
 }
 
+@Composable
 private fun providerLabel(provider: TranslationProvider): String = when (provider) {
-    TranslationProvider.ON_DEVICE -> "手機本地模型"
-    TranslationProvider.LOCAL_SERVER -> "本機翻譯伺服器"
+    TranslationProvider.ON_DEVICE -> stringResource(R.string.provider_on_device)
+    TranslationProvider.LOCAL_SERVER -> stringResource(R.string.provider_local_server)
     TranslationProvider.GEMINI -> "Gemini API"
     TranslationProvider.OPENAI -> "OpenAI GPT API"
     TranslationProvider.GROK -> "xAI Grok API"
     TranslationProvider.OPENROUTER -> "OpenRouter API"
     TranslationProvider.CHATGPT_WEB -> "ChatGPT Web"
-    TranslationProvider.OPENAI_COMPATIBLE -> "OpenAI 相容 API（直連）"
+    TranslationProvider.OPENAI_COMPATIBLE -> stringResource(R.string.provider_openai_compatible)
 }
 
 @Composable
@@ -351,7 +354,7 @@ private fun TranslationModelSetting(
 ) {
     if (!provider.usesCloudProvider) {
         SettingPicker(
-            label = "翻譯模型",
+            label = stringResource(R.string.translation_settings_model),
             value = value,
             options = availableModels.ifEmpty { listOf(value) },
             loading = loading,
@@ -363,7 +366,7 @@ private fun TranslationModelSetting(
     var catalogExpanded by remember(provider) { mutableStateOf(false) }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(
-            text = "翻譯模型",
+            text = stringResource(R.string.translation_settings_model),
             modifier = Modifier.padding(start = 2.dp),
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             style = MaterialTheme.typography.labelMedium,
@@ -372,11 +375,11 @@ private fun TranslationModelSetting(
             value = value,
             onValueChange = onManualModelChanged,
             modifier = Modifier.fillMaxWidth(),
-            label = { Text("模型名稱") },
+            label = { Text(stringResource(R.string.translation_settings_model_name)) },
             placeholder = {
                 Text(
                     if (provider == TranslationProvider.OPENROUTER) {
-                        "例如 anthropic/claude-sonnet-4.6"
+                        stringResource(R.string.translation_settings_model_name_example)
                     } else {
                         provider.defaultModel
                     },
@@ -385,9 +388,9 @@ private fun TranslationModelSetting(
             supportingText = {
                 Text(
                     if (provider == TranslationProvider.OPENROUTER) {
-                        "OpenRouter 模型過多，請手動輸入模型 ID；儲存後會加入下方清單。"
+                        stringResource(R.string.translation_settings_openrouter_model_hint)
                     } else {
-                        "可直接輸入模型名稱；儲存後會加入下方清單。"
+                        stringResource(R.string.translation_settings_model_name_hint)
                     },
                 )
             },
@@ -400,7 +403,7 @@ private fun TranslationModelSetting(
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Text(
-                        text = if (loading) "正在取得可用模型…" else "從可用模型選擇",
+                        text = if (loading) stringResource(R.string.translation_settings_models_loading) else stringResource(R.string.translation_settings_pick_model),
                         modifier = Modifier.weight(1f),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -432,7 +435,7 @@ private fun TranslationModelSetting(
         }
         if (savedModelNames.isNotEmpty()) {
             Text(
-                text = "已儲存模型",
+                text = stringResource(R.string.translation_settings_saved_models),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 style = MaterialTheme.typography.labelMedium,
             )
@@ -458,7 +461,7 @@ private fun TranslationModelSetting(
                     ) {
                         Icon(
                             painter = painterResource(R.drawable.ic_delete_24),
-                            contentDescription = "刪除已儲存模型 $model",
+                            contentDescription = stringResource(R.string.translation_settings_delete_saved_model, model),
                         )
                     }
                 }
@@ -473,7 +476,7 @@ private fun SettingPicker(
     value: String,
     options: List<String>,
     loading: Boolean = false,
-    optionLabel: (String) -> String = { it },
+    optionLabel: @Composable (String) -> String = { it },
     onSelected: (String) -> Unit,
 ) {
     var expanded by remember { mutableStateOf(false) }
@@ -495,7 +498,7 @@ private fun SettingPicker(
                 ),
             ) {
                 Text(
-                    text = if (loading) "正在取得模型…" else optionLabel(value),
+                    text = if (loading) stringResource(R.string.translation_settings_models_loading_short) else optionLabel(value),
                     modifier = Modifier.weight(1f),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -527,24 +530,25 @@ private fun SettingPicker(
     }
 }
 
-private data class LanguageOption(val code: String, val label: String)
+private data class LanguageOption(val code: String, @StringRes val label: Int)
 
 private val SOURCE_LANGUAGES = listOf(
-    LanguageOption("auto", "自動偵測"),
-    LanguageOption("ja", "日文"),
-    LanguageOption("en", "英文"),
-    LanguageOption("ko", "韓文"),
-    LanguageOption("zh-Hans", "簡體中文"),
+    LanguageOption("auto", R.string.language_auto),
+    LanguageOption("ja", R.string.language_japanese),
+    LanguageOption("en", R.string.language_english),
+    LanguageOption("ko", R.string.language_korean),
+    LanguageOption("zh-Hans", R.string.language_simplified_chinese),
 )
 
 private val TARGET_LANGUAGES = listOf(
-    LanguageOption("zh-Hant-TW", "繁體中文（台灣）"),
-    LanguageOption("zh-Hant-HK", "繁體中文（香港）"),
-    LanguageOption("zh-CN", "簡體中文"),
-    LanguageOption("en", "英文"),
-    LanguageOption("ja", "日文"),
-    LanguageOption("ko", "韓文"),
+    LanguageOption("zh-Hant-TW", R.string.language_traditional_chinese_taiwan),
+    LanguageOption("zh-Hant-HK", R.string.language_traditional_chinese_hong_kong),
+    LanguageOption("zh-CN", R.string.language_simplified_chinese),
+    LanguageOption("en", R.string.language_english),
+    LanguageOption("ja", R.string.language_japanese),
+    LanguageOption("ko", R.string.language_korean),
 )
 
+@Composable
 private fun languageLabel(code: String, options: List<LanguageOption>): String =
-    options.firstOrNull { it.code == code }?.label ?: code
+    options.firstOrNull { it.code == code }?.label?.let { stringResource(it) } ?: code

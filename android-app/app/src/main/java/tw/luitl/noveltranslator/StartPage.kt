@@ -1,6 +1,7 @@
 package tw.luitl.noveltranslator
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.ui.res.stringResource
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -73,7 +74,7 @@ internal fun StartPage(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = if (isPrivateBrowsing) "隱密瀏覽" else "喜好項目",
+                        text = if (isPrivateBrowsing) stringResource(R.string.browsing_private) else stringResource(R.string.favorites),
                         modifier = Modifier.weight(1f),
                         color = Color.White,
                         style = MaterialTheme.typography.titleLarge.copy(fontSize = 26.sp),
@@ -84,7 +85,7 @@ internal fun StartPage(
                             if (isPrivateBrowsing) R.drawable.ic_lock_24
                             else R.drawable.ic_person_24,
                         ),
-                        contentDescription = if (isPrivateBrowsing) "隱密瀏覽已開啟" else "個人喜好項目",
+                        contentDescription = if (isPrivateBrowsing) stringResource(R.string.start_private_title) else stringResource(R.string.start_favorites_title),
                         modifier = Modifier.size(24.dp),
                         tint = Color.White.copy(alpha = 0.92f),
                     )
@@ -101,19 +102,19 @@ internal fun StartPage(
                     ) {
                         Column(modifier = Modifier.padding(18.dp)) {
                             Text(
-                                text = "獨立的瀏覽資料",
+                                text = stringResource(R.string.start_private_heading),
                                 color = Color.White,
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.SemiBold,
                             )
                             Text(
-                                text = "隱密分頁僅保留在記憶體，Cookie 與網站儲存空間和開放瀏覽分離；關閉最後一個隱密分頁後會清除。",
+                                text = stringResource(R.string.start_private_body),
                                 modifier = Modifier.padding(top = 5.dp),
                                 color = Color.White.copy(alpha = 0.76f),
                                 style = MaterialTheme.typography.bodySmall,
                             )
                             Text(
-                                text = "網站、網路服務商或管理此裝置的人仍可能看到你的活動。",
+                                text = stringResource(R.string.start_private_visibility_note),
                                 modifier = Modifier.padding(top = 9.dp),
                                 color = Color.White.copy(alpha = 0.58f),
                                 style = MaterialTheme.typography.bodySmall,
@@ -132,13 +133,13 @@ internal fun StartPage(
                     ) {
                         Column(modifier = Modifier.padding(18.dp)) {
                             Text(
-                                text = "加入第一個喜好項目",
+                                text = stringResource(R.string.start_favorites_empty_title),
                                 color = Color.White,
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.SemiBold,
                             )
                             Text(
-                                text = "開啟網站後，點按下方書籤按鈕即可加入。",
+                                text = stringResource(R.string.start_favorites_empty_body),
                                 modifier = Modifier.padding(top = 4.dp),
                                 color = Color.White.copy(alpha = 0.74f),
                                 style = MaterialTheme.typography.bodySmall,
@@ -188,7 +189,7 @@ internal fun StartPage(
                             shadowElevation = 3.dp,
                         ) {
                             Text(
-                                text = "編輯",
+                                text = stringResource(R.string.action_edit),
                                 modifier = Modifier.padding(horizontal = 24.dp, vertical = 10.dp),
                                 color = Color.White,
                                 style = MaterialTheme.typography.labelLarge,
@@ -201,9 +202,9 @@ internal fun StartPage(
             item {
                 Text(
                     text = if (isPrivateBrowsing) {
-                        "在下方搜尋；向上滑動工具列可切回開放瀏覽。"
+                        stringResource(R.string.start_private_search_hint)
                     } else {
-                        "在下方搜尋，或向上滑動工具列查看所有分頁。"
+                        stringResource(R.string.start_open_search_hint)
                     },
                     modifier = Modifier.fillMaxWidth(),
                     color = Color.White.copy(alpha = 0.68f),
@@ -297,7 +298,7 @@ private fun SafariFavorite(
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Text(
-                        text = title.trim().firstOrNull()?.uppercase() ?: "宇",
+                        text = title.trim().firstOrNull()?.uppercase() ?: stringResource(R.string.favicon_placeholder),
                         color = MaterialTheme.colorScheme.primary,
                         fontWeight = FontWeight.Bold,
                         style = MaterialTheme.typography.titleLarge,

@@ -1,6 +1,7 @@
 package tw.luitl.noveltranslator
 
 import androidx.annotation.DrawableRes
+import androidx.compose.ui.res.stringResource
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.BorderStroke
@@ -122,9 +123,9 @@ internal fun SafariTabsOverview(
                             R.drawable.ic_more_24
                         },
                         description = if (browsingMode == BrowsingMode.PRIVATE) {
-                            "隱密瀏覽不顯示書籤"
+                            stringResource(R.string.tabs_private_no_bookmarks)
                         } else {
-                            "更多與書籤"
+                            stringResource(R.string.tabs_more_and_bookmarks)
                         },
                         containerColor = chromeColor,
                         enabled = browsingMode == BrowsingMode.OPEN,
@@ -132,9 +133,9 @@ internal fun SafariTabsOverview(
                     )
                     Text(
                         text = if (browsingMode == BrowsingMode.PRIVATE) {
-                            "${tabs.size} 個隱密分頁"
+                            stringResource(R.string.tabs_private_count, tabs.size)
                         } else {
-                            "${tabs.size} 個分頁"
+                            stringResource(R.string.tabs_count, tabs.size)
                         },
                         color = Color.White.copy(alpha = 0.82f),
                         style = MaterialTheme.typography.labelLarge,
@@ -142,7 +143,7 @@ internal fun SafariTabsOverview(
                     )
                     SafariOverviewCircleButton(
                         icon = if (searchVisible) R.drawable.ic_close_24 else R.drawable.ic_search_24,
-                        description = if (searchVisible) "關閉分頁搜尋" else "搜尋分頁",
+                        description = if (searchVisible) stringResource(R.string.tabs_search_close) else stringResource(R.string.tabs_search),
                         containerColor = chromeColor,
                         onClick = {
                             searchVisible = !searchVisible
@@ -189,7 +190,7 @@ internal fun SafariTabsOverview(
                                         innerTextField()
                                         if (query.isBlank()) {
                                             Text(
-                                                text = "搜尋分頁",
+                                                text = stringResource(R.string.tabs_search),
                                                 color = Color.White.copy(alpha = 0.5f),
                                                 style = MaterialTheme.typography.bodyMedium,
                                             )
@@ -238,7 +239,7 @@ internal fun SafariTabsOverview(
             ) {
                 SafariOverviewCircleButton(
                     icon = R.drawable.ic_add_24,
-                    description = "新增分頁",
+                    description = stringResource(R.string.tabs_new),
                     containerColor = chromeColor,
                     onClick = onNewTab,
                 )
@@ -250,13 +251,13 @@ internal fun SafariTabsOverview(
                 ) {
                     Row(modifier = Modifier.padding(3.dp)) {
                         SafariBrowsingModeSegment(
-                            label = "隱密瀏覽",
+                            label = stringResource(R.string.browsing_private),
                             selected = browsingMode == BrowsingMode.PRIVATE,
                             enabled = privateBrowsingSupported,
                             onClick = { onBrowsingModeSelected(BrowsingMode.PRIVATE) },
                         )
                         SafariBrowsingModeSegment(
-                            label = "開放瀏覽",
+                            label = stringResource(R.string.browsing_open),
                             selected = browsingMode == BrowsingMode.OPEN,
                             enabled = true,
                             onClick = { onBrowsingModeSelected(BrowsingMode.OPEN) },
@@ -266,7 +267,7 @@ internal fun SafariTabsOverview(
                 Spacer(Modifier.weight(1f))
                 SafariOverviewCircleButton(
                     icon = R.drawable.ic_done_24,
-                    description = "完成",
+                    description = stringResource(R.string.action_done),
                     containerColor = accentColor,
                     onClick = onDismiss,
                 )
@@ -345,7 +346,7 @@ private fun SafariTabCard(
     onClose: () -> Unit,
 ) {
     val shape = RoundedCornerShape(16.dp)
-    val displayTitle = tab.title.ifBlank { "新分頁" }
+    val displayTitle = tab.title.ifBlank { stringResource(R.string.tab_untitled) }
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
     val pressScale by animateFloatAsState(
@@ -389,7 +390,7 @@ private fun SafariTabCard(
                 if (tab.url.isBlank()) {
                     SafariWallpaper(modifier = Modifier.fillMaxSize())
                     Text(
-                        text = if (privateBrowsing) "隱密瀏覽" else "喜好項目",
+                        text = if (privateBrowsing) stringResource(R.string.browsing_private) else stringResource(R.string.favorites),
                         modifier = Modifier.padding(start = 12.dp, top = 14.dp),
                         color = Color.White,
                         style = MaterialTheme.typography.labelMedium,
@@ -426,7 +427,7 @@ private fun SafariTabCard(
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
                                     Text(
-                                        text = displayTitle.trim().firstOrNull()?.uppercase() ?: "宇",
+                                        text = displayTitle.trim().firstOrNull()?.uppercase() ?: stringResource(R.string.favicon_placeholder),
                                         color = Color.White,
                                         fontWeight = FontWeight.Bold,
                                     )
@@ -460,7 +461,7 @@ private fun SafariTabCard(
                     ) {
                         Icon(
                             painter = painterResource(R.drawable.ic_close_24),
-                            contentDescription = "關閉 $displayTitle",
+                            contentDescription = stringResource(R.string.tab_close_named, displayTitle),
                             modifier = Modifier.size(15.dp),
                             tint = Color.White,
                         )
