@@ -5,6 +5,9 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import tw.luitl.noveltranslator.settings.AppSettings
+import tw.luitl.noveltranslator.translation.FailureAction
+import tw.luitl.noveltranslator.translation.FailureKind
+import tw.luitl.noveltranslator.translation.TranslationFailure
 import tw.luitl.noveltranslator.translation.TranslationProvider
 
 class TranslationSettingsDraftTest {
@@ -64,6 +67,7 @@ class TranslationSettingsDraftTest {
             isModelNameManuallyEntered = true,
             isModelListLoading = true,
             translationSettingsError = "error",
+            failure = TranslationFailure(FailureKind.UNREACHABLE, "t", "h", "d", FailureAction.RETRY),
             savedModelNames = mapOf(gemini to listOf("custom-a")),
         ).withProviderSelected(gemini)
 
@@ -74,6 +78,7 @@ class TranslationSettingsDraftTest {
         assertFalse(state.isModelNameManuallyEntered)
         assertFalse(state.isModelListLoading)
         assertEquals(null, state.translationSettingsError)
+        assertEquals(null, state.failure)
     }
 
     @Test
@@ -97,6 +102,18 @@ class TranslationSettingsDraftTest {
     }
 
     @Test
+    fun `removing one of several saved models keeps the rest in order`() {
+        val state = NovelUiState(
+            translationProvider = gemini,
+            modelName = "custom-c",
+            savedModelNames = mapOf(gemini to listOf("custom-a", "custom-b", "custom-c")),
+        ).withSavedModelRemoved("custom-b")
+
+        assertEquals(mapOf(gemini to listOf("custom-a", "custom-c")), state.savedModelNames)
+        assertEquals(gemini.builtInModels + listOf("custom-a", "custom-c"), state.availableModels)
+    }
+
+    @Test
     fun `removing a blank model name changes nothing`() {
         val before = NovelUiState(savedModelNames = mapOf(gemini to listOf("a")))
 
@@ -117,5 +134,9 @@ class TranslationSettingsDraftTest {
             base.copy(targetLanguage = "en"),
             base.copy(novelTerminologyMemoryEnabled = !base.novelTerminologyMemoryEnabled),
         ).forEach { saved -> assertTrue(saved.toString(), translationIdentityChanged(base, saved)) }
+
+        val direct = AppSettings(translationProvider = TranslationProvider.OPENAI_COMPATIBLE, translationModel = "m")
+        assertTrue(translationIdentityChanged(direct, direct.copy(directApiBaseUrl = "https://other.example/v1")))
+        assertFalse(translationIdentityChanged(direct, direct.copy(serverBaseUrl = "https://elsewhere.example/")))
     }
 }
