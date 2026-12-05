@@ -1,0 +1,68 @@
+{
+  "_comment": "Shared test vectors for the link-marker rules. Both server/app/link_boundaries.py and android-app LocalTranslator.kt implement these rules; both test suites load this file so the two implementations cannot drift. Add a vector here, not in one suite only.",
+  "boundaries_preserved": [
+    {"name": "no markers", "source": "plain", "translated": "plain", "expected": true},
+    {"name": "source without markers ignores output markers", "source": "plain", "translated": "[[NT_LINK_0_START]]x[[NT_LINK_0_END]]", "expected": true},
+    {"name": "two pairs kept in order", "source": "Before [[NT_LINK_0_START]]first link[[NT_LINK_0_END]] and [[NT_LINK_1_START]]second link[[NT_LINK_1_END]].", "translated": "前方 [[NT_LINK_0_START]]第一個連結[[NT_LINK_0_END]]以及 [[NT_LINK_1_START]]第二個連結[[NT_LINK_1_END]]。", "expected": true},
+    {"name": "markers dropped", "source": "Before [[NT_LINK_0_START]]first link[[NT_LINK_0_END]] and [[NT_LINK_1_START]]second link[[NT_LINK_1_END]].", "translated": "前方第一個連結以及第二個連結。", "expected": false},
+    {"name": "pairs reordered", "source": "Before [[NT_LINK_0_START]]first link[[NT_LINK_0_END]] and [[NT_LINK_1_START]]second link[[NT_LINK_1_END]].", "translated": "前方 [[NT_LINK_1_START]]第二個連結[[NT_LINK_1_END]]以及 [[NT_LINK_0_START]]第一個連結[[NT_LINK_0_END]]。", "expected": false},
+    {"name": "END before START", "source": "[[NT_LINK_1_START]]link[[NT_LINK_1_END]]", "translated": "[[NT_LINK_1_END]]text[[NT_LINK_1_START]]", "expected": false},
+    {"name": "pair duplicated", "source": "[[NT_LINK_1_START]]link[[NT_LINK_1_END]]", "translated": "[[NT_LINK_1_START]]link[[NT_LINK_1_END]][[NT_LINK_1_START]]link[[NT_LINK_1_END]]", "expected": false},
+    {"name": "unpaired source marker", "source": "[[NT_LINK_1_START]]broken", "translated": "[[NT_LINK_1_START]]link[[NT_LINK_1_END]]", "expected": false},
+    {"name": "empty source link may stay empty", "source": "[[NT_LINK_1_START]][[NT_LINK_1_END]]", "translated": "[[NT_LINK_1_START]]link[[NT_LINK_1_END]]", "expected": true},
+    {"name": "multiline link text", "source": "[[NT_LINK_0_START]]line one\nline two[[NT_LINK_0_END]]", "translated": "[[NT_LINK_0_START]]第一行\n第二行[[NT_LINK_0_END]]", "expected": true},
+    {"name": "link emptied to ASCII whitespace", "source": "[[NT_LINK_1_START]]link[[NT_LINK_1_END]]", "translated": "[[NT_LINK_1_START]] \n[[NT_LINK_1_END]]", "expected": false},
+    {"name": "link emptied to ideographic space", "source": "[[NT_LINK_1_START]]link[[NT_LINK_1_END]]", "translated": "[[NT_LINK_1_START]]\u3000[[NT_LINK_1_END]]", "expected": false},
+    {"name": "link emptied to no-break space", "source": "[[NT_LINK_1_START]]link[[NT_LINK_1_END]]", "translated": "[[NT_LINK_1_START]]\u00a0[[NT_LINK_1_END]]", "expected": false},
+    {"name": "link emptied to next-line control", "source": "[[NT_LINK_1_START]]link[[NT_LINK_1_END]]", "translated": "[[NT_LINK_1_START]]\u0085[[NT_LINK_1_END]]", "expected": false}
+  ],
+  "repair_plans": [
+    {"name": "no links", "segment_id": "s", "source": "plain text", "expected": null},
+    {"name": "unpaired marker", "segment_id": "s", "source": "a [[NT_LINK_0_START]]b", "expected": null},
+    {
+      "name": "text around one link",
+      "segment_id": "segment-3",
+      "source": "Before [[NT_LINK_0_START]]linked phrase[[NT_LINK_0_END]] after.",
+      "expected": {
+        "parts": [
+          {"segment_id": "segment-3#link-repair-0"}, {"literal": " "},
+          {"literal": "[[NT_LINK_0_START]]"}, {"segment_id": "segment-3#link-repair-1"}, {"literal": "[[NT_LINK_0_END]]"},
+          {"literal": " "}, {"segment_id": "segment-3#link-repair-2"}
+        ],
+        "segments": [
+          {"id": "segment-3#link-repair-0", "text": "Before"},
+          {"id": "segment-3#link-repair-1", "text": "linked phrase"},
+          {"id": "segment-3#link-repair-2", "text": "after."}
+        ]
+      }
+    },
+    {
+      "name": "whitespace-only link keeps its whitespace as a literal",
+      "segment_id": "s",
+      "source": "[[NT_LINK_0_START]] [[NT_LINK_0_END]][[NT_LINK_1_START]]x[[NT_LINK_1_END]]",
+      "expected": {
+        "parts": [
+          {"literal": "[[NT_LINK_0_START]]"}, {"literal": " "}, {"literal": "[[NT_LINK_0_END]]"},
+          {"literal": "[[NT_LINK_1_START]]"}, {"segment_id": "s#link-repair-0"}, {"literal": "[[NT_LINK_1_END]]"}
+        ],
+        "segments": [{"id": "s#link-repair-0", "text": "x"}]
+      }
+    },
+    {
+      "name": "ideographic-space indentation stays a literal",
+      "segment_id": "p",
+      "source": "\u3000\u3000前文\u0085[[NT_LINK_0_START]]連結\u00a0[[NT_LINK_0_END]]\n",
+      "expected": {
+        "parts": [
+          {"literal": "\u3000\u3000"}, {"segment_id": "p#link-repair-0"}, {"literal": "\u0085"},
+          {"literal": "[[NT_LINK_0_START]]"}, {"segment_id": "p#link-repair-1"}, {"literal": "\u00a0"}, {"literal": "[[NT_LINK_0_END]]"},
+          {"literal": "\n"}
+        ],
+        "segments": [
+          {"id": "p#link-repair-0", "text": "前文"},
+          {"id": "p#link-repair-1", "text": "連結"}
+        ]
+      }
+    }
+  ]
+}

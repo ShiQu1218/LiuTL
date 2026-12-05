@@ -1,5 +1,6 @@
 package tw.luitl.noveltranslator.web
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -163,10 +164,51 @@ class WebScriptsTest {
 
     @Test
     fun `only a user tap on the retry url requests a retry`() {
-        assertTrue(isFailedSegmentRetryRequest(FAILED_SEGMENT_RETRY_URL, hasGesture = true))
-        assertFalse(isFailedSegmentRetryRequest(FAILED_SEGMENT_RETRY_URL, hasGesture = false))
-        assertFalse(isFailedSegmentRetryRequest("https://novel.example/", hasGesture = true))
-        assertFalse(isFailedSegmentRetryRequest(null, hasGesture = true))
+        assertEquals(
+            MainFrameNavigation.RETRY_FAILED_SEGMENTS,
+            mainFrameNavigation(FAILED_SEGMENT_RETRY_URL, "noveltranslator-retry", isForMainFrame = true, hasGesture = true),
+        )
+        // A page script can navigate to the retry URL without a tap; it is swallowed, not blocked.
+        assertEquals(
+            MainFrameNavigation.IGNORE,
+            mainFrameNavigation(FAILED_SEGMENT_RETRY_URL, "noveltranslator-retry", isForMainFrame = true, hasGesture = false),
+        )
+    }
+
+    @Test
+    fun `main frame navigation loads only http and https`() {
+        assertEquals(
+            MainFrameNavigation.LOAD,
+            mainFrameNavigation("https://novel.example/", "https", isForMainFrame = true, hasGesture = true),
+        )
+        assertEquals(
+            MainFrameNavigation.LOAD,
+            mainFrameNavigation("HTTP://novel.example/", "HTTP", isForMainFrame = true, hasGesture = false),
+        )
+        assertEquals(
+            MainFrameNavigation.BLOCK,
+            mainFrameNavigation("intent://scan#Intent;end", "intent", isForMainFrame = true, hasGesture = true),
+        )
+        assertEquals(
+            MainFrameNavigation.BLOCK,
+            mainFrameNavigation("noveltranslator-retry:other", "noveltranslator-retry", isForMainFrame = true, hasGesture = true),
+        )
+        assertEquals(
+            MainFrameNavigation.BLOCK,
+            mainFrameNavigation("relative", null, isForMainFrame = true, hasGesture = true),
+        )
+    }
+
+    @Test
+    fun `subframe navigation is left to the WebView`() {
+        assertEquals(
+            MainFrameNavigation.LOAD,
+            mainFrameNavigation(FAILED_SEGMENT_RETRY_URL, "noveltranslator-retry", isForMainFrame = false, hasGesture = true),
+        )
+        assertEquals(
+            MainFrameNavigation.LOAD,
+            mainFrameNavigation("intent://x", "intent", isForMainFrame = false, hasGesture = true),
+        )
     }
 
     @Test

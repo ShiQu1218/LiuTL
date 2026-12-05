@@ -1,4 +1,40 @@
+import json
+from pathlib import Path
+
+import pytest
+
 from app.link_boundaries import build_link_repair_plan, link_boundaries_preserved
+
+# The Android app implements the same rules (LocalTranslator.kt) and its tests read this file too.
+_VECTORS = json.loads(
+    (Path(__file__).resolve().parents[2] / "docs" / "fixtures" / "link-boundaries.json").read_text(
+        encoding="utf-8"
+    )
+)
+
+
+@pytest.mark.parametrize(
+    "vector", _VECTORS["boundaries_preserved"], ids=lambda vector: vector["name"]
+)
+def test_shared_vectors_link_boundaries_preserved(vector: dict) -> None:
+    assert link_boundaries_preserved(vector["source"], vector["translated"]) is vector["expected"]
+
+
+@pytest.mark.parametrize("vector", _VECTORS["repair_plans"], ids=lambda vector: vector["name"])
+def test_shared_vectors_link_repair_plan(vector: dict) -> None:
+    plan = build_link_repair_plan(vector["segment_id"], vector["source"])
+
+    if vector["expected"] is None:
+        assert plan is None
+        return
+    assert plan is not None
+    assert [
+        {"segment_id": part.segment_id} if part.segment_id is not None else {"literal": part.literal}
+        for part in plan.parts
+    ] == vector["expected"]["parts"]
+    assert [{"id": segment.id, "text": segment.text} for segment in plan.segments] == vector[
+        "expected"
+    ]["segments"]
 
 
 def test_link_boundaries_require_exact_complete_pairs() -> None:

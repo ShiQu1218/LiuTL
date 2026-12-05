@@ -1,8 +1,11 @@
 package tw.luitl.noveltranslator.web
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
+import tw.luitl.noveltranslator.translation.PageSnapshot
 
 class WebPageGatewayTest {
     @Test
@@ -35,5 +38,25 @@ class WebPageGatewayTest {
         gateway.markNavigation("https://novel.example/chapter/2")
 
         assertEquals(startedGeneration, gateway.generationForTesting)
+    }
+
+    @Test
+    fun `failed marks and translations apply only to the page the snapshot was taken from`() {
+        val gateway = WebPageGateway()
+        gateway.beginMainFrameNavigation("https://novel.example/chapter/3")
+        val snapshot = PageSnapshot(
+            generation = gateway.generationForTesting,
+            pageUrl = "https://novel.example/chapter/3",
+            title = "",
+            paragraphs = emptyList(),
+        )
+
+        assertTrue(gateway.isSnapshotCurrent(snapshot, "https://novel.example/chapter/3#top"))
+        assertFalse(gateway.isSnapshotCurrent(snapshot, "https://novel.example/chapter/4"))
+        assertFalse(gateway.isSnapshotCurrent(snapshot, null))
+        assertFalse(gateway.isSnapshotCurrent(snapshot, "about:blank"))
+
+        gateway.beginMainFrameNavigation("https://novel.example/chapter/3")
+        assertFalse(gateway.isSnapshotCurrent(snapshot, "https://novel.example/chapter/3"))
     }
 }

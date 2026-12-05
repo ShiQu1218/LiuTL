@@ -236,19 +236,24 @@ class SecureNovelWebView(
             override fun shouldOverrideUrlLoading(
                 view: WebView,
                 request: WebResourceRequest,
-            ): Boolean {
-                if (!request.isForMainFrame) return false
-                val url = request.url.toString()
-                if (url == FAILED_SEGMENT_RETRY_URL) {
-                    if (isFailedSegmentRetryRequest(url, request.hasGesture())) {
-                        callbacks.onFailedSegmentRetryRequested()
-                    }
-                    return true
+            ): Boolean = when (
+                mainFrameNavigation(
+                    url = request.url.toString(),
+                    scheme = request.url.scheme,
+                    isForMainFrame = request.isForMainFrame,
+                    hasGesture = request.hasGesture(),
+                )
+            ) {
+                MainFrameNavigation.LOAD -> false
+                MainFrameNavigation.RETRY_FAILED_SEGMENTS -> {
+                    callbacks.onFailedSegmentRetryRequested()
+                    true
                 }
-                val scheme = request.url.scheme?.lowercase()
-                if (scheme == "http" || scheme == "https") return false
-                callbacks.onError("已阻擋非 HTTP(S) 連結：${request.url}")
-                return true
+                MainFrameNavigation.IGNORE -> true
+                MainFrameNavigation.BLOCK -> {
+                    callbacks.onError("已阻擋非 HTTP(S) 連結：${request.url}")
+                    true
+                }
             }
 
             @Deprecated("Compatibility callback for API 26+")

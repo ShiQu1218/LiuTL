@@ -5,9 +5,25 @@ import tw.luitl.noveltranslator.translation.TranslationDisplayMode
 /** Link target of the in-page failed-paragraph mark; [SecureNovelWebView] intercepts it. */
 internal const val FAILED_SEGMENT_RETRY_URL = "noveltranslator-retry:failed"
 
-/** Blocks script-only navigation; the ViewModel also requires failed segments on the page. */
-internal fun isFailedSegmentRetryRequest(url: String?, hasGesture: Boolean): Boolean =
-    hasGesture && url == FAILED_SEGMENT_RETRY_URL
+internal enum class MainFrameNavigation { LOAD, RETRY_FAILED_SEGMENTS, IGNORE, BLOCK }
+
+/**
+ * What the browser does with a navigation request. Page script can also open the retry URL, so
+ * only a user gesture retries; a scripted one is swallowed.
+ */
+internal fun mainFrameNavigation(
+    url: String,
+    scheme: String?,
+    isForMainFrame: Boolean,
+    hasGesture: Boolean,
+): MainFrameNavigation = when {
+    !isForMainFrame -> MainFrameNavigation.LOAD
+    url == FAILED_SEGMENT_RETRY_URL ->
+        if (hasGesture) MainFrameNavigation.RETRY_FAILED_SEGMENTS else MainFrameNavigation.IGNORE
+    scheme.equals("http", ignoreCase = true) || scheme.equals("https", ignoreCase = true) ->
+        MainFrameNavigation.LOAD
+    else -> MainFrameNavigation.BLOCK
+}
 
 internal object WebScripts {
     /**
