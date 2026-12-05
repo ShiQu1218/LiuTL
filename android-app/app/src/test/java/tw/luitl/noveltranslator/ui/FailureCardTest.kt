@@ -2,18 +2,19 @@ package tw.luitl.noveltranslator.ui
 
 import org.junit.Assert.assertEquals
 import org.junit.Test
+import tw.luitl.noveltranslator.R
 import tw.luitl.noveltranslator.translation.FailureAction
 
 class FailureCardTest {
     @Test
     fun `action labels`() {
-        assertEquals("重試", failureActionLabel(FailureAction.RETRY))
-        assertEquals("開啟翻譯設定", failureActionLabel(FailureAction.OPEN_SETTINGS))
+        assertEquals(R.string.failure_retry, failureActionLabel(FailureAction.RETRY))
+        assertEquals(R.string.failure_open_settings, failureActionLabel(FailureAction.OPEN_SETTINGS))
     }
 
     @Test
     fun `retry notice label shows delay and attempt`() {
-        assertEquals("5 秒後重試（第 2 次）", retryNoticeLabel(RetryNotice("x", 5, 2)))
+        assertEquals(UiText(R.string.failure_retry_countdown, 5, 2), retryNoticeLabel(RetryNotice("x", 5, 2)))
     }
 
     @Test

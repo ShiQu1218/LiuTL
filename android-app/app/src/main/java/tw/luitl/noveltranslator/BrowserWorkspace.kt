@@ -1,6 +1,7 @@
 package tw.luitl.noveltranslator
 
 import android.os.Bundle
+import androidx.compose.ui.res.stringResource
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -59,6 +60,8 @@ import tw.luitl.noveltranslator.ui.NovelViewModel
 import tw.luitl.noveltranslator.ui.PageNotice
 import tw.luitl.noveltranslator.ui.PageNoticePill
 import tw.luitl.noveltranslator.ui.retryNoticeLabel
+import tw.luitl.noveltranslator.ui.UiText
+import tw.luitl.noveltranslator.ui.resolve
 import tw.luitl.noveltranslator.translation.FailureAction
 import tw.luitl.noveltranslator.translation.TranslationFailure
 import tw.luitl.noveltranslator.local.LlamaStats
@@ -107,7 +110,7 @@ internal fun BrowserWorkspace(
                         var restoredRequestId: Long? = null
                         if (originatingProfileName != null) {
                             check(PrivateBrowsingProfile.prepare(originatingProfileName)) {
-                                "隱密瀏覽資料設定檔建立失敗"
+                                context.getString(R.string.private_profile_create_failed)
                             }
                         }
                         SecureNovelWebView(
@@ -334,7 +337,7 @@ internal fun TranslationProgressIsland(
     onCancel: () -> Unit,
 ) {
     val hasProgress = state.isTranslating && state.totalInRun > 0
-    val speedSuffix = localSpeedLabel(localStats)?.takeIf { state.isTranslating }?.let { "・$it" }.orEmpty()
+    val speedSuffix = localSpeedLabel(localStats)?.takeIf { state.isTranslating }?.let { stringResource(R.string.translation_speed_suffix, it.resolve()) }.orEmpty()
     val progress = if (hasProgress) {
         state.completedInRun.coerceIn(0, state.totalInRun).toFloat() / state.totalInRun
     } else {
@@ -342,12 +345,21 @@ internal fun TranslationProgressIsland(
     }
     val retryNotice = state.retryNotice
     val progressLabel = when {
-        retryNotice != null -> retryNoticeLabel(retryNotice)
-        !state.isTranslating -> "目前區域完成，捲動時會繼續"
+        retryNotice != null -> retryNoticeLabel(retryNotice).resolve()
+        !state.isTranslating -> stringResource(R.string.translation_island_area_done)
         hasProgress ->
-            "已完成 ${state.completedInRun.coerceIn(0, state.totalInRun)} / ${state.totalInRun} 段$speedSuffix"
-        else -> "正在擷取畫面內文字…"
+            stringResource(R.string.translation_island_progress, state.completedInRun.coerceIn(0, state.totalInRun), state.totalInRun, speedSuffix)
+        else -> stringResource(R.string.translation_island_extracting)
     }
+    val islandDescription = when {
+        retryNotice != null ->
+            stringResource(R.string.translation_island_retry_description, retryNotice.title, retryNoticeLabel(retryNotice).resolve())
+        !state.isTranslating -> stringResource(R.string.translation_island_auto_on)
+        hasProgress ->
+            stringResource(R.string.translation_island_progress_description, state.completedInRun, state.totalInRun)
+        else -> stringResource(R.string.translation_island_preparing)
+    }
+    val cancelDescription = stringResource(R.string.translation_cancel)
 
     AnimatedVisibility(
         visible = shouldShowTranslationProgressIsland(state),
@@ -370,13 +382,7 @@ internal fun TranslationProgressIsland(
                 .widthIn(max = 380.dp)
                 .fillMaxWidth(0.88f)
                 .semantics {
-                    contentDescription = when {
-                        retryNotice != null -> "${retryNotice.title}，${retryNoticeLabel(retryNotice)}"
-                        !state.isTranslating -> "自動翻譯已開啟"
-                        hasProgress ->
-                            "翻譯進度 ${state.completedInRun} / ${state.totalInRun}"
-                        else -> "正在準備翻譯"
-                    }
+                    contentDescription = islandDescription
                 },
             shape = RoundedCornerShape(28.dp),
             color = MaterialTheme.colorScheme.inverseSurface,
@@ -415,7 +421,7 @@ internal fun TranslationProgressIsland(
                 Spacer(Modifier.width(10.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = retryNotice?.title ?: if (state.isTranslating) "翻譯中" else "自動翻譯已開啟",
+                        text = retryNotice?.title ?: if (state.isTranslating) stringResource(R.string.translation_island_translating) else stringResource(R.string.translation_island_auto_on),
                         color = MaterialTheme.colorScheme.inverseOnSurface,
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.SemiBold,
@@ -445,9 +451,9 @@ internal fun TranslationProgressIsland(
                     colors = ButtonDefaults.textButtonColors(
                         contentColor = MaterialTheme.colorScheme.inverseOnSurface,
                     ),
-                    modifier = Modifier.semantics { contentDescription = "取消翻譯" },
+                    modifier = Modifier.semantics { contentDescription = cancelDescription },
                 ) {
-                    Text("取消", fontWeight = FontWeight.SemiBold)
+                    Text(stringResource(R.string.action_cancel), fontWeight = FontWeight.SemiBold)
                 }
             }
         }
@@ -455,10 +461,10 @@ internal fun TranslationProgressIsland(
 }
 
 /** Live on-device speed for the progress island; null when no local generation has reported yet. */
-internal fun localSpeedLabel(stats: LlamaStats?): String? = when {
+internal fun localSpeedLabel(stats: LlamaStats?): UiText? = when {
     stats == null -> null
-    stats.genTokens == 0 -> "讀取中"
-    else -> String.format(Locale.US, "%.1f tok/s", stats.genTokensPerSec)
+    stats.genTokens == 0 -> UiText(R.string.translation_island_loading)
+    else -> UiText(R.string.translation_speed_tokens, String.format(Locale.US, "%.1f", stats.genTokensPerSec))
 }
 
 internal fun shouldShowTranslationProgressIsland(state: NovelUiState): Boolean =

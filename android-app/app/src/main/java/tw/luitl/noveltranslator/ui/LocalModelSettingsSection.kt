@@ -1,6 +1,8 @@
 package tw.luitl.noveltranslator.ui
 
 import android.text.format.Formatter
+import tw.luitl.noveltranslator.R
+import androidx.compose.ui.res.stringResource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -24,7 +26,6 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
-import java.util.Locale
 
 @Composable
 fun LocalModelSettingsSection(viewModel: LocalModelViewModel) {
@@ -35,7 +36,7 @@ fun LocalModelSettingsSection(viewModel: LocalModelViewModel) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { viewModel.observeVisible() }
     }
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text("本地模型", style = MaterialTheme.typography.titleMedium)
+        Text(stringResource(R.string.local_model_title), style = MaterialTheme.typography.titleMedium)
         OutlinedTextField(
             value = state.repo,
             onValueChange = viewModel::onRepoChanged,
@@ -44,17 +45,17 @@ fun LocalModelSettingsSection(viewModel: LocalModelViewModel) {
             modifier = Modifier.fillMaxWidth(),
         )
         Button(onClick = viewModel::listFiles, enabled = !state.busy) {
-            Text(if (state.busy) "處理中…" else "列出檔案")
+            Text(if (state.busy) stringResource(R.string.local_model_busy) else stringResource(R.string.local_model_list_files))
         }
         state.files.forEach { file ->
             Column {
                 Text(file.path)
                 Text(Formatter.formatFileSize(context, file.size))
-                if (file.path == "LFM3-1.7B-Uncensored-AD-Q4_K_M.gguf") Text("建議")
+                if (file.path == "LFM3-1.7B-Uncensored-AD-Q4_K_M.gguf") Text(stringResource(R.string.local_model_recommended))
                 val installed = state.settings.installed.any { it.model.repo == file.repo && it.model.path == file.path }
                 val pending = state.settings.pending.any { it.model.repo == file.repo && it.model.path == file.path }
                 TextButton(onClick = { viewModel.download(file) }, enabled = !installed && !pending && !state.busy) {
-                    Text(if (installed) "已安裝" else if (pending) "下載中" else "下載")
+                    Text(if (installed) stringResource(R.string.local_model_installed) else if (pending) stringResource(R.string.local_model_downloading) else stringResource(R.string.action_download))
                 }
             }
         }
@@ -75,11 +76,11 @@ fun LocalModelSettingsSection(viewModel: LocalModelViewModel) {
                     LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                 }
                 TextButton(onClick = { viewModel.cancelDownload(pending.downloadId) }, enabled = !state.busy) {
-                    Text(if (error == null) "取消下載" else "移除下載紀錄")
+                    Text(if (error == null) stringResource(R.string.local_model_cancel_download) else stringResource(R.string.local_model_remove_download))
                 }
             }
         }
-        Text("已安裝模型", style = MaterialTheme.typography.titleSmall)
+        Text(stringResource(R.string.local_model_installed_models), style = MaterialTheme.typography.titleSmall)
         state.settings.installed.forEach { model ->
             Column {
                 Text(model.model.path)
@@ -87,28 +88,28 @@ fun LocalModelSettingsSection(viewModel: LocalModelViewModel) {
                 val active = model.path == state.settings.activePath
                 Row {
                     TextButton(onClick = { viewModel.activate(model) }, enabled = !active && !state.busy) {
-                        Text(if (active) "使用中" else "使用")
+                        Text(if (active) stringResource(R.string.local_model_in_use) else stringResource(R.string.local_model_use))
                     }
-                    TextButton(onClick = { viewModel.requestDelete(model) }, enabled = !state.busy) { Text("刪除") }
+                    TextButton(onClick = { viewModel.requestDelete(model) }, enabled = !state.busy) { Text(stringResource(R.string.action_delete)) }
                 }
             }
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("GPU 加速（實驗）", modifier = Modifier.weight(1f))
+            Text(stringResource(R.string.local_model_gpu), modifier = Modifier.weight(1f))
             Switch(checked = state.settings.useGpu, onCheckedChange = viewModel::setUseGpu, enabled = !state.busy)
         }
         state.stats?.let { stats ->
-            Text(String.format(Locale.TAIWAN, "讀取 %.1f tok/s・生成 %.1f tok/s", stats.promptTokensPerSec, stats.genTokensPerSec))
+            Text(stringResource(R.string.local_model_speed, stats.promptTokensPerSec, stats.genTokensPerSec))
         }
         state.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
     }
     state.deleteConfirmation?.let { model ->
         AlertDialog(
             onDismissRequest = { viewModel.requestDelete(null) },
-            title = { Text("刪除本地模型？") },
-            text = { Text("將刪除 ${model.model.path}，之後需重新下載才能使用。") },
-            confirmButton = { TextButton(onClick = viewModel::confirmDelete) { Text("刪除") } },
-            dismissButton = { TextButton(onClick = { viewModel.requestDelete(null) }) { Text("取消") } },
+            title = { Text(stringResource(R.string.local_model_delete_title)) },
+            text = { Text(stringResource(R.string.local_model_delete_message, model.model.path)) },
+            confirmButton = { TextButton(onClick = viewModel::confirmDelete) { Text(stringResource(R.string.action_delete)) } },
+            dismissButton = { TextButton(onClick = { viewModel.requestDelete(null) }) { Text(stringResource(R.string.action_cancel)) } },
         )
     }
 }

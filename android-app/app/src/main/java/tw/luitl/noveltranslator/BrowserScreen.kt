@@ -1,6 +1,7 @@
 package tw.luitl.noveltranslator
 
 import android.Manifest
+import androidx.compose.ui.res.stringResource
 import android.content.pm.PackageManager
 import android.os.Build
 import android.widget.Toast
@@ -124,7 +125,7 @@ internal fun BrowserScreen(
     fun enqueueDownload(request: WebDownloadRequest) {
         runCatching { downloadManager.enqueue(request) }
             .onSuccess {
-                Toast.makeText(context, "已加入下載", Toast.LENGTH_SHORT).show()
+                Toast.makeText(context, context.getString(R.string.download_added), Toast.LENGTH_SHORT).show()
                 showDownloads = true
             }
             .onFailure(viewModel::reportInputError)
@@ -137,7 +138,7 @@ internal fun BrowserScreen(
         if (granted && request != null) {
             enqueueDownload(request)
         } else if (!granted) {
-            viewModel.reportInputError(IllegalStateException("需要儲存權限才能下載到下載資料夾"))
+            viewModel.reportInputError(IllegalStateException(context.getString(R.string.download_storage_permission_required)))
         }
     }
     fun requestDownload(request: WebDownloadRequest) {
@@ -440,7 +441,7 @@ internal fun BrowserScreen(
                         if (mode == BrowsingMode.PRIVATE && !privateBrowsingSupported) {
                             viewModel.reportInputError(
                                 IllegalStateException(
-                                    "請更新 Android System WebView，以啟用獨立資料設定檔",
+                                    context.getString(R.string.private_profile_webview_update_required),
                                 ),
                             )
                         } else {
@@ -542,23 +543,23 @@ internal fun BrowserScreen(
                 viewModel.onLinkOpenedInNewTab(url)
             },
             onCopyLink = { url ->
-                webClipboard.copyText("連結", url)
-                Toast.makeText(context, "已複製連結", Toast.LENGTH_SHORT).show()
+                webClipboard.copyText(context.getString(R.string.clip_label_link), url)
+                Toast.makeText(context, context.getString(R.string.link_copied), Toast.LENGTH_SHORT).show()
             },
             onCopyLinkText = { text ->
-                webClipboard.copyText("連結文字", text)
-                Toast.makeText(context, "已複製連結文字", Toast.LENGTH_SHORT).show()
+                webClipboard.copyText(context.getString(R.string.clip_label_link_text), text)
+                Toast.makeText(context, context.getString(R.string.link_text_copied), Toast.LENGTH_SHORT).show()
             },
             onCopyImageUrl = { url ->
-                webClipboard.copyText("圖片網址", url)
-                Toast.makeText(context, "已複製圖片網址", Toast.LENGTH_SHORT).show()
+                webClipboard.copyText(context.getString(R.string.clip_label_image_url), url)
+                Toast.makeText(context, context.getString(R.string.image_url_copied), Toast.LENGTH_SHORT).show()
             },
             onCopyImage = {
                 contextMenuTarget = null
                 coroutineScope.launch {
                     webClipboard.copyImage(target)
                         .onSuccess {
-                            Toast.makeText(context, "已複製圖片", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(context, context.getString(R.string.image_copied), Toast.LENGTH_SHORT).show()
                         }
                         .onFailure(viewModel::reportInputError)
                 }
@@ -591,13 +592,13 @@ internal fun BrowserScreen(
     if (state.showClearCacheConfirmation) {
         AlertDialog(
             onDismissRequest = viewModel::dismissClearCache,
-            title = { Text("清除翻譯快取？") },
-            text = { Text("所有看過頁面的本機譯文都會移除，之後開啟時需重新翻譯。") },
+            title = { Text(stringResource(R.string.clear_translation_cache_title)) },
+            text = { Text(stringResource(R.string.clear_translation_cache_message)) },
             confirmButton = {
-                TextButton(onClick = viewModel::confirmClearCache) { Text("清除") }
+                TextButton(onClick = viewModel::confirmClearCache) { Text(stringResource(R.string.action_clear)) }
             },
             dismissButton = {
-                TextButton(onClick = viewModel::dismissClearCache) { Text("取消") }
+                TextButton(onClick = viewModel::dismissClearCache) { Text(stringResource(R.string.action_cancel)) }
             },
         )
     }

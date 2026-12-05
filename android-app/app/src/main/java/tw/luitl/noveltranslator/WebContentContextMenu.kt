@@ -1,6 +1,7 @@
 package tw.luitl.noveltranslator
 
 import androidx.compose.foundation.layout.Column
+import androidx.compose.ui.res.stringResource
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -43,7 +44,7 @@ internal fun WebContentContextMenu(
                     ?.takeIf(String::isNotBlank)
                     ?: target.linkUrl
                     ?: target.imageUrl
-                    ?: "網頁項目",
+                    ?: stringResource(R.string.context_menu_title),
                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
@@ -51,26 +52,26 @@ internal fun WebContentContextMenu(
                 fontWeight = FontWeight.SemiBold,
             )
             target.imageUrl?.let { imageUrl ->
-                ContextMenuAction("複製圖片") { onCopyImage() }
-                ContextMenuAction("下載圖片") { onDownloadImage(imageUrl) }
-                ContextMenuAction("複製圖片網址") {
+                ContextMenuAction(stringResource(R.string.context_copy_image)) { onCopyImage() }
+                ContextMenuAction(stringResource(R.string.context_download_image)) { onDownloadImage(imageUrl) }
+                ContextMenuAction(stringResource(R.string.context_copy_image_url)) {
                     onCopyImageUrl(imageUrl)
                     onDismiss()
                 }
             }
             target.linkUrl?.let { linkUrl ->
-                ContextMenuAction("開啟連結") { onOpenLink(linkUrl) }
-                ContextMenuAction("在新分頁開啟") { onOpenLinkInNewTab(linkUrl) }
-                ContextMenuAction("複製連結") {
+                ContextMenuAction(stringResource(R.string.context_open_link)) { onOpenLink(linkUrl) }
+                ContextMenuAction(stringResource(R.string.context_open_in_new_tab)) { onOpenLinkInNewTab(linkUrl) }
+                ContextMenuAction(stringResource(R.string.context_copy_link)) {
                     onCopyLink(linkUrl)
                     onDismiss()
                 }
                 val linkText = target.linkText?.takeIf(String::isNotBlank) ?: linkUrl
-                ContextMenuAction("複製連結文字") {
+                ContextMenuAction(stringResource(R.string.context_copy_link_text)) {
                     onCopyLinkText(linkText)
                     onDismiss()
                 }
-                ContextMenuAction("下載連結") { onDownloadLink(linkUrl) }
+                ContextMenuAction(stringResource(R.string.context_download_link)) { onDownloadLink(linkUrl) }
             }
             Spacer(Modifier.height(20.dp))
         }

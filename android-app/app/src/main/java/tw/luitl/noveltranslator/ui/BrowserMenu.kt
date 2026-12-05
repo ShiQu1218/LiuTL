@@ -15,7 +15,7 @@ internal enum class BrowserMenuAction { TABS, BOOKMARKS, DOWNLOADS, FORWARD, NEW
 
 internal data class BrowserMenuEntry(
     val action: BrowserMenuAction,
-    val label: String,
+    val label: UiText,
     val enabled: Boolean,
 )
 
@@ -26,16 +26,16 @@ internal fun browserMenuEntries(
     privateBrowsing: Boolean,
     hasPage: Boolean,
 ): List<BrowserMenuEntry> = listOf(
-    BrowserMenuEntry(BrowserMenuAction.TABS, "分頁（$tabCount）", true),
+    BrowserMenuEntry(BrowserMenuAction.TABS, UiText(R.string.menu_tabs, tabCount), true),
     BrowserMenuEntry(
         BrowserMenuAction.BOOKMARKS,
-        if (privateBrowsing) "隱密瀏覽不保存書籤" else "書籤",
+        UiText(if (privateBrowsing) R.string.menu_bookmarks_private else R.string.bookmarks),
         !privateBrowsing,
     ),
-    BrowserMenuEntry(BrowserMenuAction.DOWNLOADS, "下載", true),
-    BrowserMenuEntry(BrowserMenuAction.FORWARD, "下一頁", canGoForward),
-    BrowserMenuEntry(BrowserMenuAction.NEW_TAB, "新增分頁", true),
-    BrowserMenuEntry(BrowserMenuAction.COOKIES, "網站 Cookie", hasPage),
+    BrowserMenuEntry(BrowserMenuAction.DOWNLOADS, UiText(R.string.action_download), true),
+    BrowserMenuEntry(BrowserMenuAction.FORWARD, UiText(R.string.menu_forward), canGoForward),
+    BrowserMenuEntry(BrowserMenuAction.NEW_TAB, UiText(R.string.tabs_new), true),
+    BrowserMenuEntry(BrowserMenuAction.COOKIES, UiText(R.string.menu_cookies), hasPage),
 )
 
 @Composable
@@ -49,7 +49,7 @@ internal fun BrowserMenu(
     DropdownMenu(expanded = expanded, onDismissRequest = onDismiss) {
         entries.forEach { entry ->
             DropdownMenuItem(
-                text = { Text(entry.label) },
+                text = { Text(entry.label.resolve()) },
                 leadingIcon = {
                     Icon(
                         painter = painterResource(browserMenuIcon(entry, isCurrentPageBookmarked)),

@@ -1,6 +1,8 @@
 package tw.luitl.noveltranslator
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -48,7 +50,8 @@ internal fun CookieManagerSheet(
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var summary by remember(browser) { mutableStateOf(browser.currentCookieSummary()) }
-    var statusMessage by remember(browser, currentUrl) { mutableStateOf<String?>(null) }
+    var statusMessage by remember(browser, currentUrl) { mutableStateOf<CookieStatus?>(null) }
+    val context = LocalContext.current
     var clearingData by remember { mutableStateOf(false) }
     var confirmClearAll by remember { mutableStateOf(false) }
     var refreshToken by remember { mutableIntStateOf(0) }
@@ -59,11 +62,12 @@ internal fun CookieManagerSheet(
 
     fun applyClearResult(result: CookieClearResult, reload: Boolean) {
         clearingData = false
-        statusMessage = when {
-            result.success && result.complete -> "已清除網站資料。"
-            result.success -> result.message ?: "已以相容模式清除資料。"
-            else -> result.message ?: "清除網站資料時發生問題。"
+        val text = when {
+            result.success && result.complete -> context.getString(R.string.cookies_site_data_cleared)
+            result.success -> result.message ?: context.getString(R.string.cookies_site_data_cleared_compat)
+            else -> result.message ?: context.getString(R.string.cookies_site_data_clear_failed)
         }
+        statusMessage = CookieStatus(text, isError = !result.success)
         refreshToken += 1
         if (result.success && reload) browser.reloadCurrentPage()
     }
@@ -100,7 +104,7 @@ internal fun CookieManagerSheet(
                         )
                     }
                     Column(modifier = Modifier.padding(start = 12.dp)) {
-                        Text("Cookie 與網站資料", style = MaterialTheme.typography.titleLarge)
+                        Text(stringResource(R.string.cookies_title), style = MaterialTheme.typography.titleLarge)
                         Text(
                             text = summary.site ?: safariAddressLabel(currentUrl),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -112,9 +116,9 @@ internal fun CookieManagerSheet(
             item {
                 Text(
                     text = if (summary.privateBrowsing) {
-                        "這個隱密工作階段使用獨立資料容器；第三方 Cookie 保持關閉。"
+                        stringResource(R.string.cookies_private_note)
                     } else {
-                        "開放瀏覽已支援網站的 Cookie 同意頁與登入流程。若同意頁沒有出現，可清除此網站資料後重新載入。"
+                        stringResource(R.string.cookies_open_note)
                     },
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     style = MaterialTheme.typography.bodySmall,
@@ -122,29 +126,39 @@ internal fun CookieManagerSheet(
             }
             item {
                 CookiePreferenceRow(
-                    title = "允許網站 Cookie",
-                    description = "讓網站保存登入狀態與 Cookie 同意選擇。",
+                    title = stringResource(R.string.cookies_allow_site),
+                    description = stringResource(R.string.cookies_allow_site_summary),
                     checked = summary.firstPartyCookiesEnabled,
                     onCheckedChange = { enabled ->
                         summary = browser.setFirstPartyCookiesEnabled(enabled)
-                        statusMessage = if (enabled) "已允許網站 Cookie，正在重新載入。" else "已封鎖網站 Cookie。"
+                        statusMessage = CookieStatus(
+                            context.getString(
+                                if (enabled) R.string.cookies_site_allowed_reloading else R.string.cookies_site_blocked,
+                            ),
+                            isError = false,
+                        )
                         browser.reloadCurrentPage()
                     },
                 )
             }
             item {
                 CookiePreferenceRow(
-                    title = "允許第三方 Cookie",
+                    title = stringResource(R.string.cookies_allow_third_party),
                     description = if (summary.privateBrowsing) {
-                        "隱密瀏覽固定關閉第三方 Cookie。"
+                        stringResource(R.string.cookies_third_party_private_note)
                     } else {
-                        "部分 Cookie 同意服務與嵌入內容需要這項設定；會套用到開放瀏覽分頁。"
+                        stringResource(R.string.cookies_allow_third_party_summary)
                     },
                     checked = summary.thirdPartyCookiesEnabled,
                     enabled = !summary.privateBrowsing,
                     onCheckedChange = { enabled ->
                         summary = browser.setThirdPartyCookiesEnabled(enabled)
-                        statusMessage = if (enabled) "已允許第三方 Cookie，正在重新載入。" else "已封鎖第三方 Cookie。"
+                        statusMessage = CookieStatus(
+                            context.getString(
+                                if (enabled) R.string.cookies_third_party_allowed_reloading else R.string.cookies_third_party_blocked,
+                            ),
+                            isError = false,
+                        )
                         browser.reloadCurrentPage()
                     },
                 )
@@ -152,17 +166,17 @@ internal fun CookieManagerSheet(
             item { HorizontalDivider() }
             item {
                 Text(
-                    text = "此網站目前可傳送 ${summary.cookieCount} 個 Cookie",
+                    text = stringResource(R.string.cookies_site_count, summary.cookieCount),
                     style = MaterialTheme.typography.titleSmall,
                 )
                 Text(
                     text = if (summary.cookieNames.isEmpty()) {
-                        "尚未讀到 Cookie 名稱。"
+                        stringResource(R.string.cookies_no_names)
                     } else {
                         buildString {
                             append(summary.cookieNames.joinToString(separator = " · "))
                             if (summary.cookieCount > summary.cookieNames.size) {
-                                append(" · 另有 ${summary.cookieCount - summary.cookieNames.size} 個")
+                                append(stringResource(R.string.cookies_more_count, summary.cookieCount - summary.cookieNames.size))
                             }
                         }
                     },
@@ -171,11 +185,11 @@ internal fun CookieManagerSheet(
                     style = MaterialTheme.typography.bodySmall,
                 )
             }
-            statusMessage?.let { message ->
+            statusMessage?.let { status ->
                 item {
                     Text(
-                        text = message,
-                        color = if (message.startsWith("已")) {
+                        text = status.text,
+                        color = if (!status.isError) {
                             MaterialTheme.colorScheme.primary
                         } else {
                             MaterialTheme.colorScheme.error
@@ -195,11 +209,11 @@ internal fun CookieManagerSheet(
                     enabled = !clearingData && summary.site != null,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Text(if (clearingData) "正在清除…" else "清除此網站資料並重新載入")
+                    Text(if (clearingData) stringResource(R.string.cookies_clearing) else stringResource(R.string.cookies_clear_site_and_reload))
                 }
                 if (!summary.supportsCompleteDataClearing) {
                     Text(
-                        text = "目前的 Android System WebView 會以相容模式清除資料；不同網域或路徑的 Cookie、快取與服務工作者資料可能仍需使用下方全部清除。",
+                        text = stringResource(R.string.cookies_compat_clear_note),
                         modifier = Modifier.padding(top = 6.dp),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         style = MaterialTheme.typography.bodySmall,
@@ -212,7 +226,7 @@ internal fun CookieManagerSheet(
                     enabled = !clearingData,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Text("清除此瀏覽模式的所有 Cookie 與網站資料")
+                    Text(stringResource(R.string.cookies_clear_all))
                 }
             }
         }
@@ -221,13 +235,13 @@ internal fun CookieManagerSheet(
     if (confirmClearAll) {
         AlertDialog(
             onDismissRequest = { confirmClearAll = false },
-            title = { Text("清除所有 Cookie 與網站資料？") },
+            title = { Text(stringResource(R.string.cookies_clear_all_title)) },
             text = {
                 Text(
                     if (summary.privateBrowsing) {
-                        "這會清除目前隱密工作階段的所有 Cookie、網站儲存空間與快取。"
+                        stringResource(R.string.cookies_clear_all_private_message)
                     } else {
-                        "這會清除開放瀏覽的所有 Cookie、網站儲存空間與快取，並讓網站重新要求 Cookie 同意。"
+                        stringResource(R.string.cookies_clear_all_open_message)
                     },
                 )
             },
@@ -240,10 +254,10 @@ internal fun CookieManagerSheet(
                             applyClearResult(result, reload = true)
                         }
                     },
-                ) { Text("清除") }
+                ) { Text(stringResource(R.string.action_clear)) }
             },
             dismissButton = {
-                TextButton(onClick = { confirmClearAll = false }) { Text("取消") }
+                TextButton(onClick = { confirmClearAll = false }) { Text(stringResource(R.string.action_cancel)) }
             },
         )
     }
@@ -278,3 +292,6 @@ private fun CookiePreferenceRow(
         )
     }
 }
+
+/** A status line under the cookie controls; errors are shown in the error colour. */
+private data class CookieStatus(val text: String, val isError: Boolean)

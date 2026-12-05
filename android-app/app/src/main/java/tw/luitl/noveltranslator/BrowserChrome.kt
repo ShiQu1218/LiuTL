@@ -1,6 +1,7 @@
 package tw.luitl.noveltranslator
 
 import android.net.Uri
+import androidx.compose.ui.res.stringResource
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -349,7 +350,7 @@ private fun AddressBar(
                         ) {
                             Icon(
                                 painter = painterResource(R.drawable.ic_arrow_back_24),
-                                contentDescription = "上一頁",
+                                contentDescription = stringResource(R.string.nav_back),
                                 tint = circleContent.copy(alpha = if (canGoBack) 1f else 0.42f),
                             )
                         }
@@ -431,7 +432,7 @@ private fun AddressBar(
                                     ) {
                                         Icon(
                                             painter = painterResource(R.drawable.ic_more_24),
-                                            contentDescription = "更多",
+                                            contentDescription = stringResource(R.string.action_more),
                                             modifier = Modifier.size(22.dp),
                                             tint = if (privateBrowsing) Color.White.copy(alpha = 0.82f)
                                             else MaterialTheme.colorScheme.onSurfaceVariant,
@@ -471,7 +472,7 @@ private fun AddressBar(
                                     )
                                 } else if (value.isBlank()) {
                                     Text(
-                                        text = "搜尋或輸入網址",
+                                        text = stringResource(R.string.address_bar_hint),
                                         color = if (privateBrowsing) Color.White.copy(alpha = 0.58f)
                                         else MaterialTheme.colorScheme.onSurfaceVariant,
                                         maxLines = 1,
@@ -486,7 +487,7 @@ private fun AddressBar(
                                 ) {
                                     Icon(
                                         painter = painterResource(R.drawable.ic_close_24),
-                                        contentDescription = "清除網址",
+                                        contentDescription = stringResource(R.string.address_bar_clear),
                                         modifier = Modifier.size(16.dp),
                                         tint = if (privateBrowsing) Color.White.copy(alpha = 0.7f)
                                         else MaterialTheme.colorScheme.onSurfaceVariant,
@@ -500,7 +501,7 @@ private fun AddressBar(
                                 ) {
                                     Icon(
                                         painter = painterResource(R.drawable.ic_refresh_24),
-                                        contentDescription = "重新載入",
+                                        contentDescription = stringResource(R.string.nav_reload),
                                         modifier = Modifier.size(19.dp),
                                         tint = if (privateBrowsing) Color.White.copy(alpha = 0.82f)
                                         else MaterialTheme.colorScheme.onSurfaceVariant,
@@ -517,27 +518,28 @@ private fun AddressBar(
             run {
                 val active = isTranslating || isClearingCache || translationEnabled
                 val translationActionLabel = if (translationEnabled || isTranslating) {
-                    "關閉自動翻譯"
+                    stringResource(R.string.auto_translate_turn_off)
                 } else {
-                    "翻譯目前頁面"
+                    stringResource(R.string.translate_page)
                 }
                 val translationColor by animateColorAsState(
                     targetValue = if (active) MaterialTheme.colorScheme.primary else circleColor,
                     label = "translation-action",
                 )
+                val translationActionDescription = if (translationEnabled || isTranslating) {
+                    stringResource(R.string.auto_translate_turn_off)
+                } else if (privateBrowsing) {
+                    stringResource(R.string.translate_page_private)
+                } else {
+                    stringResource(R.string.translate_page_with_settings_hint)
+                }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Spacer(Modifier.width(8.dp))
                     Surface(
                         modifier = Modifier
                             .size(48.dp)
                             .semantics {
-                                contentDescription = if (translationEnabled || isTranslating) {
-                                    "關閉自動翻譯"
-                                } else if (privateBrowsing) {
-                                    "翻譯目前頁面；隱密瀏覽不寫入持久化翻譯快取"
-                                } else {
-                                    "翻譯目前頁面；長按或按住向上滑開啟翻譯設定"
-                                }
+                                contentDescription = translationActionDescription
                             }
                             .openTranslationSettingsOnSwipeUp(
                                 enabled = !isClearingCache && !isCompact,
@@ -547,7 +549,7 @@ private fun AddressBar(
                                 enabled = !isClearingCache && !isCompact,
                                 role = Role.Button,
                                 onClickLabel = translationActionLabel,
-                                onLongClickLabel = "長按或按住向上滑開啟翻譯設定",
+                                onLongClickLabel = stringResource(R.string.translation_settings_gesture_hint),
                                 onLongClick = onTranslationSettings,
                                 onClick = onTranslate,
                             ),
@@ -603,8 +605,9 @@ private fun AddressBar(
     }
 }
 
+@Composable
 internal fun safariAddressLabel(url: String): String {
-    if (url.isBlank()) return "搜尋或輸入網址"
+    if (url.isBlank()) return stringResource(R.string.address_bar_hint)
     return runCatching { Uri.parse(url).host }
         .getOrNull()
         ?.removePrefix("www.")
@@ -620,9 +623,9 @@ internal fun TranslationModeSelector(
     modifier: Modifier = Modifier,
 ) {
     val options = listOf(
-        TranslationDisplayMode.ORIGINAL to "原文",
-        TranslationDisplayMode.BILINGUAL to "雙語",
-        TranslationDisplayMode.TRANSLATION to "譯文",
+        TranslationDisplayMode.ORIGINAL to stringResource(R.string.display_mode_original),
+        TranslationDisplayMode.BILINGUAL to stringResource(R.string.display_mode_bilingual),
+        TranslationDisplayMode.TRANSLATION to stringResource(R.string.display_mode_translated),
     )
     Surface(
         modifier = modifier

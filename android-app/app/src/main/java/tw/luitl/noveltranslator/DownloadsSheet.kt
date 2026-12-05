@@ -1,6 +1,8 @@
 package tw.luitl.noveltranslator
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -56,6 +58,7 @@ internal fun DownloadsSheet(
     var refreshGeneration by remember { mutableIntStateOf(0) }
     var loadError by remember { mutableStateOf<String?>(null) }
     val coroutineScope = rememberCoroutineScope()
+    val context = LocalContext.current
 
     LaunchedEffect(manager, refreshGeneration) {
         while (true) {
@@ -64,7 +67,7 @@ internal fun DownloadsSheet(
                     downloads = it
                     loadError = null
                 }
-                .onFailure { loadError = it.message ?: "讀取下載項目失敗" }
+                .onFailure { loadError = it.message ?: context.getString(R.string.downloads_load_failed) }
             delay(DOWNLOAD_REFRESH_INTERVAL_MILLIS)
         }
     }
@@ -80,7 +83,7 @@ internal fun DownloadsSheet(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = "下載管理",
+                    text = stringResource(R.string.downloads_title),
                     modifier = Modifier.weight(1f),
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Bold,
@@ -90,7 +93,7 @@ internal fun DownloadsSheet(
                         manager.openSystemDownloads().onFailure(onError)
                     },
                 ) {
-                    Text("系統下載")
+                    Text(stringResource(R.string.downloads_system))
                 }
             }
             loadError?.let { message ->
@@ -102,7 +105,7 @@ internal fun DownloadsSheet(
             }
             if (downloads.isEmpty() && loadError == null) {
                 Text(
-                    text = "目前沒有下載項目",
+                    text = stringResource(R.string.downloads_empty),
                     modifier = Modifier.padding(vertical = 28.dp),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     style = MaterialTheme.typography.bodyMedium,
@@ -126,7 +129,7 @@ internal fun DownloadsSheet(
                                     runCatching {
                                         withContext(Dispatchers.IO) {
                                             check(manager.remove(download.id)) {
-                                                "下載項目已不存在"
+                                                context.getString(R.string.downloads_missing)
                                             }
                                         }
                                     }.onFailure(onError)
@@ -195,7 +198,7 @@ private fun DownloadRow(
                 horizontalArrangement = Arrangement.End,
             ) {
                 if (download.status == BrowserDownloadStatus.COMPLETE) {
-                    TextButton(onClick = onOpen) { Text("開啟") }
+                    TextButton(onClick = onOpen) { Text(stringResource(R.string.action_open)) }
                 }
                 TextButton(onClick = onRemove) {
                     Text(
@@ -205,9 +208,9 @@ private fun DownloadRow(
                                 BrowserDownloadStatus.PAUSED,
                             )
                         ) {
-                            "取消"
+                            stringResource(R.string.action_cancel)
                         } else {
-                            "刪除"
+                            stringResource(R.string.action_delete)
                         },
                     )
                 }
@@ -216,15 +219,20 @@ private fun DownloadRow(
     }
 }
 
+@Composable
 private fun downloadStatusLabel(download: BrowserDownload): String {
     val transferred = formatByteCount(download.downloadedBytes)
     val size = download.totalBytes.takeIf { it > 0 }?.let(::formatByteCount)
     return when (download.status) {
-        BrowserDownloadStatus.PENDING -> "等待下載${size?.let { " · $transferred / $it" }.orEmpty()}"
-        BrowserDownloadStatus.RUNNING -> "下載中${size?.let { " · $transferred / $it" } ?: " · $transferred"}"
-        BrowserDownloadStatus.PAUSED -> "已暫停${size?.let { " · $transferred / $it" }.orEmpty()}"
-        BrowserDownloadStatus.COMPLETE -> "已完成${size?.let { " · $it" }.orEmpty()}"
-        BrowserDownloadStatus.FAILED -> "下載失敗（代碼 ${download.reason}）"
+        BrowserDownloadStatus.PENDING ->
+            stringResource(R.string.download_status_pending) + size?.let { " · $transferred / $it" }.orEmpty()
+        BrowserDownloadStatus.RUNNING ->
+            stringResource(R.string.download_status_running) + (size?.let { " · $transferred / $it" } ?: " · $transferred")
+        BrowserDownloadStatus.PAUSED ->
+            stringResource(R.string.download_status_paused) + size?.let { " · $transferred / $it" }.orEmpty()
+        BrowserDownloadStatus.COMPLETE ->
+            stringResource(R.string.download_status_complete) + size?.let { " · $it" }.orEmpty()
+        BrowserDownloadStatus.FAILED -> stringResource(R.string.download_status_failed, download.reason)
     }
 }
 
