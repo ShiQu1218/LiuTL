@@ -13,7 +13,8 @@
     {"name": "multiline link text", "source": "[[NT_LINK_0_START]]line one\nline two[[NT_LINK_0_END]]", "translated": "[[NT_LINK_0_START]]第一行\n第二行[[NT_LINK_0_END]]", "expected": true},
     {"name": "link emptied to ASCII whitespace", "source": "[[NT_LINK_1_START]]link[[NT_LINK_1_END]]", "translated": "[[NT_LINK_1_START]] \n[[NT_LINK_1_END]]", "expected": false},
     {"name": "link emptied to ideographic space", "source": "[[NT_LINK_1_START]]link[[NT_LINK_1_END]]", "translated": "[[NT_LINK_1_START]]\u3000[[NT_LINK_1_END]]", "expected": false},
-    {"name": "link emptied to no-break space", "source": "[[NT_LINK_1_START]]link[[NT_LINK_1_END]]", "translated": "[[NT_LINK_1_START]]\u00a0[[NT_LINK_1_END]]", "expected": false}
+    {"name": "link emptied to no-break space", "source": "[[NT_LINK_1_START]]link[[NT_LINK_1_END]]", "translated": "[[NT_LINK_1_START]]\u00a0[[NT_LINK_1_END]]", "expected": false},
+    {"name": "link emptied to next-line control", "source": "[[NT_LINK_1_START]]link[[NT_LINK_1_END]]", "translated": "[[NT_LINK_1_START]]\u0085[[NT_LINK_1_END]]", "expected": false}
   ],
   "repair_plans": [
     {"name": "no links", "segment_id": "s", "source": "plain text", "expected": null},
@@ -50,10 +51,10 @@
     {
       "name": "ideographic-space indentation stays a literal",
       "segment_id": "p",
-      "source": "\u3000\u3000前文[[NT_LINK_0_START]]連結\u00a0[[NT_LINK_0_END]]\n",
+      "source": "\u3000\u3000前文\u0085[[NT_LINK_0_START]]連結\u00a0[[NT_LINK_0_END]]\n",
       "expected": {
         "parts": [
-          {"literal": "\u3000\u3000"}, {"segment_id": "p#link-repair-0"},
+          {"literal": "\u3000\u3000"}, {"segment_id": "p#link-repair-0"}, {"literal": "\u0085"},
           {"literal": "[[NT_LINK_0_START]]"}, {"segment_id": "p#link-repair-1"}, {"literal": "\u00a0"}, {"literal": "[[NT_LINK_0_END]]"},
           {"literal": "\n"}
         ],

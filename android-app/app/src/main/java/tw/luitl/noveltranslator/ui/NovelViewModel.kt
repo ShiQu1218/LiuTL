@@ -63,7 +63,6 @@ internal fun chainPauseMillisFor(provider: TranslationProvider): Long = when {
     else -> 0L
 }
 
-/** True when a page-start that follows a translate tap should keep the user's intent. */
 /** A retry tap counts only on the active page, outside cache clearing, when it has failures. */
 internal fun failedSegmentRetryAllowed(
     isActiveBrowser: Boolean,
@@ -71,6 +70,7 @@ internal fun failedSegmentRetryAllowed(
     hasPageFailures: Boolean,
 ): Boolean = isActiveBrowser && !isClearingCache && hasPageFailures
 
+/** True when a page-start that follows a translate tap should keep the user's intent. */
 internal fun shouldKeepTranslateIntent(tappedAtMillis: Long?, nowMillis: Long): Boolean =
     tappedAtMillis != null && nowMillis - tappedAtMillis in 0..TRANSLATE_INTENT_GRACE_MILLIS
 

@@ -502,6 +502,13 @@ private fun findSplitNearMidpoint(text: String, delimiters: CharArray): Int {
 private val linkMarker = Regex("\\[\\[NT_LINK_(\\d+)_(START|END)\\]\\]")
 private val linkPair = Regex("\\[\\[NT_LINK_(\\d+)_START\\]\\](.*?)\\[\\[NT_LINK_\\1_END\\]\\]", RegexOption.DOT_MATCHES_ALL)
 
+/**
+ * Whitespace as the server's link rules see it (Python str.isspace / Unicode regex \s). A JVM regex
+ * \s is ASCII-only and once folded ideographic-space indentation into the text sent for
+ * translation; Char.isWhitespace matches Python except for U+0085.
+ */
+private fun isLinkWhitespace(char: Char): Boolean = char.isWhitespace() || char == ''
+
 internal data class LinkRepairPart(
     val literal: String = "",
     val segmentId: String? = null,
@@ -533,10 +540,8 @@ internal fun buildLinkRepairPlan(segmentId: String, sourceText: String): LinkRep
 
     fun appendText(value: String) {
         if (value.isEmpty()) return
-        // Char.isWhitespace is Unicode-aware like Python's str.strip(); a regex \s is ASCII-only on
-        // the JVM and folded ideographic-space indentation into the text sent for translation.
-        val core = value.trim()
-        val leading = value.takeWhile(Char::isWhitespace)
+        val core = value.trim(::isLinkWhitespace)
+        val leading = value.takeWhile(::isLinkWhitespace)
         val trailing = value.substring(leading.length + core.length)
         if (leading.isNotEmpty()) {
             parts += LinkRepairPart(literal = leading)
@@ -574,6 +579,6 @@ internal fun linkBoundariesPreserved(source: String, translated: String): Boolea
     if (sourcePairs.size * 2 != sourceMarkers.size || translatedPairs.size != sourcePairs.size) return false
     return sourcePairs.zip(translatedPairs).all { (original, result) ->
         original.groupValues[1] == result.groupValues[1] &&
-            (original.groupValues[2].isBlank() || result.groupValues[2].isNotBlank())
+            (original.groupValues[2].all(::isLinkWhitespace) || !result.groupValues[2].all(::isLinkWhitespace))
     }
 }

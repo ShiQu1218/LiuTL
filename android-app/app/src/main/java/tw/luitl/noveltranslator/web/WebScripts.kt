@@ -5,7 +5,6 @@ import tw.luitl.noveltranslator.translation.TranslationDisplayMode
 /** Link target of the in-page failed-paragraph mark; [SecureNovelWebView] intercepts it. */
 internal const val FAILED_SEGMENT_RETRY_URL = "noveltranslator-retry:failed"
 
-/** Blocks script-only navigation; the ViewModel also requires failed segments on the page. */
 internal enum class MainFrameNavigation { LOAD, RETRY_FAILED_SEGMENTS, IGNORE, BLOCK }
 
 /**
