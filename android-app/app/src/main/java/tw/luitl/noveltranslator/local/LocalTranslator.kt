@@ -501,7 +501,6 @@ private fun findSplitNearMidpoint(text: String, delimiters: CharArray): Int {
 
 private val linkMarker = Regex("\\[\\[NT_LINK_(\\d+)_(START|END)\\]\\]")
 private val linkPair = Regex("\\[\\[NT_LINK_(\\d+)_START\\]\\](.*?)\\[\\[NT_LINK_\\1_END\\]\\]", RegexOption.DOT_MATCHES_ALL)
-private val outerWhitespacePattern = Regex("^(\\s*)(.*?)(\\s*)$", RegexOption.DOT_MATCHES_ALL)
 
 internal data class LinkRepairPart(
     val literal: String = "",
@@ -534,10 +533,11 @@ internal fun buildLinkRepairPlan(segmentId: String, sourceText: String): LinkRep
 
     fun appendText(value: String) {
         if (value.isEmpty()) return
-        val match = outerWhitespacePattern.matchEntire(value) ?: return
-        val leading = match.groupValues[1]
-        val core = match.groupValues[2]
-        val trailing = match.groupValues[3]
+        // Char.isWhitespace is Unicode-aware like Python's str.strip(); a regex \s is ASCII-only on
+        // the JVM and folded ideographic-space indentation into the text sent for translation.
+        val core = value.trim()
+        val leading = value.takeWhile(Char::isWhitespace)
+        val trailing = value.substring(leading.length + core.length)
         if (leading.isNotEmpty()) {
             parts += LinkRepairPart(literal = leading)
         }
