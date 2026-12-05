@@ -64,6 +64,13 @@ internal fun chainPauseMillisFor(provider: TranslationProvider): Long = when {
 }
 
 /** True when a page-start that follows a translate tap should keep the user's intent. */
+/** A retry tap counts only on the active page, outside cache clearing, when it has failures. */
+internal fun failedSegmentRetryAllowed(
+    isActiveBrowser: Boolean,
+    isClearingCache: Boolean,
+    hasPageFailures: Boolean,
+): Boolean = isActiveBrowser && !isClearingCache && hasPageFailures
+
 internal fun shouldKeepTranslateIntent(tappedAtMillis: Long?, nowMillis: Long): Boolean =
     tappedAtMillis != null && nowMillis - tappedAtMillis in 0..TRANSLATE_INTENT_GRACE_MILLIS
 
@@ -1146,12 +1153,14 @@ class NovelViewModel(
     /** A tap on an in-page failed-paragraph mark; works even after the card was dismissed. */
     fun onFailedSegmentRetryRequested(tabId: String, instance: Int) {
         // Without failures on this page a tap (or a page-forged one) must not start translating.
-        if (!isActiveBrowser(tabId, instance) || _uiState.value.isClearingCache ||
-            pageFailedSegments.isEmpty()
+        if (failedSegmentRetryAllowed(
+                isActiveBrowser = isActiveBrowser(tabId, instance),
+                isClearingCache = _uiState.value.isClearingCache,
+                hasPageFailures = pageFailedSegments.isNotEmpty(),
+            )
         ) {
-            return
+            onRetryTranslation()
         }
-        onRetryTranslation()
     }
 
     fun onPageNoticeShown(id: Long) {

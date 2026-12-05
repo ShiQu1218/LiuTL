@@ -88,9 +88,7 @@ class WebPageGateway : PageGateway {
     ): Boolean = withContext(Dispatchers.Main.immediate) {
         if (translations.isEmpty()) return@withContext true
         val view = webView ?: return@withContext false
-        if (snapshot.generation != generation) return@withContext false
-        val currentUrl = view.url?.let(::safeCanonicalUrl) ?: return@withContext false
-        if (safeCanonicalUrl(snapshot.pageUrl) != currentUrl) return@withContext false
+        if (!isSnapshotCurrent(snapshot, view.url)) return@withContext false
 
         val payload = JSONArray().apply {
             translations.forEach { translation ->
@@ -104,9 +102,7 @@ class WebPageGateway : PageGateway {
         val base64 = Base64.encodeToString(payload, Base64.NO_WRAP)
 
         val appliedCount = javascriptAppliedCount(view.evaluate(WebScripts.renderTranslations(base64)))
-        appliedCount == translations.size &&
-            snapshot.generation == generation &&
-            view.url?.let(::safeCanonicalUrl) == currentUrl
+        appliedCount == translations.size && isSnapshotCurrent(snapshot, view.url)
     }
 
     /** Marks paragraphs whose translation failed with a tap-to-retry link. */
@@ -114,9 +110,7 @@ class WebPageGateway : PageGateway {
         withContext(Dispatchers.Main.immediate) {
             if (paragraphIds.isEmpty()) return@withContext true
             val view = webView ?: return@withContext false
-            if (snapshot.generation != generation) return@withContext false
-            val currentUrl = view.url?.let(::safeCanonicalUrl) ?: return@withContext false
-            if (safeCanonicalUrl(snapshot.pageUrl) != currentUrl) return@withContext false
+            if (!isSnapshotCurrent(snapshot, view.url)) return@withContext false
             val payload = JSONArray(paragraphIds).toString().toByteArray(Charsets.UTF_8)
             val base64 = Base64.encodeToString(payload, Base64.NO_WRAP)
             javascriptAppliedCount(view.evaluate(WebScripts.markFailedParagraphs(base64))) != null
@@ -178,6 +172,13 @@ class WebPageGateway : PageGateway {
             paragraphs = paragraphs,
         )
     }.getOrNull()
+
+    /** True while the WebView still shows the document [snapshot] was read from. */
+    internal fun isSnapshotCurrent(snapshot: PageSnapshot, viewUrl: String?): Boolean {
+        if (snapshot.generation != generation) return false
+        val currentUrl = viewUrl?.let(::safeCanonicalUrl) ?: return false
+        return safeCanonicalUrl(snapshot.pageUrl) == currentUrl
+    }
 
     private fun safeCanonicalUrl(url: String): String? =
         runCatching { canonicalPageUrl(url) }.getOrNull()
