@@ -81,7 +81,6 @@ data class NovelUiState(
     val navigationRequest: BrowserNavigationRequest? = null,
     val canGoBack: Boolean = false,
     val canGoForward: Boolean = false,
-    val settingsExpanded: Boolean = false,
     val isPageLoading: Boolean = false,
     val pageProgress: Int = 0,
     /** Enables automatic viewport translation; the bottom action toggles it. */
@@ -89,7 +88,6 @@ data class NovelUiState(
     val isTranslating: Boolean = false,
     val completedInRun: Int = 0,
     val totalInRun: Int = 0,
-    val statusMessage: String = "輸入網址或搜尋文字",
     val failure: TranslationFailure? = null,
     val retryNotice: RetryNotice? = null,
     val pageNotice: PageNotice? = null,

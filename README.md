@@ -28,7 +28,7 @@
 
 「GPU 加速（實驗）」預設關閉，實際支援與效能依裝置 OpenCL 驅動而定；GPU 載入失敗時會通知並改用 CPU。設定頁會顯示最近一次的讀取與生成 tok/s。模型於首次翻譯時載入，記憶體壓力通知達背景等級時卸載，之後需要時再載入。
 
-本地推論目前僅建置 `arm64-v8a`。首次建置需網路下載 llama.cpp submodule 與 OpenCL headers；在 repository 根目錄先執行：
+本地推論目前僅建置 `arm64-v8a`，且 CPU 需支援 i8mm 指令集；不支援的手機會顯示提示，請改用其他翻譯方式。首次建置需網路下載 llama.cpp submodule 與 OpenCL headers；在 repository 根目錄先執行：
 
 ```powershell
 git submodule update --init --recursive

@@ -6,6 +6,8 @@ from typing import Any, Iterable
 from .glossary import GlossaryTerm
 from .models import PrecedingContextItem, TranslationContentType
 
+#: Bump whenever a prompt or output rule changes, so old translations expire.
+PROMPT_REVISION = 1
 
 _PROFILE_INSTRUCTIONS: dict[TranslationContentType, str] = {
     TranslationContentType.NOVEL: (

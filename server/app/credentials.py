@@ -7,15 +7,12 @@ from pathlib import Path
 
 from cryptography.fernet import Fernet, InvalidToken
 
+from .errors import ServiceError
 from .models import TranslationProvider
 
 
-class CredentialStoreError(Exception):
-    def __init__(self, status_code: int, code: str, message: str) -> None:
-        super().__init__(message)
-        self.status_code = status_code
-        self.code = code
-        self.message = message
+class CredentialStoreError(ServiceError):
+    pass
 
 
 class ProviderCredentialStore:

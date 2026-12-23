@@ -9,6 +9,7 @@ from uuid import uuid4
 import httpx
 
 from .config import Settings
+from .errors import ServiceError
 from .glossary import GlossaryTerm
 from .lm_studio import (
     LMStudioError,
@@ -51,7 +52,7 @@ _BATCH_ABORTING_CHATGPT_WEB_ERROR_CODES = frozenset(
 )
 
 
-class ChatGPTWebProviderError(Exception):
+class ChatGPTWebProviderError(ServiceError):
     def __init__(
         self,
         status_code: int,
@@ -60,10 +61,7 @@ class ChatGPTWebProviderError(Exception):
         *,
         raw_content: str | None = None,
     ) -> None:
-        super().__init__(message)
-        self.status_code = status_code
-        self.code = code
-        self.message = message
+        super().__init__(status_code, code, message)
         self.raw_content = raw_content
 
 

@@ -9,6 +9,7 @@ import httpx
 
 from .config import Settings
 from .credentials import ProviderCredentialStore
+from .errors import ServiceError
 from .glossary import GlossaryTerm
 from .lm_studio import (
     LMStudioError,
@@ -142,7 +143,7 @@ _GEMINI_DEFAULT_TEMPERATURE_MODEL_PATTERN = re.compile(
 )
 
 
-class CloudProviderError(Exception):
+class CloudProviderError(ServiceError):
     def __init__(
         self,
         status_code: int,
@@ -153,10 +154,7 @@ class CloudProviderError(Exception):
         upstream_status_code: int | None = None,
         upstream_body: str | None = None,
     ) -> None:
-        super().__init__(message)
-        self.status_code = status_code
-        self.code = code
-        self.message = message
+        super().__init__(status_code, code, message)
         self.raw_content = raw_content
         self.upstream_status_code = upstream_status_code
         self.upstream_body = upstream_body
@@ -846,11 +844,11 @@ def _extract_chat_completions_text(payload: Any, *, provider_name: str) -> str:
         if combined.strip():
             text = combined
     finish_reason = choice.get("finish_reason") if isinstance(choice, dict) else None
-    if finish_reason == "length":
+    if finish_reason not in (None, "stop"):
         raise CloudProviderError(
             502,
             "incomplete_cloud_provider_response",
-            f"{provider_name} stopped before completing the translation",
+            f"{provider_name} did not finish the translation normally",
             raw_content=text,
         )
     if text is not None:

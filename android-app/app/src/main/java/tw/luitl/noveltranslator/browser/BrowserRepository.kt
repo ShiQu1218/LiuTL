@@ -154,33 +154,6 @@ class BrowserRepository private constructor(
         )
     }
 
-    suspend fun addBookmark(title: String, url: String): BrowserSession {
-        val cleanUrl = url.trim()
-        require(cleanUrl.isNotEmpty()) { "書籤網址不可空白" }
-        return mutate { current ->
-            val cleanTitle = normalizedTitle(title, cleanUrl)
-            val existing = current.bookmarks.firstOrNull { it.url == cleanUrl }
-            if (existing != null) {
-                current.copy(
-                    bookmarks = current.bookmarks.map { bookmark ->
-                        if (bookmark.id == existing.id) bookmark.copy(title = cleanTitle) else bookmark
-                    },
-                )
-            } else {
-                current.copy(
-                    bookmarks = current.bookmarks + Bookmark(
-                        id = nextId(
-                            prefix = "bookmark",
-                            usedIds = current.bookmarks.mapTo(mutableSetOf()) { it.id },
-                        ),
-                        title = cleanTitle,
-                        url = cleanUrl,
-                    ),
-                )
-            }
-        }
-    }
-
     suspend fun removeBookmark(bookmarkId: String): BrowserSession = mutate { current ->
         current.copy(bookmarks = current.bookmarks.filterNot { it.id == bookmarkId })
     }

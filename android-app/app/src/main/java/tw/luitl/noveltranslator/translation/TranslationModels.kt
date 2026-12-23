@@ -336,38 +336,6 @@ fun sha256(value: String): String {
 private const val HEX_DIGITS = "0123456789abcdef"
 
 object ParagraphPrioritizer {
-    fun select(
-        paragraphs: List<PageParagraph>,
-        prefetchCount: Int,
-    ): List<PageParagraph> {
-        if (paragraphs.isEmpty()) return emptyList()
-
-        var alreadyOrdered = true
-        for (index in 1 until paragraphs.size) {
-            if (paragraphs[index - 1].index > paragraphs[index].index) {
-                alreadyOrdered = false
-                break
-            }
-        }
-        val ordered = if (alreadyOrdered) {
-            paragraphs
-        } else {
-            paragraphs.sortedBy(PageParagraph::index)
-        }
-        val visible = ordered.filter(PageParagraph::isVisible)
-        if (visible.isEmpty()) return ordered.take(prefetchCount.coerceAtLeast(1))
-
-        val visibleIds = visible.mapTo(mutableSetOf(), PageParagraph::id)
-        val lastVisibleIndex = visible.last().index
-        val prefetched = ordered
-            .asSequence()
-            .filter { it.index > lastVisibleIndex }
-            .take(prefetchCount.coerceAtLeast(0))
-            .toList()
-
-        return visible + prefetched.filterNot { it.id in visibleIds }
-    }
-
     data class NearestSelection(
         val candidates: List<PageParagraph>,
         val remainingAheadCount: Int,

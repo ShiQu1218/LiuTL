@@ -115,7 +115,7 @@ def test_tailscale_configuration_uses_loopback_api_and_magicdns(
         "\n".join(
             (
                 "APP_HOST=127.0.0.1",
-                "APP_PORT=8788",
+                "APP_PORT=8788  # api",
                 "API_EXPOSURE_HOST=translator.example-tailnet.ts.net",
                 f"API_BEARER_TOKEN={'x' * 32}",
                 "TAILSCALE_SERVE_ENABLED=true",

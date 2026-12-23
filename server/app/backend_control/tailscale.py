@@ -11,6 +11,8 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any, Final
 
+from dotenv import dotenv_values
+
 from ..config import MIN_REMOTE_BEARER_TOKEN_LENGTH
 
 _DOMAIN_PATTERN: Final = re.compile(
@@ -285,26 +287,7 @@ def _is_owned_serve_config(
 
 
 def _load_environment_file(path: Path) -> dict[str, str]:
-    if not path.is_file():
-        return {}
-    values: dict[str, str] = {}
-    for raw_line in path.read_text(encoding="utf-8").splitlines():
-        line = raw_line.strip()
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        key, value = line.split("=", maxsplit=1)
-        normalized_key = key.strip().upper()
-        if not normalized_key:
-            continue
-        normalized_value = value.strip()
-        if (
-            len(normalized_value) >= 2
-            and normalized_value[0] in {"'", '"'}
-            and normalized_value[-1] == normalized_value[0]
-        ):
-            normalized_value = normalized_value[1:-1]
-        values[normalized_key] = normalized_value
-    return values
+    return {key.upper(): value or "" for key, value in dotenv_values(path).items()}
 
 
 def _configured_value(name: str, values: dict[str, str]) -> str | None:

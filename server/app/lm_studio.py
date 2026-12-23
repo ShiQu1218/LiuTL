@@ -10,6 +10,7 @@ from typing import Any
 import httpx
 
 from .config import Settings
+from .errors import ServiceError
 from .glossary import GlossaryCandidate, GlossaryTerm
 from .models import (
     MODEL_ID_MAX_LENGTH,
@@ -68,12 +69,8 @@ _SPLITTABLE_ERROR_CODES = frozenset(
 _BATCH_ABORTING_ERROR_CODES = frozenset({"lm_studio_unavailable", "lm_studio_timeout"})
 
 
-class LMStudioError(Exception):
-    def __init__(self, status_code: int, code: str, message: str) -> None:
-        super().__init__(message)
-        self.status_code = status_code
-        self.code = code
-        self.message = message
+class LMStudioError(ServiceError):
+    pass
 
 
 class LMStudioClient:
@@ -997,9 +994,11 @@ _LEADING_TRANSLATION_LABEL = re.compile(
     r"translation|translated\s+text)\s*[:：]\s*",
     flags=re.IGNORECASE,
 )
+# A source such as ``Interpreter: Hello`` legitimately translates to ``翻譯：你好``.
+_SOURCE_LABEL = re.compile(r"^\s*[^\n:：]{1,40}[:：]")
 _TRAILING_TRANSLATOR_NOTE = re.compile(
     r"(?:\r?\n)+\s*(?:[（(【[]\s*)?"
-    r"(?:譯者?註|翻譯註解|註解|備註|說明|translator['’]?s\s+note|note|explanation)"
+    r"(?:譯者?註|翻譯註解|translator['’]?s\s+note)"
     r"\s*[:：]",
     flags=re.IGNORECASE,
 )
@@ -1016,7 +1015,7 @@ def _clean_translation_text(translated_text: str, source_text: str) -> str:
     fenced = _TRANSLATION_FENCE.fullmatch(text)
     if fenced is not None and _TRANSLATION_FENCE.fullmatch(source_text) is None:
         text = fenced.group(1)
-    if _LEADING_TRANSLATION_LABEL.match(source_text) is None:
+    if _SOURCE_LABEL.match(source_text) is None:
         text = _LEADING_TRANSLATION_LABEL.sub("", text, count=1)
     if _TRAILING_TRANSLATOR_NOTE.search(source_text) is None:
         note = _TRAILING_TRANSLATOR_NOTE.search(text)

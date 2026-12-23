@@ -95,7 +95,7 @@ docker compose start translator-server
 ## 模型或提示升級
 
 1. 保留既有快取，不需先刪除。
-2. 更新模型設定；若翻譯提示有變，遞增 `server/.env` 的 `PROMPT_VERSION`。
+2. 更新模型設定；程式內的翻譯提示更新時會自動換用新快取，不需修改 `server/.env`；想手動讓舊譯文失效時才遞增 `PROMPT_VERSION`。
 3. 重啟 API，確認 `/health` 的 `cacheNamespace` 已改變，且 `/ready` 成功。
 4. 讓 App 保持 Tailscale 連線後重開固定樣本章節；App 會以新 namespace 隔離 Room 舊譯文，同一段落應重新翻譯。
 5. 確認 server 回覆新 namespace／model，舊 server key 不會誤命中。

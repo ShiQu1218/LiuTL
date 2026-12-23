@@ -231,48 +231,6 @@ class TranslationModelsTest {
     }
 
     @Test
-    fun `visible paragraphs precede following prefetch paragraphs`() {
-        val paragraphs = (0..6).map { index ->
-            PageParagraph(
-                id = "p$index",
-                text = "text $index",
-                index = index,
-                isVisible = index in 2..3,
-            )
-        }
-
-        val selected = ParagraphPrioritizer.select(paragraphs, prefetchCount = 2)
-
-        assertEquals(listOf("p2", "p3", "p4", "p5"), selected.map { it.id })
-    }
-
-    @Test
-    fun `paragraph prioritizer preserves index order for unsorted input`() {
-        val paragraphs = listOf(
-            PageParagraph("p4", "text 4", 4, isVisible = false),
-            PageParagraph("p2", "text 2", 2, isVisible = true),
-            PageParagraph("p3", "text 3", 3, isVisible = false),
-            PageParagraph("p1", "text 1", 1, isVisible = true),
-        )
-
-        val selected = ParagraphPrioritizer.select(paragraphs, prefetchCount = 2)
-
-        assertEquals(listOf("p1", "p2", "p3", "p4"), selected.map { it.id })
-    }
-
-    @Test
-    fun `top paragraphs are prefetched when viewport detection is empty`() {
-        val paragraphs = (0..4).map { index ->
-            PageParagraph("p$index", "text $index", index, isVisible = false)
-        }
-
-        assertEquals(
-            listOf("p0", "p1", "p2"),
-            ParagraphPrioritizer.select(paragraphs, prefetchCount = 3).map { it.id },
-        )
-    }
-
-    @Test
     fun `batches stay below server character limit`() {
         val paragraphs = (0 until 8).map { index ->
             PageParagraph("p$index", "x".repeat(4_000), index, isVisible = true)
