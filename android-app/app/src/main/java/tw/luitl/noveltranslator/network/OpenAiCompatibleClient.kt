@@ -499,8 +499,10 @@ private val LEADING_TRANSLATION_LABEL = Regex(
     "^\\s*(?:(?:以下(?:是|為)?\\s*)?(?:翻譯(?:結果|內容|文本)?|譯文)|translation|translated\\s+text)\\s*[:：]\\s*",
     RegexOption.IGNORE_CASE,
 )
+/** A source such as "Interpreter: Hello" legitimately translates to "翻譯：你好". */
+private val SOURCE_LABEL = Regex("^\\s*[^\\n:：]{1,40}[:：]")
 private val TRAILING_TRANSLATOR_NOTE = Regex(
-    "(?:\\r?\\n)+\\s*(?:[（(【\\[]\\s*)?(?:譯者?註|翻譯註解|註解|備註|說明|translator['’]?s\\s+note|note|explanation)\\s*[:：]",
+    "(?:\\r?\\n)+\\s*(?:[（(【\\[]\\s*)?(?:譯者?註|翻譯註解|translator['’]?s\\s+note)\\s*[:：]",
     RegexOption.IGNORE_CASE,
 )
 private val TRANSLATION_FENCE = Regex(
@@ -513,7 +515,7 @@ internal fun cleanTranslationText(translated: String, source: String): String {
     var text = translated
     val fenced = TRANSLATION_FENCE.matchEntire(text)
     if (fenced != null && TRANSLATION_FENCE.matchEntire(source) == null) text = fenced.groupValues[1]
-    if (LEADING_TRANSLATION_LABEL.find(source)?.range?.first != 0) {
+    if (SOURCE_LABEL.find(source) == null) {
         text = LEADING_TRANSLATION_LABEL.find(text)?.takeIf { it.range.first == 0 }
             ?.let { text.removeRange(it.range) } ?: text
     }

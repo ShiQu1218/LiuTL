@@ -917,6 +917,19 @@ def test_cache_namespace_changes_with_model_and_prompt_version(tmp_path: Path) -
     assert "qwen" not in original
 
 
+def test_prompt_revision_expires_both_caches_without_env_changes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def keys() -> tuple[str, str]:
+        identity = cache_module.CacheIdentity("chapter", "model", "1", "ja", "zh-TW", "text")
+        return build_cache_namespace("model", "1"), identity.key
+
+    before = keys()
+    monkeypatch.setattr(cache_module, "PROMPT_REVISION", 999)
+
+    assert all(old != new for old, new in zip(before, keys(), strict=True))
+
+
 def test_cache_namespace_changes_with_cache_schema(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

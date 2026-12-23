@@ -18,6 +18,8 @@
 
 Debug APK 位於 `app/build/outputs/apk/debug/app-debug.apk`。
 
+修改 `WebScripts.kt` 後，另執行 `python web-tests/test_web_scripts.py`，用真的瀏覽器驗證頁面腳本（需要 `pip install playwright`，以及 Chrome 或 `playwright install chromium`）。
+
 Debug APK 是 debuggable，只用於開發。已簽章的 release APK 由推送 `v*` tag 觸發的 GitHub Actions 產生，簽章 secrets 與 keystore 建立方式見 [`docs/deployment.md`](../docs/deployment.md#release-apk-與-github-release)。
 
 ## 使用方式

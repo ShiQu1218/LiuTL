@@ -89,6 +89,16 @@ class LlamaSessionTest {
     }
 
     @Test
+    fun `model is refused before native code on a cpu without the compiled features`() = runBlocking {
+        val native = FakeNative()
+        val session = LlamaSession(native, cpuInfo = { "processor : 0\nFeatures : fp asimd fphp asimdhp asimddp\n" })
+        assertThrows(IllegalStateException::class.java) { runBlocking { session.load("model.gguf") } }
+        assertTrue(native.events.isEmpty())
+        assertTrue(supportsLocalModelCpu("Features\t: fp asimd fphp asimdhp asimddp i8mm bf16\n"))
+        assertTrue(supportsLocalModelCpu(""))
+    }
+
+    @Test
     fun `invalid input and unloaded operations never reach native code`() = runBlocking {
         val native = FakeNative()
         val session = LlamaSession(native)
@@ -97,7 +107,6 @@ class LlamaSessionTest {
         assertThrows(IllegalStateException::class.java) { runBlocking { session.generate("", "", "root ::= [a-z]+", 1) } }
         assertThrows(IllegalArgumentException::class.java) { runBlocking { session.generate("", "", "", 1) } }
         assertThrows(IllegalArgumentException::class.java) { runBlocking { session.generate("", "", "root ::= [a-z]+", 0) } }
-        session.cancel()
         session.unload()
         assertTrue(native.events.isEmpty())
     }

@@ -140,30 +140,93 @@ internal object WebScripts {
             .replace(/[ \t]+/g, ' ')
             .replace(/\n{3,}/g, '\n\n')
             .trim();
+          // innerText needs a rendered node, and a translated node also contains our own text.
+          // Rebuild the text of a detached copy with the same line breaks innerText gives.
+          const textOfDetachedCopy = (clone, node) => {
+            const keepsLineBreaks = getComputedStyle(node).whiteSpace.startsWith('pre');
+            const walker = document.createTreeWalker(clone, NodeFilter.SHOW_TEXT);
+            while (!keepsLineBreaks && walker.nextNode()) {
+              walker.currentNode.nodeValue = walker.currentNode.nodeValue.replace(/[ \t\r\n\f]+/g, ' ');
+            }
+            clone.querySelectorAll('script,style,template').forEach(hidden => hidden.remove());
+            clone.querySelectorAll('br').forEach(br => br.replaceWith('\n'));
+            const text = clone.textContent || '';
+            return keepsLineBreaks ? text : text.replace(/ *\n */g, '\n');
+          };
+          // Text read before our translation was inserted. Reading it again must give the same
+          // text, because its hash identifies the paragraph in every cache.
+          const knownTexts = window.__ntKnownTexts || (window.__ntKnownTexts = new WeakMap());
           const textForTranslation = (node) => {
             // A failed mark has no text of its own, so it must not force the clone path.
-            if (!node.querySelector('a[href]:not(.nt-failed-retry), .nt-translation:not(.nt-failed-retry)')) {
-              return normalizeText(node.innerText || node.textContent || '');
+            const isTranslated = node.querySelector('.nt-translation:not(.nt-failed-retry)') !== null;
+            if (!isTranslated && !node.querySelector('a[href]:not(.nt-failed-retry)')) {
+              const text = normalizeText(node.innerText || node.textContent || '');
+              knownTexts.set(node, { raw: node.textContent, text });
+              return text;
             }
             const clone = node.cloneNode(true);
             clone.querySelectorAll('.nt-translation').forEach(translated => translated.remove());
+            const known = knownTexts.get(node);
+            if (isTranslated && known && known.raw === clone.textContent) return known.text;
             clone.querySelectorAll('a[href]').forEach((link, index) => {
               link.before(document.createTextNode('[[NT_LINK_' + index + '_START]]'));
               link.after(document.createTextNode('[[NT_LINK_' + index + '_END]]'));
             });
-            return normalizeText(clone.innerText || clone.textContent || '');
+            return normalizeText(textOfDetachedCopy(clone, node));
+          };
+          const maxParagraphChars = 12000;
+          // Some sites put a whole chapter in one element and separate paragraphs with <br><br>.
+          // Wrap each run between those breaks so it can be translated on its own.
+          // shortcut: a run with no <br> at all stays too long and is skipped; split sentences if seen.
+          const splitAtLineBreaks = (node) => {
+            let container = node;
+            while (container.children.length === 1 && container.firstElementChild.tagName !== 'BR' &&
+                Array.from(container.childNodes).every(child =>
+                  child === container.firstElementChild || !(child.nodeValue || '').trim())) {
+              container = container.firstElementChild;
+            }
+            const runsBetween = (minimumBreaks) => {
+              const runs = [[]];
+              let separator = [];
+              let breaks = 0;
+              for (const child of Array.from(container.childNodes)) {
+                const isBreak = child.nodeName === 'BR';
+                if (isBreak || (child.nodeType !== Node.ELEMENT_NODE && !(child.nodeValue || '').trim())) {
+                  separator.push(child);
+                  if (isBreak) breaks += 1;
+                  continue;
+                }
+                const run = runs[runs.length - 1];
+                if (breaks >= minimumBreaks && run.length > 0) {
+                  runs.push([child]);
+                } else {
+                  run.push(...(run.length > 0 ? separator : []), child);
+                }
+                separator = [];
+                breaks = 0;
+              }
+              return runs;
+            };
+            let runs = runsBetween(2);
+            if (runs.length < 2) runs = runsBetween(1);
+            if (runs.length < 2) return [];
+            return runs.map(run => {
+              const part = document.createElement('span');
+              run[0].before(part);
+              part.append(...run);
+              return part;
+            });
           };
           const prepared = [];
           const seenIds = new Set();
-          for (const node of nodes) {
-            if (prepared.length >= 800) break;
-            if (node.closest(blocked)) continue;
-            const containingHeader = node.closest('header');
-            if (containingHeader && !containingHeader.closest(contentRootSelector)) continue;
-            if (node.closest('button,[role="button"],[contenteditable="true"]')) continue;
-            if (node.classList.contains('nt-translation') || node.closest('.nt-translation')) continue;
+          const prepare = (node) => {
+            if (prepared.length >= 800) return;
             const text = textForTranslation(node);
-            if (text.length === 0 || text.length > 12000) continue;
+            if (text.length === 0) return;
+            if (text.length > maxParagraphChars) {
+              splitAtLineBreaks(node).forEach(prepare);
+              return;
+            }
             let id = node.getAttribute('data-nt-paragraph-id');
             if (!id || !validParagraphId.test(id) || seenIds.has(id) ||
                 assignedIdCounts.get(id) !== 1) {
@@ -175,6 +238,14 @@ internal object WebScripts {
             }
             seenIds.add(id);
             prepared.push({ node, id, text });
+          };
+          for (const node of nodes) {
+            if (node.closest(blocked)) continue;
+            const containingHeader = node.closest('header');
+            if (containingHeader && !containingHeader.closest(contentRootSelector)) continue;
+            if (node.closest('button,[role="button"],[contenteditable="true"]')) continue;
+            if (node.classList.contains('nt-translation') || node.closest('.nt-translation')) continue;
+            prepare(node);
           }
 
           // Finish all DOM writes before reading layout. Interleaving setAttribute with

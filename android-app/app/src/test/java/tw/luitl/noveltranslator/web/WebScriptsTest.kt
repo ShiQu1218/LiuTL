@@ -111,7 +111,7 @@ class WebScriptsTest {
     fun `paragraph extraction caps work and batches layout reads after writes`() {
         val script = WebScripts.extractParagraphs
 
-        assertTrue(script.contains("if (prepared.length >= 800) break"))
+        assertTrue(script.contains("if (prepared.length >= 800) return"))
         assertTrue(script.indexOf("prepared.push") < script.indexOf("for (const item of prepared)"))
         assertTrue(
             script.indexOf("for (const item of prepared)") <
@@ -218,10 +218,6 @@ class WebScriptsTest {
         // The label lives in CSS ::after, which innerText and textContent never include.
         assertFalse(mark.contains("mark.textContent ="))
         assertTrue(mark.contains(".nt-failed-retry::after"))
-        assertTrue(
-            WebScripts.extractParagraphs.contains(
-                "node.querySelector('a[href]:not(.nt-failed-retry), .nt-translation:not(.nt-failed-retry)')",
-            ),
-        )
+        // web-tests/test_web_scripts.py checks the extracted text itself in a real browser.
     }
 }

@@ -979,6 +979,20 @@ def _openrouter_post(tmp_path: Path, handler: Any) -> httpx.Response:
         )
 
 
+def test_openrouter_reply_cut_by_a_content_filter_is_not_a_translation(
+    tmp_path: Path,
+) -> None:
+    async def handler(_: httpx.Request) -> httpx.Response:
+        reply = _chat_completion_ok().json()
+        reply["choices"][0]["finish_reason"] = "content_filter"
+        return httpx.Response(200, json=reply)
+
+    response = _openrouter_post(tmp_path, handler)
+
+    assert response.status_code == 502
+    assert response.json()["error"]["code"] == "incomplete_cloud_provider_response"
+
+
 def test_openrouter_retries_without_response_format_when_no_endpoint_supports_it(
     tmp_path: Path,
 ) -> None:

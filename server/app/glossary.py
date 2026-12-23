@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Iterable, Sequence
 from urllib.parse import parse_qsl, unquote, urlsplit
 
+from .errors import ServiceError
 from .models import (
     GlossaryTermRequest,
     GlossaryTermStatus,
@@ -95,12 +96,8 @@ _NOVEL_IDENTIFIER_QUERY_KEYS = {
 }
 
 
-class GlossaryStoreError(Exception):
-    def __init__(self, status_code: int, code: str, message: str) -> None:
-        super().__init__(message)
-        self.status_code = status_code
-        self.code = code
-        self.message = message
+class GlossaryStoreError(ServiceError):
+    pass
 
 
 @dataclass(frozen=True, slots=True)

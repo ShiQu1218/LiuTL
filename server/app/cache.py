@@ -9,6 +9,8 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .prompts import PROMPT_REVISION
+
 CACHE_SCHEMA_VERSION = 2
 CACHE_NAMESPACE_VERSION = 2
 # Expired rows are purged at startup and then at most this often on writes.
@@ -33,6 +35,7 @@ def build_cache_namespace(
         "namespaceVersion": CACHE_NAMESPACE_VERSION,
         "cacheSchemaVersion": CACHE_SCHEMA_VERSION,
         "model": model,
+        "promptRevision": PROMPT_REVISION,
         "promptVersion": prompt_version,
     }
     if translation_context_key:
@@ -71,6 +74,7 @@ class CacheIdentity:
             "version": CACHE_SCHEMA_VERSION,
             "chapterKey": self.chapter_key,
             "model": self.model,
+            "promptRevision": PROMPT_REVISION,
             "promptVersion": self.prompt_version,
             "sourceLanguage": self.source_language,
             "targetLanguage": self.target_language,

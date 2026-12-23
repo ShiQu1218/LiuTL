@@ -333,6 +333,9 @@ class OpenAiCompatibleClientTest {
             parseOpenAiTranslations("a: 翻譯：甲\nb: \"乙\"", expected),
         )
         assertEquals("正文", cleanTranslationText("正文\n\n譯註：補充", "Body"))
+        val skill = "技能：火球\n說明：燒傷敵人"
+        assertEquals(skill, cleanTranslationText(skill, "Skill: Fireball\nDescription: burns"))
+        assertEquals("翻譯：你好", cleanTranslationText("翻譯：你好", "通訳：こんにちは"))
         assertFalse(runCatching { parseOpenAiTranslations("{\"a\":\"甲\"}", expected) }.isSuccess)
     }
 

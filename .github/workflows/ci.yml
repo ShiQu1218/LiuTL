@@ -63,6 +63,20 @@ jobs:
           chmod +x gradlew
           ./gradlew --no-daemon :app:assembleDebug
 
+  web-script-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+      # The test falls back to the Chrome preinstalled on the runner, so no browser is downloaded.
+      - name: Run the page scripts in a real browser
+        run: |
+          pip install "playwright>=1.52,<2"
+          python android-app/web-tests/test_web_scripts.py
+
   server-tests-matrix:
     name: server-tests (${{ matrix.python-version }})
     runs-on: ubuntu-latest

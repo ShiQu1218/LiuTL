@@ -92,6 +92,23 @@ def test_parser_accepts_conservative_labelled_fallback_and_ignores_commentary() 
     ).translations == {"segment-0": "第一段譯文", "segment-1": "第二段譯文"}
 
 
+@pytest.mark.parametrize(
+    ("source", "translated"),
+    [
+        ("Skill: Fireball\nDescription: burns", "技能：火球\n說明：燒傷敵人"),
+        ("通訳：こんにちは", "翻譯：你好"),
+    ],
+)
+def test_parser_keeps_labels_that_belong_to_the_novel(
+    source: str, translated: str
+) -> None:
+    content = model_content([{"id": "segment-0", "text": translated}])
+
+    assert parse_translation_result(content, {"segment-0": source}).translations == {
+        "segment-0": translated
+    }
+
+
 def test_parser_preserves_note_text_when_source_contains_a_note() -> None:
     content = model_content(
         [{"id": "segment-0", "text": "操作說明。\nNote: 請勿關閉電源。"}]

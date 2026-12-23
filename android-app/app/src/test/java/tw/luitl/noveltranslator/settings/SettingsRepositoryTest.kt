@@ -228,11 +228,13 @@ class SettingsRepositoryTest {
         val store = MemorySettingsStore(AppSettings(serverBaseUrl = "https://translate.example.com/", translationProvider = TranslationProvider.LOCAL_SERVER))
         val firstRepository = SettingsRepository(store)
 
-        firstRepository.saveTranslationSettings(
-            translationModel = "local-model",
-            sourceLanguage = "ja",
-            targetLanguage = "zh-Hant-TW",
-            displayMode = TranslationDisplayPreference.ORIGINAL,
+        firstRepository.save(
+            firstRepository.settings.first().copy(
+                translationModel = "local-model",
+                sourceLanguage = "ja",
+                targetLanguage = "zh-Hant-TW",
+                displayMode = TranslationDisplayPreference.ORIGINAL,
+            ),
         )
 
         val reloaded = SettingsRepository(store).settings.first()
@@ -245,12 +247,7 @@ class SettingsRepositoryTest {
     @Test
     fun `simplified chinese target language zh-CN survives repository recreation`() = runTest {
         val store = MemorySettingsStore()
-        SettingsRepository(store).saveTranslationSettings(
-            translationModel = "",
-            sourceLanguage = "auto",
-            targetLanguage = "zh-CN",
-            displayMode = TranslationDisplayPreference.BILINGUAL,
-        )
+        SettingsRepository(store).save(AppSettings(targetLanguage = "zh-CN"))
 
         val reloaded = SettingsRepository(store).settings.first()
         assertEquals("zh-CN", reloaded.targetLanguage)

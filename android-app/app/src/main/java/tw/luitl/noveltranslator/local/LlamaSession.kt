@@ -1,5 +1,6 @@
 package tw.luitl.noveltranslator.local
 
+import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -20,7 +21,10 @@ data class LlamaStats(
     val genTokensPerSec: Double,
 )
 
-class LlamaSession internal constructor(private val native: LlamaNativeApi) {
+class LlamaSession internal constructor(
+    private val native: LlamaNativeApi,
+    private val cpuInfo: () -> String = { "" },
+) {
     private val mutex = Mutex()
     private val stateLock = Any()
     private var handle = 0L
@@ -42,6 +46,9 @@ class LlamaSession internal constructor(private val native: LlamaNativeApi) {
         mutex.withLock {
             val requested = Model(path, useGpu, nCtx, nThreads)
             if (model == requested) return@withLock
+            check(supportsLocalModelCpu(cpuInfo())) {
+                "此手機的處理器不支援本地模型（需要 i8mm 指令集），請改用其他翻譯方式"
+            }
             free()
             val loaded = native.nativeLoad(path, nCtx, nThreads, if (useGpu) 99 else 0)
             check(loaded != 0L) { "Native model load returned an invalid handle" }
@@ -109,10 +116,6 @@ class LlamaSession internal constructor(private val native: LlamaNativeApi) {
         if (stats != null) _stats.value = stats.toLlamaStats()
     }
 
-    fun cancel() = synchronized(stateLock) {
-        if (activeGeneration != null) native.nativeCancel(handle)
-    }
-
     suspend fun countTokens(text: String): Int = withContext(Dispatchers.Default) {
         mutex.withLock {
             check(handle != 0L) { "No model is loaded" }
@@ -130,8 +133,22 @@ class LlamaSession internal constructor(private val native: LlamaNativeApi) {
     private data class Model(val path: String, val useGpu: Boolean, val nCtx: Int, val nThreads: Int)
 
     companion object {
-        val instance: LlamaSession by lazy { LlamaSession(LlamaNative) }
+        val instance: LlamaSession by lazy {
+            LlamaSession(LlamaNative, cpuInfo = { runCatching { File("/proc/cpuinfo").readText() }.getOrDefault("") })
+        }
     }
+}
+
+/**
+ * The native library is compiled for the CPU features in cpp/CMakeLists.txt; running it without
+ * them kills the app with an illegal instruction. An unreadable feature list is not a refusal.
+ */
+internal fun supportsLocalModelCpu(cpuInfo: String): Boolean {
+    val features = cpuInfo.lineSequence()
+        .filter { it.startsWith("Features") }
+        .map { it.substringAfter(':').trim().split(' ') }
+        .toList()
+    return features.all { it.containsAll(listOf("asimdhp", "asimddp", "i8mm")) }
 }
 
 private const val LIVE_STATS_INTERVAL_MS = 500L

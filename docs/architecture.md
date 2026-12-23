@@ -161,6 +161,7 @@ SHA-256({ version: 2,
           chapterKey,
           model,
           promptVersion,
+          promptRevision,
           sourceLanguage,
           targetLanguage,
           sourceText })
@@ -168,8 +169,8 @@ SHA-256({ version: 2,
 
 - `chapterKey` 與完整來源文字都入鍵；同章修文只會讓異動文字 miss，同文出現在不同章則各自保存。
 - 段落 index／request item `id` 只用於回覆排序與回寫當次頁面，不單獨決定快取。
-- `model`、`sourceLanguage`、`targetLanguage`、`PROMPT_VERSION` 或 schema version 改變都會隔離舊資料。
-- 伺服器的 `cacheNamespace` 由模型、`PROMPT_VERSION` 與 server cache schema version 雜湊而成，不包含提示詞原文。App 只把它當不透明值，並驗證 `sha256:<64 個 hex>` 格式。
+- `model`、`sourceLanguage`、`targetLanguage`、`PROMPT_VERSION`、程式內的 `PROMPT_REVISION` 或 schema version 改變都會隔離舊資料。
+- 伺服器的 `cacheNamespace` 由模型、`PROMPT_VERSION`、`PROMPT_REVISION` 與 server cache schema version 雜湊而成，不包含提示詞原文。App 只把它當不透明值，並驗證 `sha256:<64 個 hex>` 格式。
 - `/health` 回傳伺服器設定的預設 `model` 與其 namespace；其他選定模型由 `/v1/models` 找出對應 namespace。模型清單是 configured default 與 LM Studio 公告模型的去重聯集，因此預設模型即使暫時未公告仍會列出；實際可用性由 `/ready` 或翻譯 request 驗證。成功的 namespace 會依伺服器與模型保存於 Room metadata，並在 process 記憶體快取 30 秒。
 - POST 回覆的 `model` 必須與 request 相同。回覆 namespace 若與本批預期不同，App 會持久確認新值、丟棄該批結果並自動重試一次；若仍持續變動才停止，避免跨版本混存。
 - namespace endpoint 暫時不可達時，App 可用該伺服器與模型最近成功保存的 namespace 顯示離線 Room 快取；恢復連線後重新確認。

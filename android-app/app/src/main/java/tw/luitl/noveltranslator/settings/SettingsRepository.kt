@@ -479,22 +479,6 @@ class SettingsRepository private constructor(
 
     fun normalize(settings: AppSettings): AppSettings = validateSettings(settings)
 
-    suspend fun saveTranslationSettings(
-        translationModel: String,
-        sourceLanguage: String,
-        targetLanguage: String,
-        displayMode: TranslationDisplayPreference,
-    ): AppSettings {
-        return save(
-            settings.first().copy(
-                translationModel = translationModel,
-                sourceLanguage = sourceLanguage,
-                targetLanguage = targetLanguage,
-                displayMode = displayMode,
-            ),
-        )
-    }
-
     suspend fun reset(): AppSettings = AppSettings().also { store.write(it) }
 }
 

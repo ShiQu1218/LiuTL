@@ -88,7 +88,7 @@
 - [ ] 切換來源語言或目標語言後，App 與 server 都不命中其他語言組合的譯文；切回原組合時可再次命中。
 - [ ] 切換 API Base URL 後，App 不命中另一伺服器的 Room cache；切回原 Base URL 可再次命中。
 - [ ] 本機、Gemini、OpenAI、xAI、OpenRouter 與 ChatGPT Web 使用同一伺服器 Base URL 但不同 provider namespace；同名模型或相同原文不會跨服務誤命中，切回原服務可重用該服務快取。
-- [ ] 修改系統提示並提高 `PROMPT_VERSION` 後，`/health` 的預設模型 namespace 及 `/v1/models` 各模型 namespace 都改變，App 與 server 不誤用舊提示譯文。
+- [ ] 修改系統提示並提高程式內的 `PROMPT_REVISION`（或手動提高 `PROMPT_VERSION`）後，`/health` 的預設模型 namespace 及 `/v1/models` 各模型 namespace 都改變，App 與 server 不誤用舊提示譯文。
 - [ ] 翻譯進行中若 POST 回覆 namespace 與所選模型最近確認值不同，App 不寫入第一個不一致批次、持久保存新 namespace 並自動重試一次；反覆變動時才停止且不跨 namespace 混存。
 - [ ] API 暫時離線時，App 可用該 Base URL 與模型最近成功的 namespace 顯示既有 Room 譯文；恢復連線後重新確認 namespace。
 - [ ] App 清除「翻譯快取」後，連線、模型、語言、分頁與書籤設定仍保留；重開章節可由 server cache 重新取得而不呼叫 LLM。

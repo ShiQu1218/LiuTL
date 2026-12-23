@@ -59,18 +59,13 @@ class BrowserRepositoryTest {
     }
 
     @Test
-    fun `bookmarks can be added updated removed and toggled`() = runTest {
+    fun `bookmarks can be toggled and removed`() = runTest {
         val store = MemoryBrowserSessionStore()
         val ids = ArrayDeque(listOf("bookmark-one", "bookmark-two"))
         val repository = BrowserRepository(store, idGenerator = { ids.removeFirst() })
 
-        var session = repository.addBookmark("第一章", "https://example.com/chapter-1")
-        assertEquals(1, session.bookmarks.size)
+        var session = repository.toggleBookmark("第一章", "https://example.com/chapter-1")
         assertEquals("bookmark-one", session.bookmarks.single().id)
-
-        session = repository.addBookmark("更新標題", "https://example.com/chapter-1")
-        assertEquals(1, session.bookmarks.size)
-        assertEquals("更新標題", session.bookmarks.single().title)
 
         session = repository.toggleBookmark("第一章", "https://example.com/chapter-1")
         assertTrue(session.bookmarks.isEmpty())

@@ -51,13 +51,20 @@ if errorlevel 1 (
     goto :failed_popd
 )
 
-echo Checking server dependencies...
+rem Reinstall only when pyproject.toml changed, so later starts work offline.
+set "INSTALL_TARGET=."
+set "INSTALL_STAMP=.venv\installed-base.toml"
 if "%GUI_MODE%"=="1" (
-    "%VENV_PY%" -m pip install --disable-pip-version-check --quiet -e ".[chatgpt-web]"
-) else (
-    "%VENV_PY%" -m pip install --disable-pip-version-check --quiet -e .
+    set "INSTALL_TARGET=.[chatgpt-web]"
+    set "INSTALL_STAMP=.venv\installed-gui.toml"
 )
-if errorlevel 1 goto :failed_popd
+fc /b pyproject.toml "%INSTALL_STAMP%" >nul 2>nul
+if errorlevel 1 (
+    echo Installing server dependencies...
+    "%VENV_PY%" -m pip install --disable-pip-version-check --quiet -e "%INSTALL_TARGET%"
+    if errorlevel 1 goto :failed_popd
+    copy /y pyproject.toml "%INSTALL_STAMP%" >nul
+)
 
 if not exist ".env" (
     copy /y ".env.example" ".env" >nul

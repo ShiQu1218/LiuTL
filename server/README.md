@@ -115,7 +115,7 @@ macOS／Linux 將虛擬環境執行檔路徑換成 `.venv/bin/python`。預設 p
 }
 ```
 
-`cacheNamespace` 是由模型、`PROMPT_VERSION` 與快取 schema 版本雜湊而成，不包含提示詞原文。App 應將它納入本機快取 key；值改變時不要沿用舊譯文。
+`cacheNamespace` 是由模型、`PROMPT_VERSION`、程式內的 `PROMPT_REVISION` 與快取 schema 版本雜湊而成，不包含提示詞原文。App 應將它納入本機快取 key；值改變時不要沿用舊譯文。
 
 ### 雲端 API 憑證
 
@@ -190,7 +190,7 @@ Authorization: Bearer <token>
 | `LOG_LEVEL` | `info` | Uvicorn log level |
 | `LM_STUDIO_BASE_URL` | `http://127.0.0.1:1234/v1` | LM Studio API 根網址 |
 | `TRANSLATION_MODEL` | `qwen3.5-9b` | 模型 ID；也是快取鍵的一部分 |
-| `PROMPT_VERSION` | `1` | 提示詞版本；更新翻譯指令時遞增以避開舊快取 |
+| `PROMPT_VERSION` | `1` | 手動讓舊譯文快取失效時遞增；程式內的提示詞更新由 `PROMPT_REVISION` 自動處理 |
 | `LM_STUDIO_API_KEY` | 空 | LM Studio 自身的選用 bearer token |
 | `LM_STUDIO_TIMEOUT_SECONDS` | `120` | 翻譯逾時秒數 |
 | `LM_STUDIO_READY_TIMEOUT_SECONDS` | `5` | 就緒檢查逾時秒數 |

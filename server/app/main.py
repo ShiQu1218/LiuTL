@@ -43,7 +43,8 @@ from .cloud_providers import (
     cloud_default_model,
 )
 from .config import Settings
-from .credentials import CredentialStoreError, ProviderCredentialStore
+from .credentials import ProviderCredentialStore
+from .errors import ServiceError
 from .glossary import GlossaryStore, GlossaryStoreError, glossary_fingerprint
 from .link_boundaries import build_link_repair_plan, link_boundaries_preserved
 from .lm_studio import (
@@ -81,12 +82,8 @@ from .partial_batch import paid_translations
 logger = logging.getLogger(__name__)
 
 
-class APIError(Exception):
-    def __init__(self, status_code: int, code: str, message: str) -> None:
-        super().__init__(message)
-        self.status_code = status_code
-        self.code = code
-        self.message = message
+class APIError(ServiceError):
+    pass
 
 
 class TranslateRequestGuard:
@@ -347,9 +344,11 @@ def create_app(
         TrustedHostMiddleware, allowed_hosts=runtime_settings.trusted_hosts
     )
 
-    @application.exception_handler(APIError)
-    async def handle_api_error(_: Request, error: APIError) -> JSONResponse:
-        headers = {"WWW-Authenticate": "Bearer"} if error.status_code == 401 else None
+    @application.exception_handler(ServiceError)
+    async def handle_service_error(_: Request, error: ServiceError) -> JSONResponse:
+        # Only this server's own 401 asks the app for a bearer token.
+        own_401 = isinstance(error, APIError) and error.status_code == 401
+        headers = {"WWW-Authenticate": "Bearer"} if own_401 else None
         return JSONResponse(
             status_code=error.status_code,
             headers=headers,
@@ -371,51 +370,6 @@ def create_app(
                 },
             )
         return await request_validation_exception_handler(request, error)
-
-    @application.exception_handler(LMStudioError)
-    async def handle_lm_studio_error(
-        _: Request, error: LMStudioError
-    ) -> JSONResponse:
-        return JSONResponse(
-            status_code=error.status_code,
-            content={"error": {"code": error.code, "message": error.message}},
-        )
-
-    @application.exception_handler(CloudProviderError)
-    async def handle_cloud_provider_error(
-        _: Request, error: CloudProviderError
-    ) -> JSONResponse:
-        return JSONResponse(
-            status_code=error.status_code,
-            content={"error": {"code": error.code, "message": error.message}},
-        )
-
-    @application.exception_handler(ChatGPTWebProviderError)
-    async def handle_chatgpt_web_provider_error(
-        _: Request, error: ChatGPTWebProviderError
-    ) -> JSONResponse:
-        return JSONResponse(
-            status_code=error.status_code,
-            content={"error": {"code": error.code, "message": error.message}},
-        )
-
-    @application.exception_handler(CredentialStoreError)
-    async def handle_credential_store_error(
-        _: Request, error: CredentialStoreError
-    ) -> JSONResponse:
-        return JSONResponse(
-            status_code=error.status_code,
-            content={"error": {"code": error.code, "message": error.message}},
-        )
-
-    @application.exception_handler(GlossaryStoreError)
-    async def handle_glossary_error(
-        _: Request, error: GlossaryStoreError
-    ) -> JSONResponse:
-        return JSONResponse(
-            status_code=error.status_code,
-            content={"error": {"code": error.code, "message": error.message}},
-        )
 
     @application.exception_handler(sqlite3.Error)
     async def handle_cache_error(_: Request, __: sqlite3.Error) -> JSONResponse:

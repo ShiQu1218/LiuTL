@@ -399,10 +399,6 @@ class NovelViewModel(
         viewModelScope.launch { pageGateway.applyDisplayMode(mode) }
     }
 
-    fun toggleSettings() {
-        _uiState.update { it.copy(settingsExpanded = !it.settingsExpanded) }
-    }
-
     fun saveSettings() {
         modelCatalogJob?.cancel()
         credentialStatusJob?.cancel()
@@ -468,8 +464,6 @@ class NovelViewModel(
                         providerApiKeyDraft = "",
                         displayMode = saved.displayMode.toDisplayMode(),
                         isModelListLoading = false,
-                        settingsExpanded = false,
-                        statusMessage = "翻譯設定已儲存",
                         failure = null,
                         translationSettingsError = null,
                         isTranslationSettingsSaving = false,
@@ -672,7 +666,6 @@ class NovelViewModel(
                             isClearingCache = false,
                             completedInRun = 0,
                             totalInRun = 0,
-                            statusMessage = "本機翻譯快取已清除",
                             failure = null,
                         )
                     }
@@ -705,7 +698,6 @@ class NovelViewModel(
                 isTranslating = keepIntent,
                 completedInRun = 0,
                 totalInRun = 0,
-                statusMessage = if (keepIntent) "等待網頁載入完成…" else "正在載入網頁…",
                 failure = null,
             )
         }
@@ -726,11 +718,6 @@ class NovelViewModel(
                 pageProgress = 100,
                 isCurrentPageBookmarked = state.browsingMode == BrowsingMode.OPEN &&
                     openSession.bookmarks.any { bookmark -> bookmark.url == url },
-                statusMessage = if (state.browsingMode == BrowsingMode.PRIVATE) {
-                    "隱密瀏覽中；譯文僅暫存於目前分頁，不寫入持久化翻譯快取"
-                } else {
-                    "網頁已載入；正在檢查翻譯快取"
-                },
             )
         }
         if (tabId.isNotBlank()) {
@@ -769,7 +756,6 @@ class NovelViewModel(
                 isTranslating = false,
                 completedInRun = 0,
                 totalInRun = 0,
-                statusMessage = if (isReload) "網頁已重新載入" else "網頁內容已切換",
                 failure = null,
                 isCurrentPageBookmarked = it.browsingMode == BrowsingMode.OPEN &&
                     openSession.bookmarks.any { bookmark -> bookmark.url == url },
@@ -810,11 +796,6 @@ class NovelViewModel(
                 urlInput = url,
                 isPageLoading = false,
                 pageProgress = 100,
-                statusMessage = if (it.browsingMode == BrowsingMode.PRIVATE) {
-                    "隱密頁面已在記憶體中還原"
-                } else {
-                    "頁面已還原；正在檢查翻譯快取"
-                },
                 failure = null,
             )
         }
@@ -877,7 +858,6 @@ class NovelViewModel(
                 it.copy(
                     translationEnabled = true,
                     isTranslating = true,
-                    statusMessage = "等待網頁載入完成…",
                     failure = null,
                 )
             }
@@ -893,7 +873,6 @@ class NovelViewModel(
                 translationEnabled = true,
                 isTranslating = true,
                 displayMode = mode,
-                statusMessage = "正在擷取畫面內文字…",
                 failure = null,
             )
         }
@@ -960,7 +939,6 @@ class NovelViewModel(
                 isTranslating = false,
                 completedInRun = 0,
                 totalInRun = 0,
-                statusMessage = "已取消翻譯",
                 failure = null,
             )
         }
@@ -1013,7 +991,6 @@ class NovelViewModel(
                 isTranslating = false,
                 translationEnabled = false,
                 navigationRequest = reloadRequest,
-                statusMessage = "瀏覽器已重新建立",
             )
         }
         showNotice("網頁處理程序已中止，正在重新載入頁面")
@@ -1057,28 +1034,13 @@ class NovelViewModel(
         try {
             when (request.mode) {
                 WorkMode.RESTORE_CACHE -> {
-                    val result = translationEngine.restoreCached(
+                    translationEngine.restoreCached(
                         snapshot = snapshot,
                         baseUrl = settings.requestBaseUrl,
                         apiToken = settings.requestApiToken,
                         options = options,
                     ) { translations ->
                         renderForCurrentPage(request, snapshot, translations)
-                    }
-                    if (request.pageEpoch == pageEpoch && result.restoredCount > 0) {
-                        _uiState.update {
-                            it.copy(
-                                statusMessage = "已從本機快取套用 ${result.restoredCount} 段譯文",
-                            )
-                        }
-                    } else if (request.pageEpoch == pageEpoch && result.deferredRenderCount > 0) {
-                        _uiState.update {
-                            it.copy(
-                                statusMessage = "網頁內容仍在更新，${result.deferredRenderCount} 段快取譯文將在下次穩定後套用",
-                            )
-                        }
-                    } else if (request.pageEpoch == pageEpoch && !_uiState.value.translationEnabled) {
-                        _uiState.update { it.copy(statusMessage = "網頁已就緒，按文/A 開始翻譯") }
                     }
                 }
 
@@ -1107,11 +1069,6 @@ class NovelViewModel(
                                 it.copy(
                                     completedInRun = completed,
                                     totalInRun = total,
-                                    statusMessage = if (total == 0) {
-                                        "畫面內譯文已有快取"
-                                    } else {
-                                        "翻譯中：$completed / $total 段"
-                                    },
                                 )
                             }
                         },
@@ -1142,7 +1099,6 @@ class NovelViewModel(
                             it.copy(
                                 isTranslating = true,
                                 retryNotice = null,
-                                statusMessage = "正在預先翻譯後續內容…",
                             )
                         }
                         val pause = chainPauseMillisFor(settings.translationProvider)
@@ -1165,18 +1121,6 @@ class NovelViewModel(
                             it.copy(
                                 isTranslating = false,
                                 retryNotice = null,
-                                statusMessage = when {
-                                    result.deferredRenderCount > 0 ->
-                                        "網頁內容已更新；${result.deferredRenderCount} 段譯文已存入本機快取，正在重新套用"
-                                    result.translatedCount > 0 ->
-                                        "已新增 ${result.translatedCount} 段譯文；捲動時會預先翻譯後續" +
-                                            (result.cacheWarning?.let { "；$it" }.orEmpty())
-                                    result.cacheWarning != null ->
-                                        "頁面譯文暫未套用；${result.cacheWarning}，請重新按文/A"
-                                    result.restoredCount > 0 ->
-                                        "目前區域已使用本機快取"
-                                    else -> "目前區域沒有待翻譯段落"
-                                },
                             )
                         }
                         if (result.deferredRenderCount > 0) {
@@ -1352,13 +1296,6 @@ class NovelViewModel(
                 completedInRun = 0,
                 totalInRun = 0,
                 browserInstance = state.browserInstance + 1,
-                statusMessage = if (mode == BrowsingMode.PRIVATE) {
-                    "隱密瀏覽：分頁、Cookie 與網站儲存空間和開放瀏覽分離"
-                } else if (active.url.isBlank()) {
-                    "輸入網址或搜尋文字"
-                } else {
-                    "已切換至開放瀏覽"
-                },
                 failure = null,
             )
         }
@@ -1414,11 +1351,6 @@ class NovelViewModel(
                     state.browserInstance + 1
                 } else {
                     state.browserInstance
-                },
-                statusMessage = if (activeChanged && active?.url.isNullOrBlank()) {
-                    "輸入網址或搜尋文字"
-                } else {
-                    state.statusMessage
                 },
                 failure = if (activeChanged) null else state.failure,
             )
