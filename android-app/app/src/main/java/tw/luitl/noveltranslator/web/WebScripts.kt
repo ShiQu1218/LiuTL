@@ -46,6 +46,15 @@ internal object WebScripts {
             '[class*="read-content"]', '[class*="entry-content"]',
             '[class*="article-content"]', '[class*="post-content"]'
           ].join(',');
+          const controlSelector = 'button,[role="button"]';
+          const hasTextOutsideControls = (node) => {
+            const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
+            while (walker.nextNode()) {
+              const text = walker.currentNode;
+              if ((text.nodeValue || '').trim() && !text.parentElement.closest(controlSelector)) return true;
+            }
+            return false;
+          };
           const roots = query(contentRootSelector);
           const genericContainerSelector = 'div,section';
           const genericSearchRoots = roots.length > 0
@@ -59,7 +68,10 @@ internal object WebScripts {
             !node.querySelector(
               blockSelector + ',div,section,article,main,table,ul,ol,dl,figure'
             ) &&
-            (node.textContent || '').trim().length > 0
+            (node.textContent || '').trim().length > 0 &&
+            // A widget injected into a paragraph (Wattpad's comment button) is not the
+            // innermost text block; taking it as one would drop the paragraph itself.
+            !(node.closest('p,h1,h2,h3,h4,h5,h6,[role="heading"]') && !hasTextOutsideControls(node))
           );
           const genericLeafSet = new Set(genericLeafNodes);
           let nodes = unique(roots.flatMap(root => [
@@ -79,12 +91,62 @@ internal object WebScripts {
           const ancestorsWithCandidates = new Set();
           for (const node of nodes) {
             let ancestor = node.parentElement;
-            while (ancestor) {
-              if (candidateSet.has(ancestor)) ancestorsWithCandidates.add(ancestor);
+            while (ancestor && !ancestorsWithCandidates.has(ancestor)) {
+              ancestorsWithCandidates.add(ancestor);
               ancestor = ancestor.parentElement;
             }
           }
           nodes = nodes.filter(node => !ancestorsWithCandidates.has(node));
+
+          const blocked = [
+            'nav', 'footer', 'aside', 'form', 'dialog', 'menu', 'template',
+            '[hidden]', '[aria-hidden="true"]',
+            '[role="navigation"]', '[role="banner"]', '[role="contentinfo"]',
+            '[role="complementary"]', '[role="dialog"]', '[role="menu"]',
+            '[role="menubar"]', '[role="tablist"]', '[role="toolbar"]'
+          ].join(',');
+          const isExcluded = (node) => {
+            if (node.closest(blocked)) return true;
+            const containingHeader = node.closest('header');
+            if (containingHeader && !containingHeader.closest(contentRootSelector)) return true;
+            return node.closest('button,[role="button"],[contenteditable="true"],.nt-translation') !== null;
+          };
+          // Text placed directly beside a nested block (a story description followed by a
+          // copyright <div>) belongs to no innermost block. Wrap each such run on its own.
+          const runBreakSelector = blockSelector + ',' + controlSelector +
+            ',div,section,article,main,table,ul,ol,dl,figure,script,style,template,.nt-translation';
+          const looseRuns = [];
+          for (const parent of ancestorsWithCandidates) {
+            if (roots.length > 0 && !parent.closest(contentRootSelector)) continue;
+            if (isExcluded(parent)) continue;
+            let run = [];
+            const endRun = () => {
+              if (run.some(child => child.nodeType === Node.TEXT_NODE && /\p{L}/u.test(child.nodeValue))) {
+                looseRuns.push(run);
+              }
+              run = [];
+            };
+            for (const child of parent.childNodes) {
+              if (child.nodeType === Node.TEXT_NODE) {
+                run.push(child);
+              } else if (child.nodeType === Node.ELEMENT_NODE) {
+                if (candidateSet.has(child) || ancestorsWithCandidates.has(child) ||
+                    child.matches(runBreakSelector)) {
+                  endRun();
+                } else {
+                  run.push(child);
+                }
+              }
+            }
+            endRun();
+          }
+          const wrapRun = (run) => {
+            const part = document.createElement('span');
+            run[0].before(part);
+            part.append(...run);
+            return part;
+          };
+          nodes.push(...looseRuns.map(wrapRun));
           nodes.sort((left, right) => {
             if (left === right) return 0;
             return left.compareDocumentPosition(right) & Node.DOCUMENT_POSITION_PRECEDING
@@ -128,13 +190,6 @@ internal object WebScripts {
             return candidate;
           };
 
-          const blocked = [
-            'nav', 'footer', 'aside', 'form', 'dialog', 'menu', 'template',
-            '[hidden]', '[aria-hidden="true"]',
-            '[role="navigation"]', '[role="banner"]', '[role="contentinfo"]',
-            '[role="complementary"]', '[role="dialog"]', '[role="menu"]',
-            '[role="menubar"]', '[role="tablist"]', '[role="toolbar"]'
-          ].join(',');
           const normalizeText = (value) => (value || '')
             .replace(/\u00a0/g, ' ')
             .replace(/[ \t]+/g, ' ')
@@ -159,7 +214,10 @@ internal object WebScripts {
           const textForTranslation = (node) => {
             // A failed mark has no text of its own, so it must not force the clone path.
             const isTranslated = node.querySelector('.nt-translation:not(.nt-failed-retry)') !== null;
-            if (!isTranslated && !node.querySelector('a[href]:not(.nt-failed-retry)')) {
+            // Control labels such as a comment count change over time and are not story text.
+            const dropsControls = node.querySelector(controlSelector) !== null &&
+              hasTextOutsideControls(node);
+            if (!isTranslated && !dropsControls && !node.querySelector('a[href]:not(.nt-failed-retry)')) {
               const text = normalizeText(node.innerText || node.textContent || '');
               knownTexts.set(node, { raw: node.textContent, text });
               return text;
@@ -172,6 +230,10 @@ internal object WebScripts {
               link.before(document.createTextNode('[[NT_LINK_' + index + '_START]]'));
               link.after(document.createTextNode('[[NT_LINK_' + index + '_END]]'));
             });
+            // After the links are numbered: the renderer counts links inside controls too.
+            if (dropsControls) {
+              clone.querySelectorAll(controlSelector).forEach(control => control.remove());
+            }
             return normalizeText(textOfDetachedCopy(clone, node));
           };
           const maxParagraphChars = 12000;
@@ -210,12 +272,7 @@ internal object WebScripts {
             let runs = runsBetween(2);
             if (runs.length < 2) runs = runsBetween(1);
             if (runs.length < 2) return [];
-            return runs.map(run => {
-              const part = document.createElement('span');
-              run[0].before(part);
-              part.append(...run);
-              return part;
-            });
+            return runs.map(wrapRun);
           };
           const prepared = [];
           const seenIds = new Set();
@@ -240,12 +297,7 @@ internal object WebScripts {
             prepared.push({ node, id, text });
           };
           for (const node of nodes) {
-            if (node.closest(blocked)) continue;
-            const containingHeader = node.closest('header');
-            if (containingHeader && !containingHeader.closest(contentRootSelector)) continue;
-            if (node.closest('button,[role="button"],[contenteditable="true"]')) continue;
-            if (node.classList.contains('nt-translation') || node.closest('.nt-translation')) continue;
-            prepare(node);
+            if (!isExcluded(node)) prepare(node);
           }
 
           // Finish all DOM writes before reading layout. Interleaving setAttribute with
@@ -464,7 +516,10 @@ internal object WebScripts {
               const source = sourcesById.get(item.id);
               if (!source) continue;
               const typography = captureSourceTypography(source);
-              entries.push({ item, source, typography });
+              const clampedBox = [source, source.parentElement].find(box =>
+                box && !['', 'none'].includes(getComputedStyle(box).webkitLineClamp)
+              );
+              entries.push({ item, source, typography, clampedBox });
             }
             // Pass 2 (Write): apply DOM classes, insert translation elements, styles, and text.
             // A failed mark also carries .nt-translation, so drop it before the lookups below.
@@ -472,8 +527,10 @@ internal object WebScripts {
             document.querySelectorAll('.nt-failed-retry[data-nt-for]').forEach(mark => {
               if (renderedIds.has(mark.getAttribute('data-nt-for'))) mark.remove();
             });
-            for (const { item, source, typography } of entries) {
+            for (const { item, source, typography, clampedBox } of entries) {
               source.classList.add('nt-source-translated');
+              // "Read more" boxes cut off after a few lines, which would hide the translation.
+              if (clampedBox) clampedBox.setAttribute('data-nt-unclamped', 'true');
               let translated;
               if (source.matches(containedSourceSelector) ||
                   source.getAttribute('data-nt-contained-source') === 'true') {
@@ -608,6 +665,9 @@ internal object WebScripts {
             }
             sourceText.remove();
           });
+          document.querySelectorAll('[data-nt-unclamped]').forEach((box) => {
+            box.removeAttribute('data-nt-unclamped');
+          });
           document.querySelectorAll('[data-nt-paragraph-id].nt-source-translated').forEach((node) => {
             node.classList.remove('nt-source-translated');
             node.classList.remove('nt-source-contained');
@@ -623,6 +683,9 @@ internal object WebScripts {
           font: inherit;
           line-height: 1.75;
           white-space: pre-wrap;
+        }
+        html:not([data-nt-display-mode="original"]) [data-nt-unclamped] {
+          -webkit-line-clamp: unset !important;
         }
         html[data-nt-display-mode="original"] .nt-translation {
           display: none !important;

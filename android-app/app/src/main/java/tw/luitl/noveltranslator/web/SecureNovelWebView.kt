@@ -1,6 +1,7 @@
 package tw.luitl.noveltranslator.web
 
 import android.annotation.SuppressLint
+import android.app.Dialog
 import android.content.Context
 import android.graphics.Bitmap
 import android.net.Uri
@@ -9,6 +10,7 @@ import android.os.Looper
 import android.os.Message
 import android.os.SystemClock
 import android.view.View
+import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
@@ -52,7 +54,7 @@ data class CookieClearResult(
 data class WebViewCallbacks(
     val onPageStarted: (String) -> Unit,
     val onPageFinished: (String, String) -> Unit,
-    val onUrlChanged: (url: String, isReload: Boolean) -> Unit,
+    val onUrlChanged: (url: String, isReload: Boolean, isReplaced: Boolean) -> Unit,
     val onTitleChanged: (String) -> Unit,
     val onNavigationStateChanged: (canGoBack: Boolean, canGoForward: Boolean) -> Unit,
     val onProgress: (Int) -> Unit,
@@ -119,6 +121,8 @@ class SecureNovelWebView(
     private var scrollIdleCheckScheduled = false
     private val delayedCallbacks = mutableSetOf<Runnable>()
     private val popupTimeouts = mutableMapOf<WebView, Runnable>()
+    private var popupWindow: Pair<Dialog, WebView>? = null
+    private var historyPosition: HistoryPosition? = null
     private val focusNodeHandler = Handler(Looper.getMainLooper()) { message ->
         if (disposed) return@Handler true
         val seed = message.obj as? FocusNodeSeed ?: FocusNodeSeed()
@@ -194,6 +198,14 @@ class SecureNovelWebView(
                     }
                 }
                 profileCookieManager.setAcceptThirdPartyCookies(popup, thirdPartyCookiesEnabled)
+                // isDialog: the page asked for a separate window (sign-in), not a new tab.
+                if (isDialog) {
+                    closePopupWindow()
+                    popupWindow = showPopupWindow(context, popup, ::closePopupWindow) to popup
+                    transport.webView = popup
+                    resultMsg.sendToTarget()
+                    return true
+                }
                 var forwarded = false
                 fun forward(url: String): Boolean {
                     if (forwarded) return true
@@ -272,8 +284,16 @@ class SecureNovelWebView(
             }
 
             override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) {
-                gateway.markNavigation(view, url)
-                callbacks.onUrlChanged(url, isReload)
+                val position = view.copyBackForwardList().let { history ->
+                    HistoryPosition(
+                        index = history.currentIndex,
+                        previousUrl = history.getItemAtIndex(history.currentIndex - 1)?.url,
+                    )
+                }
+                val isReplaced = !isReload && position == historyPosition
+                historyPosition = position
+                if (isReplaced) gateway.markUrlReplaced(view, url) else gateway.markNavigation(view, url)
+                callbacks.onUrlChanged(url, isReload, isReplaced)
                 notifyNavigationState()
             }
 
@@ -497,6 +517,7 @@ class SecureNovelWebView(
         delayedCallbacks.toList().forEach(::removeCallbacks)
         delayedCallbacks.clear()
         popupTimeouts.keys.toList().forEach(::disposePopup)
+        closePopupWindow()
         gateway.detach(this)
         if (isPrivateBrowsing) {
             clearFormData()
@@ -660,6 +681,15 @@ class SecureNovelWebView(
         }
         delayedCallbacks += callback
         postDelayed(callback, delayMillis)
+    }
+
+    private fun closePopupWindow() {
+        val (dialog, popup) = popupWindow ?: return
+        popupWindow = null
+        dialog.setOnDismissListener(null)
+        dialog.dismiss()
+        (popup.parent as? ViewGroup)?.removeView(popup)
+        disposePopup(popup)
     }
 
     private fun disposePopup(popup: WebView) {

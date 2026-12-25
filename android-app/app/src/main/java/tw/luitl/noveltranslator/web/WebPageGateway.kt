@@ -22,6 +22,9 @@ class WebPageGateway : PageGateway {
     private var lastKnownUrl: String? = null
     private var lastKnownRawUrl: String? = null
 
+    /** URL the current document was opened with; keeps one chapter key after [markUrlReplaced]. */
+    private var documentUrl: String? = null
+
     fun attach(view: WebView) {
         if (webView !== view) generation += 1
         webView = view
@@ -41,6 +44,18 @@ class WebPageGateway : PageGateway {
         generation += 1
         lastKnownUrl = url?.let(::safeCanonicalUrl)
         lastKnownRawUrl = url
+        documentUrl = lastKnownUrl
+    }
+
+    /** The page rewrote its own URL with `history.replaceState`; its document did not change. */
+    fun markUrlReplaced(view: WebView, url: String?) {
+        if (webView !== view) return
+        markUrlReplaced(url)
+    }
+
+    internal fun markUrlReplaced(url: String?) {
+        lastKnownUrl = url?.let(::safeCanonicalUrl) ?: return
+        lastKnownRawUrl = url
     }
 
     fun markNavigation(view: WebView, url: String?) {
@@ -56,6 +71,7 @@ class WebPageGateway : PageGateway {
             generation += 1
             lastKnownUrl = normalized
             lastKnownRawUrl = url
+            documentUrl = normalized
         }
     }
 
@@ -70,16 +86,18 @@ class WebPageGateway : PageGateway {
         val encodedResult = view.evaluate(WebScripts.extractParagraphs) ?: return@withContext null
         if (generation != expectedGeneration) return@withContext null
         val currentUrl = view.url?.let(::safeCanonicalUrl) ?: return@withContext null
-        if (currentUrl != expectedUrl) return@withContext null
+        if (currentUrl != lastKnownUrl) return@withContext null
 
         val snapshot = withContext(Dispatchers.Default) {
             parseSnapshot(encodedResult, expectedGeneration)
         } ?: return@withContext null
         if (generation != expectedGeneration) return@withContext null
         val latestUrl = view.url?.let(::safeCanonicalUrl) ?: return@withContext null
+        // The URL may have been replaced while the script ran.
         snapshot.takeIf { parsed ->
-            latestUrl == currentUrl && safeCanonicalUrl(parsed.pageUrl) == latestUrl
-        }
+            latestUrl == lastKnownUrl &&
+                safeCanonicalUrl(parsed.pageUrl) in setOf(expectedUrl, currentUrl)
+        }?.let { parsed -> parsed.copy(pageUrl = documentUrl ?: parsed.pageUrl) }
     }
 
     override suspend fun render(
@@ -177,7 +195,7 @@ class WebPageGateway : PageGateway {
     internal fun isSnapshotCurrent(snapshot: PageSnapshot, viewUrl: String?): Boolean {
         if (snapshot.generation != generation) return false
         val currentUrl = viewUrl?.let(::safeCanonicalUrl) ?: return false
-        return safeCanonicalUrl(snapshot.pageUrl) == currentUrl
+        return currentUrl == lastKnownUrl
     }
 
     private fun safeCanonicalUrl(url: String): String? =

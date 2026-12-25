@@ -158,6 +158,7 @@
     <string name="browsing_open">開放瀏覽</string>
     <string name="action_done">完成</string>
     <string name="tab_untitled">新分頁</string>
+    <string name="popup_window_close">關閉視窗</string>
     <string name="tab_close_named">關閉 %1$s</string>
     <string name="bookmarks">書籤</string>
     <string name="bookmarks_remove_current">移除目前頁面</string>
