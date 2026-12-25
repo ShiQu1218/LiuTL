@@ -41,6 +41,27 @@ class WebPageGatewayTest {
     }
 
     @Test
+    fun `a replaced URL keeps the document and its snapshots current`() {
+        val gateway = WebPageGateway()
+        gateway.beginMainFrameNavigation("https://novel.example/chapter/3")
+        val snapshot = PageSnapshot(
+            generation = gateway.generationForTesting,
+            pageUrl = "https://novel.example/chapter/3",
+            title = "",
+            paragraphs = emptyList(),
+        )
+
+        gateway.markUrlReplaced("https://novel.example/chapter/3/page/2")
+        gateway.markNavigation("https://novel.example/chapter/3/page/2")
+
+        assertEquals(snapshot.generation, gateway.generationForTesting)
+        assertTrue(gateway.isSnapshotCurrent(snapshot, "https://novel.example/chapter/3/page/2"))
+
+        gateway.markNavigation("https://novel.example/chapter/4")
+        assertFalse(gateway.isSnapshotCurrent(snapshot, "https://novel.example/chapter/4"))
+    }
+
+    @Test
     fun `failed marks and translations apply only to the page the snapshot was taken from`() {
         val gateway = WebPageGateway()
         gateway.beginMainFrameNavigation("https://novel.example/chapter/3")

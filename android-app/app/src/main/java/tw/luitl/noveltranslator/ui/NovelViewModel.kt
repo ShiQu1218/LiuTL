@@ -741,10 +741,29 @@ class NovelViewModel(
         }
     }
 
-    fun onUrlChanged(tabId: String, instance: Int, url: String, isReload: Boolean) {
+    fun onUrlChanged(
+        tabId: String,
+        instance: Int,
+        url: String,
+        isReload: Boolean,
+        isReplaced: Boolean,
+    ) {
         if (!isActiveBrowser(tabId, instance) || url.isBlank()) return
         val state = _uiState.value
         if (state.currentUrl == url) return
+        if (isReplaced) {
+            // Long chapters rewrite the URL while scrolling (/page/2); the document stays.
+            _uiState.update {
+                it.copy(
+                    currentUrl = url,
+                    urlInput = url,
+                    isCurrentPageBookmarked = it.browsingMode == BrowsingMode.OPEN &&
+                        openSession.bookmarks.any { bookmark -> bookmark.url == url },
+                )
+            }
+            updateActiveTabMetadata(tabId, state.pageTitle, url)
+            return
+        }
         cancelPageWork()
         // An in-page navigation must not start a translation requested for the previous page.
         if (!isReload) clearTranslateIntent()

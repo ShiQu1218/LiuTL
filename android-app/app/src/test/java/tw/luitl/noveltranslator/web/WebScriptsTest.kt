@@ -71,6 +71,34 @@ class WebScriptsTest {
     }
 
     @Test
+    fun `a control injected into a paragraph does not replace or join its text`() {
+        val script = WebScripts.extractParagraphs
+
+        assertTrue(
+            script.contains(
+                "!(node.closest('p,h1,h2,h3,h4,h5,h6,[role=\"heading\"]') && !hasTextOutsideControls(node))",
+            ),
+        )
+        val dropsControls = script.indexOf("clone.querySelectorAll(controlSelector)")
+        assertTrue(dropsControls > script.indexOf("'[[NT_LINK_' + index + '_END]]'"))
+    }
+
+    @Test
+    fun `text beside a nested block is extracted instead of dropped`() {
+        val script = WebScripts.extractParagraphs
+
+        assertTrue(script.contains("nodes.push(...looseRuns.map(wrapRun))"))
+        // Must run before the nodes are sorted into document order.
+        assertTrue(script.indexOf("nodes.push(...looseRuns") < script.indexOf("nodes.sort("))
+    }
+
+    @Test
+    fun `line clamped boxes show the inserted translation`() {
+        assertTrue(WebScripts.renderTranslations("W10=").contains("-webkit-line-clamp: unset"))
+        assertTrue(WebScripts.clearTranslations.contains("removeAttribute('data-nt-unclamped')"))
+    }
+
+    @Test
     fun `translation rendering recreates links from source attributes`() {
         val script = WebScripts.renderTranslations("W10=")
 
@@ -123,9 +151,9 @@ class WebScriptsTest {
     fun `translation rendering captures typography in a read pass before DOM mutations`() {
         val script = WebScripts.renderTranslations("W10=")
 
-        val readPassPush = script.indexOf("entries.push({ item, source, typography })")
+        val readPassPush = script.indexOf("entries.push({ item, source, typography, clampedBox })")
         val captureCall = script.indexOf("const typography = captureSourceTypography(source)")
-        val writePassLoop = script.indexOf("for (const { item, source, typography } of entries)")
+        val writePassLoop = script.indexOf("for (const { item, source, typography, clampedBox } of entries)")
         val firstMutation = script.indexOf("source.classList.add('nt-source-translated')")
 
         assertTrue(captureCall in 1 until readPassPush)

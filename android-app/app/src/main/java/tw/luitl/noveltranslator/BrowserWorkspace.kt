@@ -133,12 +133,13 @@ internal fun BrowserWorkspace(
                                     title,
                                 )
                             },
-                            onUrlChanged = { url, isReload ->
+                            onUrlChanged = { url, isReload, isReplaced ->
                                 viewModel.onUrlChanged(
                                     originatingTabId,
                                     originatingInstance,
                                     url,
                                     isReload,
+                                    isReplaced,
                                 )
                             },
                             onTitleChanged = { title ->

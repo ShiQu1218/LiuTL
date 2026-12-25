@@ -5,6 +5,12 @@ import java.net.URLEncoder
 
 private const val SEARCH_ENDPOINT = "https://www.google.com/search?q="
 
+/**
+ * Where the current page sits in the tab history. `history.replaceState` changes the URL but not
+ * this; `pushState` moves the index, or shifts the previous entry once the history is full.
+ */
+internal data class HistoryPosition(val index: Int, val previousUrl: String?)
+
 fun browserInputToUrl(rawInput: String): String {
     val input = rawInput.trim()
     require(input.isNotEmpty()) { "請輸入網址或搜尋文字" }

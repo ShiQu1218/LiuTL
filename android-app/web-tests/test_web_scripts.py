@@ -97,6 +97,47 @@ def test_changed_source_text_is_noticed_after_rendering(page: Page) -> None:
     assert texts(extract(page)) == ["New\ntext"]
 
 
+def test_comment_button_does_not_replace_the_paragraph(page: Page) -> None:
+    page.set_content("<article><p id=p>She replied.</p><h3><button>Chapter list</button></h3></article>")
+    # Wattpad adds the widget by script; the HTML parser would move a <div> out of the <p>.
+    page.evaluate(
+        """() => {
+          const widget = document.createElement('div');
+          widget.innerHTML = '<button><span>5</span></button>';
+          document.querySelector('#p').append(widget);
+        }"""
+    )
+    first = extract(page)
+    assert texts(first) == ["She replied.", "Chapter list"]
+    assert render(page, first) == len(first)
+    page.evaluate("document.querySelector('#p button span').textContent = '6'")
+    assert [(p["id"], p["text"]) for p in extract(page)] == [
+        (p["id"], p["text"]) for p in first
+    ]
+
+
+def test_text_beside_a_nested_block_is_extracted_and_not_clamped(page: Page) -> None:
+    page.set_content(
+        """<nav>Menu <div>Item</div></nav>
+        <main><div id=box style="display:-webkit-box;-webkit-box-orient:vertical;overflow:hidden;
+          -webkit-line-clamp:2;white-space:pre-wrap;width:200px">Story <i>description</i> text.
+
+Second part of it.<div>All Rights Reserved</div></div></main>"""
+    )
+    first = extract(page)
+    assert texts(first) == [
+        "Story description text.\n\nSecond part of it.",
+        "All Rights Reserved",
+    ]
+    assert render(page, first) == len(first)
+    assert page.evaluate(
+        "() => { const b = document.querySelector('#box'); return b.offsetHeight >= b.scrollHeight }"
+    )
+    assert [(p["id"], p["text"]) for p in extract(page)] == [
+        (p["id"], p["text"]) for p in first
+    ]
+
+
 def test_whole_chapter_in_one_element_is_split(page: Page) -> None:
     paragraphs = [f"Paragraph {i} " + "word " * 60 + "end." for i in range(50)]
     for separator in ("<br><br>", "<br>\n<br>", "<br>"):

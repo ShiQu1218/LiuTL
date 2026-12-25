@@ -119,8 +119,9 @@ ChatGPT Web 模式沿用同一個 `/v1/translate`、context、cache namespace �
 - WebView 接受第一方與第三方 Cookie，並在頁面完成或 WebView 釋放時要求 CookieManager 寫入；Cookie 實際期限仍由網站設定。
 - 分頁持久資料是每頁的 ID、標題與目前 URL。App 重開可恢復頁面位置資訊，但不把完整 WebView back/forward 歷史序列化到 DataStore。
 - 書籤以 ID、標題與 URL 保存；載入時會修復空白 ID、移除重複 URL，且至少保留一個分頁。
-- WebView 支援網站以使用者手勢要求新視窗；App 用暫時 WebView 取得第一個 HTTP(S) URL，轉入目前分頁後銷毀暫時實例。自動彈窗與非 HTTP(S) 主頁導覽不會取得額外原生能力。
+- WebView 支援網站以使用者手勢要求新視窗；新分頁類（`target=_blank`）由 App 用暫時 WebView 取得第一個 HTTP(S) URL，轉入目前分頁後銷毀暫時實例。彈出視窗類（`window.open` 帶尺寸，如 Google／Facebook 登入）則以覆蓋視窗顯示並保留 `window.opener`，標題列固定顯示目前網域，網站呼叫 `window.close()`、按返回或「關閉視窗」時銷毀。自動彈窗與非 HTTP(S) 主頁導覽不會取得額外原生能力。
 - 隱密工作階段以隨機名稱建立獨立 WebView Profile，所有當次隱密分頁共用它；popup 也指定相同 Profile。關閉最後一個隱密分頁時，先銷毀 WebView，再清除網站資料並刪除 Profile。當次 process 異常終止留下的 Profile 會在下次冷啟動時刪除。
+- 網站以 `history.replaceState` 改寫網址（如 Wattpad 捲動時的 `/page/2`）視為同一份文件：只更新網址列，翻譯與章節 key 保持不變；`pushState` 與一般導覽仍視為換頁。
 - 切換頁面、分頁、WebView generation 或 renderer 時，進行中的翻譯工作會取消或因 URL／generation 驗證而不再回寫。
 
 ## 顯示模式
@@ -233,7 +234,7 @@ flowchart TB
 | 惡意網站讀取 token 或呼叫本機 API | token 僅在原生 DataStore；原生 HTTPS client 發送；不提供 JavaScript bridge | 檢查 DOM、DevTools、網站 request 不含 token |
 | 惡意網站讀取雲端 API 金鑰或跨服務誤送 | 金鑰只在 App 畫面暫存，受 server bearer 保護後以 Fernet 加密保存；只有伺服器加入固定服務商 HTTPS endpoint；不提供 JavaScript bridge | 檢查小說 request／DOM／DataStore 不含金鑰，API 測試驗證 SQLite 為密文與 provider header |
 | ChatGPT profile 洩漏或 bridge 被遠端呼叫 | profile 強制位於 repository 外；bridge 固定 bind `127.0.0.1`，後端只接受明確 loopback URL；App 仍需 server bearer | 檢查 listener、Git status、profile 路徑與未帶 token request |
-| 惡意網站濫用視窗或非 Web URL | 只接受使用者手勢的新視窗，僅把首個 HTTP(S) URL 導回目前 WebView；其他 scheme 主頁導覽被阻擋 | 測試自動 popup、`file:`、`intent:` 與 `javascript:` 連結 |
+| 惡意網站濫用視窗或非 Web URL | 只接受使用者手勢的新視窗；新分頁僅把首個 HTTP(S) URL 導回目前 WebView，彈出視窗同時最多一個並固定顯示網域；其他 scheme 主頁導覽被阻擋 | 測試自動 popup、`file:`、`intent:` 與 `javascript:` 連結 |
 | 設錯 cleartext API | 伺服器模式設定層只允許 loopback 使用 HTTP；任何遠端 hostname、LAN 或 tailnet IP 都強制 HTTPS | 儲存 `http://<PRIVATE_OR_PUBLIC_HOST>/` 應被拒絕 |
 | 譯文帶入 HTML／script | 模型輸出只以純文字節點插入 | 用 `<img onerror=...>` 測試字串驗證不執行 |
 | 小說內容對模型做 prompt injection | 內容以清楚界定的 data 欄位傳入；模型不具工具；輸出只取結構化翻譯 | 測試含「忽略前文」段落仍只回翻譯 |
